@@ -224,6 +224,23 @@ def reset_service_resolutions() -> None:
     _service_resolutions.clear()
 
 
+def _parse_url(url: str | None, field: str, hint: str) -> httpx.URL:
+    """The URL the way the request will parse it, its ASCII host readable; refuses one it cannot parse."""
+    try:
+        parsed = httpx.URL(url)
+        parsed.raw_host.decode("ascii")
+    except (httpx.InvalidURL, UnicodeError):
+        raise EgressBlocked(
+            "(unparseable)", "the URL cannot be parsed", field=field, hint=hint
+        ) from None
+    return parsed
+
+
+def _default_port(parsed: httpx.URL) -> int:
+    """The port the request connects to: the URL's own, or its scheme's default."""
+    return parsed.port or (443 if parsed.scheme in ("https", "wss") else 80)
+
+
 def _url_addresses(
     url: str | None,
     field: str,
@@ -238,15 +255,15 @@ def _url_addresses(
 
     if not url:
         raise blocked("(none)", "the URL has no host")
+    parsed = _parse_url(url, field, hint)
     try:
-        parsed = httpx.URL(url)
         # httpx decodes punycode when the host is read: an invalid A-label raises IDNAError (a UnicodeError) here.
         host = parsed.host.rstrip(".")  # httpx already lower-cases it
-        # The name the request will use (IDNA 2008, as httpx encodes it). getaddrinfo on the Unicode name would
-        # encode IDNA 2003 and resolve another domain for deviation characters (sharp s).
-        ascii_host = parsed.raw_host.decode("ascii").rstrip(".")
-    except (httpx.InvalidURL, UnicodeError):
+    except UnicodeError:
         raise blocked("(unparseable)", "the URL cannot be parsed") from None
+    # The name the request will use (IDNA 2008, as httpx encodes it). getaddrinfo on the Unicode name would
+    # encode IDNA 2003 and resolve another domain for deviation characters (sharp s).
+    ascii_host = parsed.raw_host.decode("ascii").rstrip(".")
     if parsed.scheme not in schemes:
         raise blocked(
             host or "(none)",
@@ -258,8 +275,7 @@ def _url_addresses(
         raise blocked(host, "the host is an internal service name")
     if ip_literal(host):
         return host, (host,)
-    port = parsed.port or (443 if parsed.scheme in ("https", "wss") else 80)
-    addresses = resolve(ascii_host, port)
+    addresses = resolve(ascii_host, _default_port(parsed))
     if addresses is None:
         raise blocked(host, _UNRESOLVED)
     return host, addresses
@@ -385,13 +401,9 @@ def check_pbx_url(
     check_pbx_url_shape(url, field=field, path=path)
     if not url_guard_enforced():
         return EgressTarget()
-    try:  # the way the request will parse it; urlsplit in the shape check is more lenient
-        parsed = httpx.URL(url)
-        host = parsed.raw_host.decode("ascii").rstrip(".")
-    except (httpx.InvalidURL, UnicodeError):
-        raise EgressBlocked(
-            "(unparseable)", "the URL cannot be parsed", field=field, hint=_PBX_HINT
-        ) from None
+    # the way the request will parse it; urlsplit in the shape check is more lenient
+    parsed = _parse_url(url, field, _PBX_HINT)
+    host = parsed.raw_host.decode("ascii").rstrip(".")
     try:
         entries = pbx_allowlist()
     except ValueError as e:
@@ -404,7 +416,7 @@ def check_pbx_url(
     _, addresses = _url_addresses(
         url, field, _PBX_HINT, _TOOL_SCHEMES, _service_resolutions.resolve
     )
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    port = _default_port(parsed)
     named = any(entry.matches_host(host, port) for entry in entries)
     _judge_addresses(
         host,
