@@ -668,5 +668,6 @@ async def guard_pbx_egress(
     Guard off it checks the shape inline (no lookup); on, the lookup runs in a worker thread.
     """
     if not url_guard_enforced():
-        return check_pbx_url(url, field=field, path=path)
+        check_pbx_url_shape(url, field=field, path=path)
+        return EgressTarget()
     return await asyncio.to_thread(check_pbx_url, url, field=field, path=path)
