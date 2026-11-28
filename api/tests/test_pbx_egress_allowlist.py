@@ -4,7 +4,7 @@ import ipaddress
 
 import pytest
 
-from api.services.security.egress_flag import PbxAllowEntry, parse_pbx_allowlist
+from api.services.security.egress_flag import PbxAllowEntry, never_allowed, parse_pbx_allowlist
 
 
 @pytest.fixture(autouse=True)
@@ -39,6 +39,28 @@ def test_parse_allowlist_refuses_malformed_or_unsafe(entry):
     with pytest.raises(ValueError) as e:
         parse_pbx_allowlist(f"pbx.ok.example, {entry}")
     assert repr(entry) in str(e.value)
+
+
+# Written out, not read from NEVER_ALLOWED: a parametrization over the tuple loses a case when an entry is dropped.
+NEVER_ALLOWED_NETWORKS = [
+    "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32",
+    "::/96", "::ffff:0:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32",
+    "fe80::/10", "ff00::/8", "fd00:ec2::254/128", "198.18.0.0/24", "198.18.1.0/24",
+]
+
+
+@pytest.mark.parametrize("network", NEVER_ALLOWED_NETWORKS)
+def test_every_never_allowed_network_is_refused_as_an_entry_and_as_an_address(network):
+    net = ipaddress.ip_network(network)
+    entry = f"[{net}]" if net.version == 6 else str(net)  # entry grammar: IPv6 goes in brackets
+    with pytest.raises(ValueError) as e:
+        parse_pbx_allowlist(entry)
+    assert repr(entry) in str(e.value)
+    assert never_allowed(net.network_address)
+
+
+def test_never_allowed_judges_an_ipv4_mapped_address_as_its_ipv4():
+    assert never_allowed(ipaddress.ip_address("::ffff:169.254.169.254"))
 
 
 def test_entry_matching():
