@@ -9,7 +9,12 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from api.services.security.egress_guard import EgressBlocked, EgressTarget
+from api.services.security.egress_guard import (
+    PBX_NOT_ALLOWED_REFUSAL as NOT_ALLOWED,
+    QUERY_OR_FRAGMENT_REFUSAL as QUERY_OR_FRAGMENT,
+    EgressBlocked,
+    EgressTarget,
+)
 from api.services.telephony import ari_manager
 from api.services.telephony.providers import ari as ari_package
 from api.services.telephony.providers.ari import provider, strategies
@@ -18,13 +23,8 @@ from api.services.telephony.providers.ari.external_pbx import vicidial
 
 IMDS = "http://169.254.169.254"
 CREDS = {"ari_endpoint": "http://10.20.0.5:8088", "app_name": "dograh", "app_password": "secret"}
-QUERY_OR_FRAGMENT = "the URL contains '?' or '#', which would let it replace the path the platform appends"
-NOT_ALLOWED = "the host maps to a private or internal address that URL_GUARD_PBX_ALLOWLIST does not allow"
 
-
-@pytest.fixture(autouse=True)
-def no_operator_allowlist(monkeypatch):
-    monkeypatch.delenv("URL_GUARD_PBX_ALLOWLIST", raising=False)
+pytestmark = pytest.mark.usefixtures("no_operator_allowlist")
 
 
 @pytest.fixture

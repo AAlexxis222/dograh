@@ -71,6 +71,13 @@ _RESOLUTION_CACHE_SIZE = 256
 _UNRESOLVED = (
     "the host name could not be resolved (DNS failure; retry if the host is correct)"
 )
+# The PBX refusals a caller or test may match on (EgressBlocked.reason).
+QUERY_OR_FRAGMENT_REFUSAL = (
+    "the URL contains '?' or '#', which would let it replace the path the platform appends"
+)
+PBX_NOT_ALLOWED_REFUSAL = (
+    f"the host maps to a private or internal address that {PBX_ALLOWLIST_FLAG} does not allow"
+)
 
 # What a lookup answered: the addresses, or None when the name could not be resolved.
 Resolution = tuple[str, ...] | None
@@ -367,9 +374,7 @@ def check_pbx_url_shape(
         return EgressBlocked(host, reason, field=field, hint=_PBX_HINT)
 
     if "?" in text or "#" in text:
-        raise blocked(
-            "the URL contains '?' or '#', which would let it replace the path the platform appends"
-        )
+        raise blocked(QUERY_OR_FRAGMENT_REFUSAL)
     if not url_guard_enforced():
         return
     if parts is None:
@@ -426,7 +431,7 @@ def check_pbx_url(
         hint=_PBX_HINT,
         allows=lambda ip: not never_allowed(ip)
         and (named or any(entry.matches_address(ip, port) for entry in entries)),
-        refusal=f"the host maps to a private or internal address that {PBX_ALLOWLIST_FLAG} does not allow",
+        refusal=PBX_NOT_ALLOWED_REFUSAL,
     )
     return EgressTarget(host, addresses[0])
 

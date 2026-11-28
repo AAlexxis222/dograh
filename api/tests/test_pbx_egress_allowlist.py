@@ -14,13 +14,12 @@ from websockets.http11 import Response
 
 from api.services.security.egress_flag import PbxAllowEntry, never_allowed, parse_pbx_allowlist
 from api.services.security.egress_guard import (
+    PBX_NOT_ALLOWED_REFUSAL as NOT_ALLOWED,
+    QUERY_OR_FRAGMENT_REFUSAL as QUERY_OR_FRAGMENT,
     EgressBlocked, EgressTarget, check_pbx_url, check_pbx_url_shape, guard_pbx_egress,
 )
 
-
-@pytest.fixture(autouse=True)
-def no_operator_allowlist(monkeypatch):
-    monkeypatch.delenv("URL_GUARD_PBX_ALLOWLIST", raising=False)  # each test sets the list it needs
+pytestmark = pytest.mark.usefixtures("no_operator_allowlist")  # each test sets the list it needs
 
 
 def test_parse_allowlist_examples():  # red: ImportError
@@ -94,8 +93,6 @@ def test_cell_network_constants_match_the_overlay():  # red: ImportError, then K
 
 ROOT = re.compile(r"/?")
 PUBLIC_IP = "93.184.216.34"  # what conftest's public_dns answers
-QUERY_OR_FRAGMENT = "the URL contains '?' or '#', which would let it replace the path the platform appends"
-NOT_ALLOWED = "the host maps to a private or internal address that URL_GUARD_PBX_ALLOWLIST does not allow"
 # Assert on EgressBlocked.reason, never on str(e): the message carries the hint, and _PBX_HINT names every keyword.
 
 
