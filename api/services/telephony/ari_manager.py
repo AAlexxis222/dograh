@@ -323,9 +323,22 @@ class ARIConnection:
             except EgressBlocked as e:
                 if not self._running:
                     break
-                # classify_exception leaves this one retryable=None, which would wait out the transient window.
-                await self._record_failure(
-                    DograhFailure(
+                # A policy refusal is permanent (classify_exception would leave it retryable=None and wait out the
+                # transient window); a name that did not resolve may be a DNS hiccup and stays transient, as the
+                # socket error it replaced was.
+                if e.unresolved:
+                    failure = DograhFailure(
+                        source=ErrorSource.TELEPHONY,
+                        type=ErrorType.PROVIDER_ERROR,
+                        code="ari-endpoint-unresolved",
+                        internal_message=str(e),
+                        external_message="The ARI endpoint host name could not be resolved; check it in the telephony settings.",
+                        provider="ari",
+                        error_owner="user",
+                        retryable=True,
+                    )
+                else:
+                    failure = DograhFailure(
                         source=ErrorSource.TELEPHONY,
                         type=ErrorType.CONFIG_ERROR,
                         code="ari-endpoint-refused",
@@ -334,9 +347,8 @@ class ARIConnection:
                         provider="ari",
                         error_owner="user",
                         retryable=False,
-                    ),
-                    operation="connect ARI websocket",
-                )
+                    )
+                await self._record_failure(failure, operation="connect ARI websocket")
             except Exception as e:
                 if not self._running:
                     break

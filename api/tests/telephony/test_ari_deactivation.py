@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from api.errors.failure import DograhFailure, ErrorSource, ErrorType
-from api.services.security.egress_guard import EgressBlocked
+from api.services.security.egress_guard import _UNRESOLVED, EgressBlocked
 from api.services.telephony import ari_manager
 
 
@@ -354,3 +354,26 @@ async def test_refused_endpoint_parks_at_the_permanent_threshold(clock, db, logg
     failure = logged[0][0]
     assert failure.code == "ari-endpoint-refused" and failure.type == ErrorType.CONFIG_ERROR and failure.retryable is False
     assert len(db.deactivated) == 1  # parked by the permanent threshold, not after the 3600 s transient window
+
+
+@pytest.mark.asyncio
+async def test_unresolved_endpoint_does_not_park_at_the_permanent_threshold(clock, db, logged, monkeypatch):  # red: parked at the 5th
+    conn = _connection()
+    conn._running = True
+    attempts = [0]
+
+    async def _connect_and_listen():
+        attempts[0] += 1
+        if attempts[0] > ari_manager._PERMANENT_FAILURE_THRESHOLD:
+            conn._running = False
+            return
+        raise EgressBlocked("pbx.example.com", _UNRESOLVED, field="ari_endpoint", hint="h")
+
+    async def _no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(conn, "_connect_and_listen", _connect_and_listen)
+    monkeypatch.setattr(ari_manager.asyncio, "sleep", _no_sleep)
+    await conn._connection_loop()
+    assert db.deactivated == []  # a DNS failure is transient, as it was before the guard (socket.gaierror)
+    assert logged[0][0].code == "ari-endpoint-unresolved" and logged[0][0].retryable is True

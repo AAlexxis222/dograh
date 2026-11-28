@@ -103,6 +103,11 @@ class EgressBlocked(ValueError):
             else reason
         )
 
+    @property
+    def unresolved(self) -> bool:
+        """True when the host name did not resolve (maybe a DNS hiccup), not when policy refused the destination."""
+        return self.reason == _UNRESOLVED
+
 
 # The name the tool callers (custom tools, transfer resolver, MCP, tool management) import; the same class.
 ToolUrlBlocked = EgressBlocked
