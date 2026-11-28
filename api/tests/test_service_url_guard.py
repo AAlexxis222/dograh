@@ -323,7 +323,8 @@ def _default_executor_size(loop) -> int:
     """The worker count of the loop's default executor: the one it has, or the one it builds on first use."""
     executor = getattr(loop, "_default_executor", None)
     if executor is None:
-        executor = concurrent.futures.ThreadPoolExecutor()  # the stdlib's default size, as the loop builds it
+        # The stdlib's default size, as the loop builds it.
+        executor = concurrent.futures.ThreadPoolExecutor()
         executor.shutdown()
     return executor._max_workers
 
@@ -479,6 +480,23 @@ def test_validator_key_check_waits_10_s_at_most_and_does_not_retry(
     assert len(result) == 1
     (sent,) = wire.requests  # red today: two retries follow the 500
     assert sent.extensions["timeout"]["read"] == 10.0  # red today: 600
+
+
+def test_the_key_check_closes_its_client(enforced, monkeypatch):
+    # Review r4 (95ea1c17c84e): a client left open holds its connection past the check's own event loop.
+    AsyncWire(500, {}).patch(monkeypatch)
+    clients = []
+    build_client = EgressTarget.httpx_client
+
+    def recording_client(self, **kwargs):
+        clients.append(build_client(self, **kwargs))
+        return clients[-1]
+
+    monkeypatch.setattr(EgressTarget, "httpx_client", recording_client)
+    config = OpenAILLMService(api_key=KEY, base_url="https://llm.example.com/v1")
+    assert len(UserConfigurationValidator()._validate_service(config, "llm")) == 1
+    (client,) = clients
+    assert client.is_closed
 
 
 # --- the resolution cache: answers, never verdicts ---
