@@ -42,13 +42,13 @@ from api.services.call_concurrency import (
 )
 from api.services.organization_preferences import external_pbx_integrations_enabled
 from api.services.quota_service import authorize_workflow_run_start
-from api.services.security.egress_guard import EgressBlocked, check_pbx_url_shape
+from api.services.security.egress_guard import EgressBlocked
 from api.services.security.redaction import mask_phone
 from api.services.telephony import ws_auth
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.providers.ari import channel_registry
 from api.services.telephony.providers.ari.egress import (
-    ARI_ENDPOINT_PATH,
+    ARI_ENDPOINT,
     ari_session,
     ari_websocket_connect,
     vicidial_urls,
@@ -1754,8 +1754,8 @@ class ARIManager:
                 external_pbx = None
             if external_pbx:
                 try:
-                    for url, field, path in vicidial_urls(external_pbx):
-                        check_pbx_url_shape(url, field=field, path=path)
+                    for url, endpoint in vicidial_urls(external_pbx):
+                        endpoint.check_shape(url)
                 except EgressBlocked as e:
                     external_pbx = None
                     if self._should_log_validation_failure(
@@ -1797,9 +1797,7 @@ class ARIManager:
             # Only the shape (deterministic) acts at load; a refusal by the allowlist depends on the environment and
             # DNS, so it fails at connect and parks through the permanent-failure threshold.
             try:
-                check_pbx_url_shape(
-                    ari_endpoint, field="ari_endpoint", path=ARI_ENDPOINT_PATH
-                )
+                ARI_ENDPOINT.check_shape(ari_endpoint)
             except EgressBlocked as e:
                 await self._deactivate_invalid_config(
                     row,

@@ -9,7 +9,11 @@ from typing import Any, Mapping, Sequence
 import aiohttp
 from loguru import logger
 
-from api.services.telephony.providers.ari.egress import vicidial_session
+from api.services.telephony.providers.ari.egress import (
+    VICIDIAL_AGENT_API,
+    VICIDIAL_NON_AGENT_API,
+    vicidial_session,
+)
 
 from .base import ExternalPBXAdapter, ExternalPBXResult, HeaderReader
 
@@ -208,7 +212,7 @@ class VicidialAdapter(ExternalPBXAdapter):
         }
         try:
             async with await vicidial_session(
-                self._agent_url, non_agent=False, timeout=self._timeout
+                VICIDIAL_AGENT_API, self._agent_url, timeout=self._timeout
             ) as session:
                 async with session.get(self._agent_url, params=params) as response:
                     response_text = (await response.text()).strip()
@@ -306,7 +310,7 @@ class VicidialAdapter(ExternalPBXAdapter):
         }
         try:
             async with await vicidial_session(
-                self._non_agent_url, non_agent=True, timeout=self._timeout
+                VICIDIAL_NON_AGENT_API, self._non_agent_url, timeout=self._timeout
             ) as session:
                 async with session.get(self._non_agent_url, params=params) as response:
                     body = (await response.text()).strip()
@@ -360,7 +364,7 @@ class VicidialAdapter(ExternalPBXAdapter):
         }
         try:
             async with await vicidial_session(
-                self._non_agent_url, non_agent=True, timeout=self._timeout
+                VICIDIAL_NON_AGENT_API, self._non_agent_url, timeout=self._timeout
             ) as session:
                 async with session.get(self._non_agent_url, params=params) as response:
                     body = (await response.text()).strip()
@@ -471,7 +475,7 @@ class VicidialAdapter(ExternalPBXAdapter):
         }
         try:
             async with await vicidial_session(
-                self._non_agent_url, non_agent=True, timeout=self._timeout
+                VICIDIAL_NON_AGENT_API, self._non_agent_url, timeout=self._timeout
             ) as session:
                 async with session.get(self._non_agent_url, params=params) as response:
                     response_text = (await response.text()).strip()
