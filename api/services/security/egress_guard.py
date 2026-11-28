@@ -393,7 +393,8 @@ def check_pbx_url(
 ) -> "EgressTarget":
     """Guard a PBX endpoint a tenant sets (Asterisk ARI, VICIdial) and return where its connections go.
 
-    Blocking (DNS) with the guard on, so call it from a thread, never from a coroutine (see ``guard_pbx_egress``).
+    Its lookups go through the service host cache: off an event loop a miss waits for DNS, on a loop it raises
+    ``ServiceHostUnresolved`` (``guard_pbx_egress`` resolves the host off the loop and runs the check again).
     A public destination passes as for any tool URL. A private one passes only if the operator listed it in
     URL_GUARD_PBX_ALLOWLIST (by name or by range, with its port) and it is not in the set the list can never open.
     Guard off: shape only, no lookup, and the empty target.
@@ -497,9 +498,7 @@ async def guard_pbx_egress(
 ) -> EgressTarget:
     """Guard a PBX endpoint and return where its connections go; raises EgressBlocked (both modes). See check_pbx_url.
 
-    Guard off it checks the shape inline (no lookup); on, the lookup runs in a worker thread.
+    It runs on the loop: guard off (shape only) and a cached answer need no lookup, and a host the cache has not
+    resolved is looked up in a worker thread before the check runs again (build_resolving_service_hosts).
     """
-    if not url_guard_enforced():
-        check_pbx_url_shape(url, field=field, path=path)
-        return EgressTarget()
-    return await asyncio.to_thread(check_pbx_url, url, field=field, path=path)
+    return await build_resolving_service_hosts(check_pbx_url, url, field=field, path=path)
