@@ -8,10 +8,14 @@ the wording (field, hint) and map the refusal to their own result shape.
 embeddings, STT/TTS); it also admits ws and wss. Its lookups go through a short-lived cache. On an event loop a cache
 miss never looks up: it raises ``ServiceHostUnresolved``, and async callers build their services through
 ``await build_resolving_service_hosts(builder, ...)``, which resolves the host off the loop and runs the build again.
+``check_pbx_url()`` / ``guard_pbx_egress()`` are the entry for the PBX endpoints a tenant sets (Asterisk ARI, VICIdial):
+a private destination passes only when the operator lists it in URL_GUARD_PBX_ALLOWLIST, and the connection is pinned
+to the address that was checked (``EgressTarget.aiohttp_session`` / ``websocket_connect``, no redirect followed).
 """
 
 import asyncio
 import ipaddress
+import re
 import socket
 import threading
 import time
@@ -19,12 +23,23 @@ from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
+import aiohttp
 import httpx
 import httpx2  # the httpx line the MCP SDK is built on
+import websockets
+import websockets.asyncio.client
+from aiohttp.abc import AbstractResolver, ResolveResult
 from loguru import logger
 
-from api.services.security.egress_flag import url_guard_enforced
+from api.services.security.egress_flag import (
+    PBX_ALLOWLIST_FLAG,
+    IPAddress,
+    never_allowed,
+    pbx_allowlist,
+    url_guard_enforced,
+)
 from api.utils.url_security import validate_user_configured_service_url
 
 # Compose service names (docker-compose.yaml): inside the Docker network they resolve to private addresses.
@@ -42,6 +57,11 @@ _SERVICE_HINT = (
     "point it at a public http(s) or ws(s) endpoint: private, loopback, link-local and internal "
     "service addresses are not reachable"
 )
+_PBX_HINT = (
+    "ask the operator to list this PBX host or range in URL_GUARD_PBX_ALLOWLIST, or use a public address; "
+    "the URL is scheme://host[:port] plus the expected path, with no credentials, '?' or '#'"
+)
+_INTERNAL_REFUSAL = "the host maps to a private, loopback, link-local or otherwise internal address"
 _TOOL_SCHEMES = ("http", "https")
 _SERVICE_SCHEMES = ("http", "https", "ws", "wss")
 # How long a service host's DNS answer is reused, and how many hosts are kept.
@@ -251,6 +271,28 @@ def _url_addresses(
     return host, addresses
 
 
+def _judge_addresses(
+    host: str,
+    addresses: tuple[str, ...],
+    *,
+    field: str,
+    hint: str,
+    allows: Callable[[IPAddress], bool] = lambda ip: False,
+    refusal: str = _INTERNAL_REFUSAL,
+) -> None:
+    """Refuse the host unless every address it maps to is public or one ``allows`` accepts: one bad record blocks."""
+    if not addresses:
+        raise EgressBlocked(
+            host, "the host name has no address", field=field, hint=hint
+        )
+    for address in addresses:
+        ip = _ip_literal(address)
+        # unreadable is not vouched for
+        if ip is None or (_is_internal_address(ip) and not allows(ip)):
+            logger.warning(f"Egress guard blocked '{host}': it maps to {address}")
+            raise EgressBlocked(host, refusal, field=field, hint=hint)
+
+
 def _check_url(
     url: str | None,
     *,
@@ -278,20 +320,7 @@ def _check_url(
                 ) from e
         return None
     host, addresses = _url_addresses(url, field, hint, schemes, resolve)
-    if not addresses:
-        raise EgressBlocked(
-            host, "the host name has no address", field=field, hint=hint
-        )
-    for address in addresses:
-        ip = _ip_literal(address)
-        if ip is None or _is_internal_address(ip):  # unreadable is not vouched for
-            logger.warning(f"Egress guard blocked '{host}': it maps to {address}")
-            raise EgressBlocked(
-                host,
-                "the host maps to a private, loopback, link-local or otherwise internal address",
-                field=field,
-                hint=hint,
-            )
+    _judge_addresses(host, addresses, field=field, hint=hint)
     return addresses[0]
 
 
@@ -307,6 +336,151 @@ def check_tool_url(
     return _check_url(
         url, field=field, hint=hint, legacy_check=legacy_check, schemes=_TOOL_SCHEMES
     )
+
+
+def check_pbx_url_shape(
+    url: str | None, *, field: str, path: re.Pattern[str]
+) -> None:
+    """Refuse a PBX endpoint whose shape could take the request elsewhere. No DNS, so it is safe on an event loop.
+
+    In every mode a '?' or '#' is refused: it would let the value replace the path the platform appends. With the
+    guard on the URL must also be http(s), have a host, carry no credentials and a path that matches ``path`` whole.
+    """
+    text = url or ""
+    try:
+        parts = urlsplit(text)
+        host = parts.hostname or "(none)"
+    except ValueError:
+        parts, host = None, "(unparseable)"
+
+    def blocked(reason: str) -> EgressBlocked:
+        return EgressBlocked(host, reason, field=field, hint=_PBX_HINT)
+
+    if "?" in text or "#" in text:
+        raise blocked(
+            "the URL contains '?' or '#', which would let it replace the path the platform appends"
+        )
+    if not url_guard_enforced():
+        return
+    if parts is None:
+        raise blocked("the URL cannot be parsed")
+    if not text:
+        raise blocked("the URL has no host")
+    if parts.scheme not in _TOOL_SCHEMES:
+        raise blocked(f"scheme '{parts.scheme}' is not one of {', '.join(_TOOL_SCHEMES)}")
+    if not parts.hostname:
+        raise blocked("the URL has no host")
+    if "@" in parts.netloc:
+        raise blocked(
+            "the URL carries credentials (user:password@); set them in the configuration's own fields"
+        )
+    if not path.fullmatch(parts.path):
+        raise blocked(f"the path '{parts.path}' is not the expected one")
+
+
+def check_pbx_url(
+    url: str | None, *, field: str, path: re.Pattern[str]
+) -> "EgressTarget":
+    """Guard a PBX endpoint a tenant sets (Asterisk ARI, VICIdial) and return where its connections go.
+
+    Blocking (DNS) with the guard on, so call it from a thread, never from a coroutine (see ``guard_pbx_egress``).
+    A public destination passes as for any tool URL. A private one passes only if the operator listed it in
+    URL_GUARD_PBX_ALLOWLIST (by name or by range, with its port) and it is not in the set the list can never open.
+    Guard off: shape only, no lookup, and the empty target.
+    """
+    check_pbx_url_shape(url, field=field, path=path)
+    if not url_guard_enforced():
+        return EgressTarget()
+    try:  # the way the request will parse it; urlsplit in the shape check is more lenient
+        parsed = httpx.URL(url)
+        host = parsed.raw_host.decode("ascii").rstrip(".")
+    except (httpx.InvalidURL, UnicodeError):
+        raise EgressBlocked(
+            "(unparseable)", "the URL cannot be parsed", field=field, hint=_PBX_HINT
+        ) from None
+    try:
+        entries = pbx_allowlist()
+    except ValueError as e:
+        raise EgressBlocked(
+            host,
+            f"{PBX_ALLOWLIST_FLAG} is malformed ({e}), so no PBX destination is allowed",
+            field=field,
+            hint=_PBX_HINT,
+        ) from e
+    _, addresses = _url_addresses(
+        url, field, _PBX_HINT, _TOOL_SCHEMES, _service_resolutions.resolve
+    )
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    named = any(entry.matches_host(host, port) for entry in entries)
+    _judge_addresses(
+        host,
+        addresses,
+        field=field,
+        hint=_PBX_HINT,
+        allows=lambda ip: not never_allowed(ip)
+        and (named or any(entry.matches_address(ip, port) for entry in entries)),
+        refusal=f"the host maps to a private or internal address that {PBX_ALLOWLIST_FLAG} does not allow",
+    )
+    return EgressTarget(host, addresses[0])
+
+
+class _PinnedResolver(AbstractResolver):
+    """The aiohttp resolver of a pinned session: the validated host resolves to the checked address, any other fails."""
+
+    def __init__(self, host: str, address: str):
+        self._host = host
+        self._address = address
+
+    async def resolve(
+        self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
+    ) -> list[ResolveResult]:
+        if host.rstrip(".").lower() != self._host:
+            raise OSError(f"'{host}' is not the validated host '{self._host}'")
+        return [
+            {
+                "hostname": host,
+                "host": self._address,
+                "port": port,
+                "family": socket.AF_INET6 if ":" in self._address else socket.AF_INET,
+                "proto": 0,
+                "flags": socket.AI_NUMERICHOST,
+            }
+        ]
+
+    async def close(self) -> None:
+        pass
+
+
+# The statuses aiohttp follows (client.py, redirect loop).
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+
+
+async def _refuse_redirects(
+    request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType
+) -> aiohttp.ClientResponse:
+    """Session middleware of a pinned session: a redirect goes to a URL the guard has not checked, so it is an error.
+
+    A resolver alone does not stop it (an IP literal bypasses the resolver, and the same host on another port passes
+    it), and aiohttp has no per-session switch to turn redirects off.
+    """
+    response = await handler(request)
+    if response.status in _REDIRECT_STATUSES:
+        response.release()
+        raise aiohttp.ClientResponseError(
+            response.request_info,
+            (response,),
+            status=response.status,
+            message="redirect refused: PBX connections never follow redirects",
+            headers=response.headers,
+        )
+    return response
+
+
+class _NoRedirectConnect(websockets.asyncio.client.connect):
+    """A websockets connect that raises every redirect as the error it is, even to the same origin."""
+
+    def process_redirect(self, exc: Exception) -> Exception:
+        return exc
 
 
 class _Pinning:
@@ -399,6 +573,30 @@ class EgressTarget:
             **kwargs,
         )
 
+    def aiohttp_session(self, **kwargs: Any) -> aiohttp.ClientSession:
+        """An aiohttp session for a PBX endpoint. Guard off: the plain session, exactly the caller's arguments.
+        Pinned: connects to the checked address (the name stays in Host, SNI and the certificate check), reads no
+        env settings and follows no redirect."""
+        if self.address is None:
+            return aiohttp.ClientSession(**kwargs)
+        return aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(
+                resolver=_PinnedResolver(self.host, self.address)
+            ),
+            trust_env=False,
+            middlewares=(_refuse_redirects,),
+            **kwargs,
+        )
+
+    def websocket_connect(
+        self, uri: str, **kwargs: Any
+    ) -> websockets.asyncio.client.connect:
+        """A websockets connect for a PBX endpoint. Guard off: the plain connect. Pinned: to the checked address
+        (SNI stays the URI's host), no proxy, and every redirect refused."""
+        if self.address is None:
+            return websockets.connect(uri, **kwargs)
+        return _NoRedirectConnect(uri, host=self.address, proxy=None, **kwargs)
+
 
 def _egress_target(url: str, address: str | None) -> EgressTarget:
     """The target for a checked URL: no address (guard off) is the empty target."""
@@ -460,3 +658,15 @@ async def guard_egress(
         check_tool_url, url, field=field, hint=hint, legacy_check=legacy_check
     )
     return _egress_target(url, address)
+
+
+async def guard_pbx_egress(
+    url: str | None, *, field: str, path: re.Pattern[str]
+) -> EgressTarget:
+    """Guard a PBX endpoint and return where its connections go; raises EgressBlocked (both modes). See check_pbx_url.
+
+    Guard off it checks the shape inline (no lookup); on, the lookup runs in a worker thread.
+    """
+    if not url_guard_enforced():
+        return check_pbx_url(url, field=field, path=path)
+    return await asyncio.to_thread(check_pbx_url, url, field=field, path=path)

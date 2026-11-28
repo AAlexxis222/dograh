@@ -1,10 +1,21 @@
 """VOZ-N0-43: operator PBX allowlist for the ARI/Vicidial endpoints (finding 96a9a47f2d7b)."""
 
 import ipaddress
+import re
+import socket
 
+import aiohttp
 import pytest
+import websockets
+from aiohttp import web
+from websockets.datastructures import Headers
+from websockets.exceptions import InvalidStatus
+from websockets.http11 import Response
 
 from api.services.security.egress_flag import PbxAllowEntry, never_allowed, parse_pbx_allowlist
+from api.services.security.egress_guard import (
+    EgressBlocked, EgressTarget, check_pbx_url, check_pbx_url_shape, guard_pbx_egress,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -79,3 +90,186 @@ def test_cell_network_constants_match_the_overlay():  # red: ImportError, then K
     networks = overlay_source()["networks"]
     subnet = lambda name: ipaddress.ip_network(networks[name]["ipam"]["config"][0]["subnet"])
     assert (subnet("app-network"), subnet("turn-net")) == (CELL_APP_NETWORK, CELL_TURN_NETWORK)
+
+
+ROOT = re.compile(r"/?")
+PUBLIC_IP = "93.184.216.34"  # what conftest's public_dns answers
+QUERY_OR_FRAGMENT = "the URL contains '?' or '#', which would let it replace the path the platform appends"
+NOT_ALLOWED = "the host maps to a private or internal address that URL_GUARD_PBX_ALLOWLIST does not allow"
+# Assert on EgressBlocked.reason, never on str(e): the message carries the hint, and _PBX_HINT names every keyword.
+
+
+def _dns(monkeypatch, *addresses, calls=None):
+    def answer(*a, **k):
+        if calls is not None:
+            calls.append(a[0])
+        return [(socket.AF_INET6 if ":" in ip else socket.AF_INET, 1, 6, "", (ip, 0)) for ip in addresses]
+    monkeypatch.setattr("socket.getaddrinfo", answer)
+
+
+def _check(url):
+    return check_pbx_url(url, field="ari_endpoint", path=ROOT)
+
+
+def _refusal(url):
+    with pytest.raises(EgressBlocked) as e:
+        _check(url)
+    return e.value.reason
+
+
+@pytest.mark.parametrize("cell", [True, False])
+@pytest.mark.parametrize("url", ["http://pbx.example.com:8088?", "http://169.254.169.254/latest/meta-data/x?",
+                                 "http://pbx.example.com:8088#x"])
+def test_shape_refuses_query_and_fragment_in_every_mode(monkeypatch, cell, url):  # red: ImportError
+    if cell:
+        monkeypatch.setenv("URL_GUARD_ENFORCE", "true")
+    else:
+        monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
+    with pytest.raises(EgressBlocked) as e:
+        check_pbx_url_shape(url, field="ari_endpoint", path=ROOT)
+    assert e.value.reason == QUERY_OR_FRAGMENT
+
+
+@pytest.mark.parametrize("url,reason", [
+    ("http://u:p@pbx.example.com:8088", "the URL carries credentials (user:password@); set them in the configuration's own fields"),
+    ("ftp://pbx.example.com", "scheme 'ftp' is not one of http, https"),
+    ("http://pbx.example.com:8088/latest/meta-data", "the path '/latest/meta-data' is not the expected one"),
+    ("http:///ari", "the URL has no host"),
+])
+def test_shape_refuses_credentials_scheme_path_and_no_host_in_a_cell(enforced, url, reason):
+    with pytest.raises(EgressBlocked) as e:
+        check_pbx_url_shape(url, field="ari_endpoint", path=ROOT)
+    assert e.value.reason == reason
+
+
+def test_shape_accepts_the_bare_endpoint_in_a_cell(enforced):  # regression
+    for url in ("http://pbx.example.com:8088", "https://pbx.example.com/"):
+        check_pbx_url_shape(url, field="ari_endpoint", path=ROOT)
+
+
+def test_shape_outside_a_cell_keeps_credentials_and_paths(monkeypatch):  # regression: today's behaviour
+    monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
+    check_pbx_url_shape("http://u:p@pbx.example.com:8088/x", field="ari_endpoint", path=ROOT)
+
+
+def test_empty_allowlist_refuses_a_private_destination_in_a_cell(enforced):
+    assert _refusal("http://10.20.0.5:8088") == NOT_ALLOWED
+
+
+def test_listed_range_and_port_pass_and_pin(enforced, monkeypatch):
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.20.0.0/16:8088")
+    assert _check("http://10.20.0.5:8088") == EgressTarget("10.20.0.5", "10.20.0.5")
+    assert _refusal("http://10.20.0.5:5038") == NOT_ALLOWED  # listed range, other port
+
+
+def test_listed_name_pins_to_its_resolved_address(enforced, monkeypatch):
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "pbx.internal:8088")
+    _dns(monkeypatch, "10.20.0.5")
+    assert _check("http://pbx.internal:8088") == EgressTarget("pbx.internal", "10.20.0.5")
+    assert _check("http://pbx.internal.:8088") == EgressTarget("pbx.internal", "10.20.0.5")  # trailing dot dropped
+
+
+@pytest.mark.parametrize("address", ["169.254.169.254", "127.0.0.1", "fd00:ec2::254", "198.18.0.5"])
+def test_listed_name_resolving_to_metadata_loopback_or_the_cell_is_refused(enforced, monkeypatch, address):
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "pbx.internal")
+    _dns(monkeypatch, address)
+    assert _refusal("http://pbx.internal:8088") == NOT_ALLOWED
+
+
+def test_internal_service_name_is_refused_even_if_listed(enforced, monkeypatch):
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "redis")
+    assert _refusal("http://redis:6379") == "the host is an internal service name"
+
+
+def test_public_destination_passes_through_the_current_guard(enforced, public_dns):  # regression
+    assert _check("https://pbx.example.com:8089") == EgressTarget("pbx.example.com", PUBLIC_IP)
+
+
+def test_one_unlisted_private_address_among_public_ones_blocks(enforced, monkeypatch):
+    _dns(monkeypatch, PUBLIC_IP, "10.9.9.9")
+    assert _refusal("https://pbx.example.com") == NOT_ALLOWED
+
+
+def test_malformed_allowlist_fails_closed_at_check(enforced, public_dns, monkeypatch):
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.0.0.1/8")
+    assert _refusal("https://pbx.example.com").startswith("URL_GUARD_PBX_ALLOWLIST is malformed (")  # even public
+
+
+def test_pbx_check_reuses_the_resolution_cache(enforced, monkeypatch):
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "pbx.internal:8088")
+    calls = []
+    _dns(monkeypatch, "10.20.0.5", calls=calls)
+    _check("http://pbx.internal:8088")
+    _check("http://pbx.internal:8088")
+    assert calls == ["pbx.internal"]  # one lookup for two checks (part A's _service_resolutions)
+
+
+async def test_guard_off_checks_shape_only_and_never_resolves(monkeypatch):
+    monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
+    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: pytest.fail("resolved with the guard off"))
+    assert await guard_pbx_egress("http://10.20.0.5:8088", field="ari_endpoint", path=ROOT) == EgressTarget()
+
+
+def test_aiohttp_session_guard_off_is_the_plain_session(monkeypatch):
+    calls = []
+    monkeypatch.setattr(aiohttp, "ClientSession", lambda **kw: calls.append(kw) or "session")
+    assert EgressTarget().aiohttp_session(timeout=7) == "session" and calls == [{"timeout": 7}]
+
+
+@pytest.fixture
+async def pbx_server():
+    """A local HTTP server standing in for the PBX; the bounce routes answer 302 to the Location under test."""
+    seen = []
+
+    async def info(request):
+        seen.append(request.headers["Host"])
+        return web.json_response({"ok": True})
+
+    def bounce(location):
+        async def handler(request):
+            raise web.HTTPFound(location.format(port=request.url.port, other=request.url.port + 1))
+        return handler
+
+    app = web.Application()
+    app.router.add_get("/ari/asterisk/info", info)
+    app.router.add_get("/to-ip", bounce("http://127.0.0.2:{port}/ari/asterisk/info"))
+    app.router.add_get("/to-port", bounce("http://pbx.example.com:{other}/ari/asterisk/info"))
+    app.router.add_get("/to-name", bounce("http://other.example.com:{port}/ari/asterisk/info"))
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0).start()
+    yield runner.addresses[0][1], seen  # web_runner.py:284 (wheel 3.14.3)
+    await runner.cleanup()
+
+
+async def test_aiohttp_session_connects_to_the_checked_address(pbx_server):
+    port, seen = pbx_server
+    async with EgressTarget("pbx.example.com", "127.0.0.1").aiohttp_session() as session:
+        async with session.get(f"http://pbx.example.com:{port}/ari/asterisk/info") as response:
+            assert response.status == 200
+    assert seen == [f"pbx.example.com:{port}"]  # the name stays in Host; the socket went to the checked address
+
+
+@pytest.mark.parametrize("route", ["/to-ip", "/to-port", "/to-name"])
+async def test_pinned_session_follows_no_redirect(pbx_server, route):
+    port, seen = pbx_server
+    async with EgressTarget("pbx.example.com", "127.0.0.1").aiohttp_session() as session:
+        with pytest.raises(aiohttp.ClientResponseError) as e:
+            await session.get(f"http://pbx.example.com:{port}{route}")
+    assert e.value.status == 302 and seen == []  # refused at the 302, nothing followed
+
+
+def test_websocket_connect_guard_off_is_the_plain_connect(monkeypatch):
+    monkeypatch.setattr(websockets, "connect", lambda uri, **kw: ("plain", uri, kw))
+    assert EgressTarget().websocket_connect("ws://pbx.internal:8088/ari/events", ping_interval=30) == (
+        "plain", "ws://pbx.internal:8088/ari/events", {"ping_interval": 30})
+
+
+def test_pinned_websocket_refuses_every_redirect():
+    connect = EgressTarget("pbx.internal", "10.20.0.5").websocket_connect(
+        "ws://pbx.internal:8088/ari/events", ping_interval=30)
+    # websockets 15 (the pinned one) calls it connection_kwargs; later releases create_connection_kwargs
+    kwargs = getattr(connect, "connection_kwargs", None) or connect.create_connection_kwargs
+    assert kwargs["host"] == "10.20.0.5" and connect.proxy is None
+    same_origin = InvalidStatus(Response(302, "Found", Headers({"Location": "/ari/events?x=1"})))
+    assert connect.process_redirect(same_origin) is same_origin  # raised as is (asyncio/client.py:564-566)
