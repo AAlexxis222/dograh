@@ -42,10 +42,17 @@ from api.services.call_concurrency import (
 )
 from api.services.organization_preferences import external_pbx_integrations_enabled
 from api.services.quota_service import authorize_workflow_run_start
+from api.services.security.egress_guard import EgressBlocked, check_pbx_url_shape
 from api.services.security.redaction import mask_phone
 from api.services.telephony import ws_auth
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.providers.ari import channel_registry
+from api.services.telephony.providers.ari.egress import (
+    ARI_ENDPOINT_PATH,
+    ari_session,
+    ari_websocket_connect,
+    vicidial_urls,
+)
 from api.services.telephony.providers.ari.external_pbx import create_adapter
 from api.services.telephony.status_processor import (
     StatusCallbackRequest,
@@ -313,6 +320,23 @@ class ARIConnection:
                 await self._connect_and_listen()
             except asyncio.CancelledError:
                 break
+            except EgressBlocked as e:
+                if not self._running:
+                    break
+                # classify_exception leaves this one retryable=None, which would wait out the transient window.
+                await self._record_failure(
+                    DograhFailure(
+                        source=ErrorSource.TELEPHONY,
+                        type=ErrorType.CONFIG_ERROR,
+                        code="ari-endpoint-refused",
+                        internal_message=str(e),
+                        external_message="The ARI endpoint is not an allowed destination; fix it in the telephony settings or ask the operator to allow it.",
+                        provider="ari",
+                        error_owner="user",
+                        retryable=False,
+                    ),
+                    operation="connect ARI websocket",
+                )
             except Exception as e:
                 if not self._running:
                     break
@@ -364,7 +388,7 @@ class ARIConnection:
         """Open one WebSocket and pump events until it closes.
 
         Deliberately owns exactly one connection: the reconnecting
-        ``async for ws in websockets.connect(...)`` form resets the library's
+        ``async for ws in connect(...)`` form of the websockets library resets its
         own backoff after every successful handshake, which is the wrong
         behaviour for a PBX that accepts and immediately hangs up.
         """
@@ -374,7 +398,8 @@ class ARIConnection:
             f"{redact_failure_message(self.ari_endpoint)}..."
         )
 
-        async with websockets.connect(
+        async with await ari_websocket_connect(
+            self.ari_endpoint,
             ws_url,
             ping_interval=self._ping_interval,
             ping_timeout=10,
@@ -722,7 +747,7 @@ class ARIConnection:
         url = f"{self.ari_endpoint}/ari{path}"
         auth = aiohttp.BasicAuth(self.app_name, self.app_password)
 
-        async with aiohttp.ClientSession() as session:
+        async with await ari_session(self.ari_endpoint) as session:
             async with session.request(method, url, auth=auth, **kwargs) as response:
                 response_text = await response.text()
                 if response.status not in (200, 201, 204):
@@ -1343,7 +1368,7 @@ class ARIConnection:
         url = f"{self.ari_endpoint}/ari/bridges/{bridge_id}"
         auth = aiohttp.BasicAuth(self.app_name, self.app_password)
 
-        async with aiohttp.ClientSession() as session:
+        async with await ari_session(self.ari_endpoint) as session:
             async with session.delete(url, auth=auth) as response:
                 if response.status in (200, 204):
                     logger.info(
@@ -1503,7 +1528,7 @@ class ARIConnection:
         url = f"{self.ari_endpoint}/ari/channels/{channel_id}"
         auth = aiohttp.BasicAuth(self.app_name, self.app_password)
 
-        async with aiohttp.ClientSession() as session:
+        async with await ari_session(self.ari_endpoint) as session:
             async with session.delete(url, auth=auth) as response:
                 if response.status in (200, 204):
                     logger.info(
@@ -1715,6 +1740,29 @@ class ARIManager:
                 row.organization_id
             ):
                 external_pbx = None
+            if external_pbx:
+                try:
+                    for url, field, path in vicidial_urls(external_pbx):
+                        check_pbx_url_shape(url, field=field, path=path)
+                except EgressBlocked as e:
+                    external_pbx = None
+                    if self._should_log_validation_failure(
+                        row.id, "ari-external-pbx-url-refused"
+                    ):
+                        _log_ari_failure(
+                            DograhFailure(
+                                source=ErrorSource.TELEPHONY,
+                                type=ErrorType.CONFIG_ERROR,
+                                code="ari-external-pbx-url-refused",
+                                internal_message=str(e),
+                                external_message="Fix the VICIdial API URL: scheme://host[:port] plus its php path, with no credentials, '?' or '#'. Calls go on without the VICIdial integration.",
+                                provider="ari",
+                                error_owner="user",
+                                retryable=False,
+                            ),
+                            organization_id=row.organization_id,
+                            telephony_configuration_id=row.id,
+                        )
 
             if not all([ari_endpoint, app_name, app_password]):
                 if self._should_log_validation_failure(row.id, "ari-incomplete-config"):
@@ -1732,6 +1780,28 @@ class ARIManager:
                         organization_id=row.organization_id,
                         telephony_configuration_id=row.id,
                     )
+                continue
+
+            # Only the shape (deterministic) acts at load; a refusal by the allowlist depends on the environment and
+            # DNS, so it fails at connect and parks through the permanent-failure threshold.
+            try:
+                check_pbx_url_shape(
+                    ari_endpoint, field="ari_endpoint", path=ARI_ENDPOINT_PATH
+                )
+            except EgressBlocked as e:
+                await self._deactivate_invalid_config(
+                    row,
+                    DograhFailure(
+                        source=ErrorSource.TELEPHONY,
+                        type=ErrorType.CONFIG_ERROR,
+                        code="ari-endpoint-refused",
+                        internal_message=str(e),
+                        external_message="Fix the ARI endpoint: scheme://host[:port], with no credentials, '?' or '#'.",
+                        provider="ari",
+                        error_owner="user",
+                        retryable=False,
+                    ),
+                )
                 continue
 
             # The websocket itself still connects without a ws_client_name, so

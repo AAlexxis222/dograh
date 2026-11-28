@@ -9,6 +9,8 @@ from typing import Any, Mapping, Sequence
 import aiohttp
 from loguru import logger
 
+from api.services.telephony.providers.ari.egress import vicidial_session
+
 from .base import ExternalPBXAdapter, ExternalPBXResult, HeaderReader
 
 _LEAD_FIELD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
@@ -205,7 +207,9 @@ class VicidialAdapter(ExternalPBXAdapter):
             **extra,
         }
         try:
-            async with aiohttp.ClientSession(timeout=self._timeout) as session:
+            async with await vicidial_session(
+                self._agent_url, non_agent=False, timeout=self._timeout
+            ) as session:
                 async with session.get(self._agent_url, params=params) as response:
                     response_text = (await response.text()).strip()
                     ok = response.status == 200 and response_text.startswith("SUCCESS")
@@ -301,7 +305,9 @@ class VicidialAdapter(ExternalPBXAdapter):
             "field_name": "phone_number",
         }
         try:
-            async with aiohttp.ClientSession(timeout=self._timeout) as session:
+            async with await vicidial_session(
+                self._non_agent_url, non_agent=True, timeout=self._timeout
+            ) as session:
                 async with session.get(self._non_agent_url, params=params) as response:
                     body = (await response.text()).strip()
         except Exception as exc:
@@ -353,7 +359,9 @@ class VicidialAdapter(ExternalPBXAdapter):
             "campaign_id": _SYSTEM_DNC_LIST,
         }
         try:
-            async with aiohttp.ClientSession(timeout=self._timeout) as session:
+            async with await vicidial_session(
+                self._non_agent_url, non_agent=True, timeout=self._timeout
+            ) as session:
                 async with session.get(self._non_agent_url, params=params) as response:
                     body = (await response.text()).strip()
                     status_code = response.status
@@ -462,7 +470,9 @@ class VicidialAdapter(ExternalPBXAdapter):
             **safe_fields,
         }
         try:
-            async with aiohttp.ClientSession(timeout=self._timeout) as session:
+            async with await vicidial_session(
+                self._non_agent_url, non_agent=True, timeout=self._timeout
+            ) as session:
                 async with session.get(self._non_agent_url, params=params) as response:
                     response_text = (await response.text()).strip()
                     ok = response.status == 200 and _update_applied(response_text)

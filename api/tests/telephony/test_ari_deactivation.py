@@ -6,10 +6,12 @@ emitting one ERROR per attempt) without an operator intervening.
 """
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from api.errors.failure import DograhFailure, ErrorSource, ErrorType
+from api.services.security.egress_guard import EgressBlocked
 from api.services.telephony import ari_manager
 
 
@@ -306,3 +308,49 @@ def test_validation_failures_are_throttled_per_config(clock):
 
     clock[0] += ari_manager._FAILURE_LOG_INTERVAL
     assert manager._should_log_validation_failure(1, "ari-incomplete-config")
+
+
+@pytest.mark.asyncio
+async def test_stored_endpoint_with_query_or_fragment_is_parked(clock, db, logged):  # red: config kept active
+    row = _row(1)
+    row.credentials["ari_endpoint"] = "http://169.254.169.254/latest/meta-data/x?"
+    db.rows = [row, _row(2)]
+    configs = await ari_manager.ARIManager()._load_ari_configs()
+    assert [c["telephony_configuration_id"] for c in configs] == [2]
+    assert db.deactivated[0][2].startswith("ari-endpoint-refused:")
+
+
+@pytest.mark.asyncio
+async def test_stored_vicidial_url_with_query_drops_the_external_pbx(clock, db, logged, monkeypatch):  # red: kept
+    monkeypatch.setattr(ari_manager, "external_pbx_integrations_enabled", AsyncMock(return_value=True))
+    row = _row(1)
+    row.credentials["external_pbx"] = {"type": "vicidial", "agent_api": {
+        "url": "https://vici.example.com/agc/api.php?function=x", "username": "u", "password": "p"}, "non_agent_api": None}
+    db.rows = [row]
+    configs = await ari_manager.ARIManager()._load_ari_configs()
+    assert configs[0]["external_pbx"] is None and db.deactivated == []  # the call path keeps working without the PBX
+    assert logged[0][0].code == "ari-external-pbx-url-refused" and logged[0][0].retryable is False
+
+
+@pytest.mark.asyncio
+async def test_refused_endpoint_parks_at_the_permanent_threshold(clock, db, logged, monkeypatch):
+    conn = _connection()
+    conn._running = True
+    attempts = [0]
+
+    async def _connect_and_listen():
+        attempts[0] += 1
+        if attempts[0] > ari_manager._PERMANENT_FAILURE_THRESHOLD:
+            conn._running = False
+            return
+        raise EgressBlocked("pbx.example.com", "refused in this test", field="ari_endpoint", hint="h")
+
+    async def _no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(conn, "_connect_and_listen", _connect_and_listen)
+    monkeypatch.setattr(ari_manager.asyncio, "sleep", _no_sleep)
+    await conn._connection_loop()
+    failure = logged[0][0]
+    assert failure.code == "ari-endpoint-refused" and failure.type == ErrorType.CONFIG_ERROR and failure.retryable is False
+    assert len(db.deactivated) == 1  # parked by the permanent threshold, not after the 3600 s transient window

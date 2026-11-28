@@ -33,6 +33,7 @@ from api.services.telephony.providers.ari.dial_string import (
     DEFAULT_DIAL_STRING_TEMPLATE,
     build_dial_string,
 )
+from api.services.telephony.providers.ari.egress import ari_session
 from api.services.telephony.providers.ari.external_pbx import create_adapter
 
 if TYPE_CHECKING:
@@ -144,7 +145,7 @@ class ARIProvider(TelephonyProvider):
             f"via app={self.stasis_app_name}, workflow_run_id={workflow_run_id}"
         )
 
-        async with aiohttp.ClientSession() as session:
+        async with await ari_session(self.ari_endpoint) as session:
             # Asterisk can destroy a rejected/busy channel before this POST
             # returns, without ever entering Stasis. Publish our chosen ID
             # first so the manager can resolve even that earliest event.
@@ -188,7 +189,7 @@ class ARIProvider(TelephonyProvider):
 
         endpoint = f"{self.base_url}/channels/{call_id}"
 
-        async with aiohttp.ClientSession() as session:
+        async with await ari_session(self.ari_endpoint) as session:
             async with session.get(endpoint, auth=self._get_auth()) as response:
                 if response.status != 200:
                     error_data = await response.text()
@@ -525,7 +526,7 @@ class ARIProvider(TelephonyProvider):
                 "timeout": timeout,  # Keep timeout for transfer calls
             }
 
-            async with aiohttp.ClientSession() as session:
+            async with await ari_session(self.ari_endpoint) as session:
                 async with session.post(
                     endpoint,
                     params=params,
@@ -581,7 +582,7 @@ class ARIProvider(TelephonyProvider):
         params = {"reason_code": reason}
 
         try:
-            async with aiohttp.ClientSession() as session:
+            async with await ari_session(self.ari_endpoint) as session:
                 async with session.delete(
                     endpoint, params=params, auth=self._get_auth()
                 ) as response:
@@ -603,7 +604,7 @@ class ARIProvider(TelephonyProvider):
         endpoint = f"{self.base_url}/channels/{channel_id}/answer"
 
         try:
-            async with aiohttp.ClientSession() as session:
+            async with await ari_session(self.ari_endpoint) as session:
                 async with session.post(endpoint, auth=self._get_auth()) as response:
                     if response.status in (200, 204):
                         logger.info(f"[ARI] Channel {channel_id} answered")

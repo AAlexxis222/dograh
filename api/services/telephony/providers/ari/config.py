@@ -4,9 +4,15 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from api.services.security.egress_guard import check_pbx_url_shape
 from api.services.telephony.providers.ari.dial_string import (
     DEFAULT_DIAL_STRING_TEMPLATE,
     has_channel_technology,
+)
+from api.services.telephony.providers.ari.egress import (
+    ARI_ENDPOINT_PATH,
+    VICIDIAL_AGENT_API_PATH,
+    VICIDIAL_NON_AGENT_API_PATH,
 )
 
 
@@ -24,6 +30,11 @@ class VicidialAgentAPIConfiguration(BaseModel):
         stripped = value.strip()
         if not stripped.startswith(("http://", "https://")):
             raise ValueError("VICIdial agent API URL must use http:// or https://")
+        check_pbx_url_shape(
+            stripped,
+            field="external_pbx.agent_api.url",
+            path=VICIDIAL_AGENT_API_PATH,
+        )
         return stripped
 
 
@@ -43,6 +54,12 @@ class VicidialNonAgentAPIConfiguration(BaseModel):
         stripped = value.strip()
         if stripped and not stripped.startswith(("http://", "https://")):
             raise ValueError("VICIdial non-agent API URL must use http:// or https://")
+        if stripped:
+            check_pbx_url_shape(
+                stripped,
+                field="external_pbx.non_agent_api.url",
+                path=VICIDIAL_NON_AGENT_API_PATH,
+            )
         return stripped or None
 
     @model_validator(mode="after")
@@ -98,6 +115,12 @@ class ARIConfigurationRequest(BaseModel):
         default=None,
         description="Optional external PBX connected through this Asterisk instance",
     )
+
+    @field_validator("ari_endpoint")
+    @classmethod
+    def validate_ari_endpoint(cls, value: str) -> str:
+        check_pbx_url_shape(value, field="ari_endpoint", path=ARI_ENDPOINT_PATH)
+        return value
 
     @field_validator("dial_string_template")
     @classmethod
