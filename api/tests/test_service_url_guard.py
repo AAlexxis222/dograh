@@ -738,7 +738,26 @@ async def test_a_host_that_failed_to_resolve_is_refused_on_the_run_again(
     assert dns.lookups == 1  # the failure is read from the cache, not looked up again
 
 
-async def test_the_wrapper_gives_up_after_4_attempts(enforced, monkeypatch):
+async def test_a_build_that_meets_more_hosts_than_the_old_bound_still_builds(
+    enforced, monkeypatch
+):
+    # Review r4 (be16a41f7a63): a fixed number of attempts encoded the largest builder of the factory.
+    _lookup_threads(monkeypatch)
+    hosts = [f"h{i}.example.com" for i in range(5)]
+    runs = []
+
+    def builder():
+        runs.append(1)
+        return [check_service_url(f"https://{h}/v1", field="base_url") for h in hosts]
+
+    targets = await build_resolving_service_hosts(builder)
+    assert [target.host for target in targets] == hosts  # red today: RuntimeError
+    assert len(runs) == 6  # one miss per host, then the run that reads them all
+
+
+async def test_the_wrapper_stops_when_a_host_it_resolved_misses_again(
+    enforced, monkeypatch
+):
     lookups = []
     # A resolver that never stores: every run misses again.
     monkeypatch.setattr(
@@ -752,9 +771,11 @@ async def test_the_wrapper_gives_up_after_4_attempts(enforced, monkeypatch):
         runs.append(1)
         raise ServiceHostUnresolved("svc.example.com", 443)
 
-    with pytest.raises(RuntimeError, match="after 4 attempts"):
+    with pytest.raises(
+        RuntimeError, match="'svc.example.com' port 443 unresolved again"
+    ):
         await build_resolving_service_hosts(builder)
-    assert len(runs) == 4 and len(lookups) == 3
+    assert len(runs) == 2 and lookups == [("svc.example.com", 443)]
 
 
 async def test_with_the_guard_off_the_wrapper_builds_once_and_looks_nothing_up(

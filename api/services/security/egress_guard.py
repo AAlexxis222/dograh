@@ -50,8 +50,6 @@ _RESOLUTION_TTL_SECONDS = 60.0
 # not refuse a host for a full minute.
 _FAILED_RESOLUTION_TTL_SECONDS = 5.0
 _RESOLUTION_CACHE_SIZE = 256
-# A build runs once, plus once per host it meets uncached (Deepgram Flux, with two URLs, needs 3).
-_MAX_BUILD_ATTEMPTS = 4
 
 # A failed lookup may be a resolver hiccup: the refusal says so instead of reading like a bad configuration.
 _UNRESOLVED = (
@@ -436,20 +434,22 @@ async def build_resolving_service_hosts[T](
     the loop, and the builder runs again. Every async caller of a builder that checks service URLs goes through it.
 
     A builder must check its URLs before it builds anything with side effects (a session, a cache): a re-run repeats
-    what comes before the check. Guard off: no lookup, no miss, one run.
+    what comes before the check. Guard off: no lookup, no miss, one run. Each run either meets a host this call has
+    not resolved yet, or ends: a host it resolved and meets unresolved again stops the build.
     """
-    attempt = 1
+    resolved: set[_Key] = set()
     while True:
         try:
             return builder(*args, **kwargs)
         except ServiceHostUnresolved as miss:
-            if attempt == _MAX_BUILD_ATTEMPTS:
+            key = (miss.host, miss.port)
+            if key in resolved:
                 name = getattr(builder, "__name__", repr(builder))
                 raise RuntimeError(
-                    f"{name} still met an unresolved service host after {attempt} attempts"
+                    f"{name} met service host '{miss.host}' port {miss.port} unresolved again after resolving it"
                 ) from miss
             await asyncio.to_thread(_service_resolutions.resolve, miss.host, miss.port)
-        attempt += 1
+            resolved.add(key)
 
 
 async def guard_egress(
