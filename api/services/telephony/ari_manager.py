@@ -108,6 +108,27 @@ def _log_ari_failure(
     )
 
 
+def _ari_user_failure(
+    code: str,
+    internal_message: str,
+    external_message: str,
+    *,
+    error_type: ErrorType = ErrorType.CONFIG_ERROR,
+    retryable: bool = False,
+) -> DograhFailure:
+    """A telephony failure the tenant's ARI settings cause (owner: the user), the shape every egress refusal takes."""
+    return DograhFailure(
+        source=ErrorSource.TELEPHONY,
+        type=error_type,
+        code=code,
+        internal_message=internal_message,
+        external_message=external_message,
+        provider="ari",
+        error_owner="user",
+        retryable=retryable,
+    )
+
+
 def _refusal_hangup_note(
     error: CallConcurrencyLimitError, organization_id: int, channel_id: str
 ) -> str:
@@ -327,26 +348,18 @@ class ARIConnection:
                 # transient window); a name that did not resolve may be a DNS hiccup and stays transient, as the
                 # socket error it replaced was.
                 if e.unresolved:
-                    failure = DograhFailure(
-                        source=ErrorSource.TELEPHONY,
-                        type=ErrorType.PROVIDER_ERROR,
-                        code="ari-endpoint-unresolved",
-                        internal_message=str(e),
-                        external_message="The ARI endpoint host name could not be resolved; check it in the telephony settings.",
-                        provider="ari",
-                        error_owner="user",
+                    failure = _ari_user_failure(
+                        "ari-endpoint-unresolved",
+                        str(e),
+                        "The ARI endpoint host name could not be resolved; check it in the telephony settings.",
+                        error_type=ErrorType.PROVIDER_ERROR,
                         retryable=True,
                     )
                 else:
-                    failure = DograhFailure(
-                        source=ErrorSource.TELEPHONY,
-                        type=ErrorType.CONFIG_ERROR,
-                        code="ari-endpoint-refused",
-                        internal_message=str(e),
-                        external_message="The ARI endpoint is not an allowed destination; fix it in the telephony settings or ask the operator to allow it.",
-                        provider="ari",
-                        error_owner="user",
-                        retryable=False,
+                    failure = _ari_user_failure(
+                        "ari-endpoint-refused",
+                        str(e),
+                        "The ARI endpoint is not an allowed destination; fix it in the telephony settings or ask the operator to allow it.",
                     )
                 await self._record_failure(failure, operation="connect ARI websocket")
             except Exception as e:
@@ -1762,15 +1775,10 @@ class ARIManager:
                         row.id, "ari-external-pbx-url-refused"
                     ):
                         _log_ari_failure(
-                            DograhFailure(
-                                source=ErrorSource.TELEPHONY,
-                                type=ErrorType.CONFIG_ERROR,
-                                code="ari-external-pbx-url-refused",
-                                internal_message=str(e),
-                                external_message="Fix the VICIdial API URL: scheme://host[:port] plus its php path, with no credentials, '?' or '#'. Calls go on without the VICIdial integration.",
-                                provider="ari",
-                                error_owner="user",
-                                retryable=False,
+                            _ari_user_failure(
+                                "ari-external-pbx-url-refused",
+                                str(e),
+                                "Fix the VICIdial API URL: scheme://host[:port] plus its php path, with no credentials, '?' or '#'. Calls go on without the VICIdial integration.",
                             ),
                             organization_id=row.organization_id,
                             telephony_configuration_id=row.id,
@@ -1801,15 +1809,10 @@ class ARIManager:
             except EgressBlocked as e:
                 await self._deactivate_invalid_config(
                     row,
-                    DograhFailure(
-                        source=ErrorSource.TELEPHONY,
-                        type=ErrorType.CONFIG_ERROR,
-                        code="ari-endpoint-refused",
-                        internal_message=str(e),
-                        external_message="Fix the ARI endpoint: scheme://host[:port], with no credentials, '?' or '#'.",
-                        provider="ari",
-                        error_owner="user",
-                        retryable=False,
+                    _ari_user_failure(
+                        "ari-endpoint-refused",
+                        str(e),
+                        "Fix the ARI endpoint: scheme://host[:port], with no credentials, '?' or '#'.",
                     ),
                 )
                 continue
