@@ -1,6 +1,7 @@
 """VOZ-N0-41: service URLs honour URL_GUARD_ENFORCE (VOZ-AC-B5-91, VOZ-AC-B0-30)."""
 
 import asyncio
+import concurrent.futures
 import contextlib
 import socket
 import threading
@@ -315,6 +316,44 @@ async def test_a_validation_that_outlasts_its_deadline_is_refused(monkeypatch):
     assert time.monotonic() - started < 1.5
     ((status,),) = e.value.args
     assert status["model"] == "all" and "did not finish within" in status["message"]
+
+
+def _default_executor_size(loop) -> int:
+    """The worker count of the loop's default executor: the one it has, or the one it builds on first use."""
+    executor = getattr(loop, "_default_executor", None)
+    if executor is None:
+        executor = concurrent.futures.ThreadPoolExecutor()  # the stdlib's default size, as the loop builds it
+        executor.shutdown()
+    return executor._max_workers
+
+
+async def test_hanging_saves_leave_the_loops_default_executor_free(monkeypatch):
+    # Review r4 (1bb881098f42): the checks ran on the loop's default executor, which also serves loop.getaddrinfo
+    # (aiohttp and websocket DNS) and every to_thread of the api, so saves that hang on a tenant URL filled it.
+    loop = asyncio.get_running_loop()
+    gate = threading.Event()
+    monkeypatch.setattr(
+        UserConfigurationValidator,
+        "_validate_configuration",
+        lambda self, configuration: gate.wait(10) and [],
+    )
+    saves = [
+        asyncio.create_task(UserConfigurationValidator().validate(SimpleNamespace()))
+        for _ in range(_default_executor_size(loop))
+    ]
+    probes = []
+    try:
+        await asyncio.sleep(0.1)  # every save has handed its checks over
+        probes = [
+            asyncio.create_task(asyncio.to_thread(lambda: None)),
+            asyncio.create_task(loop.getaddrinfo("127.0.0.1", 80)),
+        ]
+        done, _ = await asyncio.wait(probes, timeout=2)
+        # red today: both wait behind the hanging saves
+        assert len(done) == 2, "the loop's default executor is held by the saves"
+    finally:
+        gate.set()
+        await asyncio.gather(*saves, *probes, return_exceptions=True)
 
 
 async def test_an_async_build_with_a_cold_host_does_not_hold_the_event_loop(
