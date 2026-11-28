@@ -27,6 +27,8 @@ x-cell-env: &cell-env
   LOG_LEVEL: "INFO"
   SERIALIZE_LOG_OUTPUT: "true"
   URL_GUARD_ENFORCE: "true"
+  # PBX endpoints (Asterisk ARI, VICIdial) a tenant may reach on a private network: hosts and CIDR ranges with optional port, set by the operator. Empty: every private PBX destination is refused (api/services/security/egress_flag.py).
+  URL_GUARD_PBX_ALLOWLIST: "${URL_GUARD_PBX_ALLOWLIST:-}"
   # Migrations run out of band in a cell (start_services_docker.sh skips them), never on a role's start.
   RUN_MIGRATIONS_ON_START: "false"
   # One duty per role: by default a role runs no singleton and no arq worker; coordinators turns the singletons on.
@@ -170,4 +172,6 @@ services:
     environment: { ENVIRONMENT: production, TURN_DENY_INTERNAL_PEERS: "true" }
   cloudflared: !reset null
 networks:
-  turn-net: {}
+  # Fixed subnets: the PBX allowlist can never open them (CELL_APP_NETWORK / CELL_TURN_NETWORK in api/services/security/egress_flag.py; a test compares both). 198.18.0.0/15 is the RFC 2544 benchmarking block: no customer LAN, Docker pool or AWS default VPC uses it.
+  app-network: { ipam: { config: [ { subnet: 198.18.0.0/24 } ] } }
+  turn-net: { ipam: { config: [ { subnet: 198.18.1.0/24 } ] } }

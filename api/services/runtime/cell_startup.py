@@ -9,7 +9,12 @@ import sys
 
 from api.services.runtime.cell_state import is_cell, parse_call_k_p
 from api.services.security import credential_box
-from api.services.security.egress_flag import URL_GUARD_FLAG, url_guard_enforced
+from api.services.security.egress_flag import (
+    PBX_ALLOWLIST_FLAG,
+    URL_GUARD_FLAG,
+    parse_pbx_allowlist,
+    url_guard_enforced,
+)
 
 # Levels at or above INFO. Anything else (DEBUG, TRACE, numbers, unknown names, unset) can log caller text.
 _SAFE_LOG_LEVELS = {"INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"}
@@ -90,6 +95,17 @@ def assert_cell_startup_config(where: str = "api.app") -> None:
             f"{URL_GUARD_FLAG} is not exactly 'true', so tools could reach cloud metadata (IMDS) and the Docker network",
             f"set {URL_GUARD_FLAG}=true in the cell env (docker-compose.cell.yaml sets it for every role)",
         )
+    # VOZ-N0-43: a malformed operator allowlist would refuse every private PBX endpoint at the first call; fail here instead.
+    try:
+        parse_pbx_allowlist(os.environ.get(PBX_ALLOWLIST_FLAG))
+    except ValueError as e:
+        raise CellStartupError(
+            "pbx_allowlist_invalid",
+            where,
+            f"{PBX_ALLOWLIST_FLAG} is malformed ({e}), so every private PBX endpoint would be refused",
+            f"fix {PBX_ALLOWLIST_FLAG}: comma-separated host[:port], IPv4 address or CIDR[:port], or [IPv6 address or CIDR][:port]; "
+            "leave it empty to refuse every private PBX destination",
+        ) from e
     # VOZ-AC-B4-46b: without the secret a cell refuses every answer URL (callback_auth.require_answer_url_token),
     # so every answered outbound call would drop while the cell reports healthy.
     if not os.environ.get("TELEPHONY_WS_TOKEN_SECRET"):

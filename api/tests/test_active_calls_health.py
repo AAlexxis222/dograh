@@ -173,6 +173,22 @@ def test_startup_refuses_a_cell_that_does_not_enforce_the_url_guard(
         assert key in message, message
 
 
+def test_startup_refuses_a_malformed_pbx_allowlist_in_cell(cell_env, monkeypatch):  # red: DID NOT RAISE
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.0.0.1/8")
+    with pytest.raises(RuntimeError) as e:
+        assert_cell_startup_config()
+    # CellStartupError has no structured fields (cell_startup.py:18-22): assert on its code= and reason= tokens.
+    message = str(e.value)
+    assert message.startswith("code=pbx_allowlist_invalid where=")
+    assert "reason=URL_GUARD_PBX_ALLOWLIST is malformed (URL_GUARD_PBX_ALLOWLIST entry '10.0.0.1/8'" in message
+
+
+@pytest.mark.parametrize("value", ["", "10.20.0.0/16:8088, pbx.internal"])
+def test_startup_accepts_an_empty_or_valid_pbx_allowlist_in_cell(cell_env, monkeypatch, value):  # regression
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", value)
+    assert_cell_startup_config()
+
+
 def test_startup_validates_the_master_key_without_touching_the_loader_cache(
     cell_env, monkeypatch
 ):
