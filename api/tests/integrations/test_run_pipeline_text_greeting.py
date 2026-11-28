@@ -140,8 +140,8 @@ def _find_processor_by_class_name(pipeline_task, class_name: str):
 async def _wait_for(predicate, *, timeout: float, interval: float = 0.05) -> bool:
     """Poll ``predicate`` (sync callable returning bool) until it returns True
     or the timeout elapses. Returns the final predicate value."""
-    deadline = asyncio.get_event_loop().time() + timeout
-    while asyncio.get_event_loop().time() < deadline:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
         if predicate():
             return True
         await asyncio.sleep(interval)

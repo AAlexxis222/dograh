@@ -11,6 +11,7 @@ from typing import Optional
 from loguru import logger
 
 from api.db.db_client import DBClient
+from api.services.security.egress_guard import build_resolving_service_hosts
 
 from .azure_openai_service import AzureOpenAIEmbeddingService
 from .base import BaseEmbeddingService
@@ -79,7 +80,8 @@ async def build_embedding_service(
     model_id = model or DEFAULT_EMBEDDING_MODEL
 
     if provider == ServiceProviders.AZURE.value and endpoint:
-        return AzureOpenAIEmbeddingService(
+        return await build_resolving_service_hosts(
+            AzureOpenAIEmbeddingService,
             db_client=db_client,
             api_key=api_key,
             endpoint=endpoint,
@@ -91,7 +93,8 @@ async def build_embedding_service(
         cid = correlation_id
         if cid is None and resolve_correlation:
             cid = await resolve_embedding_correlation_id(service_key=api_key)
-        return DograhEmbeddingService(
+        return await build_resolving_service_hosts(
+            DograhEmbeddingService,
             db_client=db_client,
             api_key=api_key,
             model_id=model_id,
@@ -99,7 +102,8 @@ async def build_embedding_service(
             correlation_id=cid,
         )
 
-    return OpenAIEmbeddingService(
+    return await build_resolving_service_hosts(
+        OpenAIEmbeddingService,
         db_client=db_client,
         api_key=api_key,
         model_id=model_id,

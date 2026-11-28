@@ -12,6 +12,7 @@ from api.services.pipecat.service_factory import (
     create_llm_service_from_provider,
     create_llm_service_with_model_override,
 )
+from api.services.security.egress_guard import build_resolving_service_hosts
 from api.services.workflow.dto import QANodeData
 
 QA_USAGE_CONTEXT = "qa_analysis"
@@ -42,7 +43,8 @@ async def create_qa_llm_service(
             kwargs["endpoint"] = qa_data.qa_endpoint or ""
         # Custom OpenAI-compatible endpoints are supported only when QA reuses
         # the workflow LLM; the QA-specific endpoint field is Azure-only.
-        llm = create_llm_service_from_provider(
+        llm = await build_resolving_service_hosts(
+            create_llm_service_from_provider,
             provider,
             model,
             api_key,
@@ -68,7 +70,8 @@ async def create_qa_llm_service(
         qa_data.qa_model if qa_data.qa_model and qa_data.qa_model != "default" else None
     )
     model = model_override or user_configuration.llm.model
-    llm = create_llm_service_with_model_override(
+    llm = await build_resolving_service_hosts(
+        create_llm_service_with_model_override,
         user_configuration,
         model_override,
         correlation_id=correlation_id,

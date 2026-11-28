@@ -13,6 +13,7 @@ from pipecat.utils.tracing.service_attributes import add_llm_span_attributes
 from api.schemas.tool import DEFAULT_TRANSFER_INTRODUCTION_PROMPT
 from api.services.pipecat.service_factory import create_tts_service
 from api.services.pipecat.speech_synthesis import synthesize_speech
+from api.services.security.egress_guard import build_resolving_service_hosts
 from api.services.telephony.transfer_audio import store_transfer_audio
 
 PREPARATION_TIMEOUT_SECONDS = 8
@@ -141,7 +142,8 @@ async def prepare_transfer_introduction(
                 logger.warning("Transfer introduction skipped reason=invalid_summary")
                 return None
             stage = "synthesis"
-            tts = create_tts_service(
+            tts = await build_resolving_service_hosts(
+                create_tts_service,
                 agent.user_config,
                 engine._audio_config,
                 organization_id=organization_id,

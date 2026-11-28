@@ -19,10 +19,40 @@ from api.errors.failure import (
     log_failure,
     redact_failure_message,
 )
+from api.services.security.egress_guard import EgressBlocked, guard_egress
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.utils.credential_auth import build_auth_header
 
 PRE_CALL_FETCH_TIMEOUT_SECONDS = 10
+_URL_HINT = (
+    "point the pre-call fetch URL at a public http(s) endpoint: private, loopback, "
+    "link-local and internal service addresses are not reachable"
+)
+
+
+def _log_config_failure(
+    code: str,
+    internal_message: str,
+    external_message: str,
+    *,
+    organization_id: int,
+    workflow_id: int,
+) -> None:
+    """Log a pre-call fetch failure the tenant's configuration caused (user-owned, not retryable)."""
+    log_failure(
+        DograhFailure(
+            source=ErrorSource.INTEGRATION,
+            type=ErrorType.CONFIG_ERROR,
+            code=code,
+            internal_message=internal_message,
+            external_message=external_message,
+            provider="pre-call-fetch",
+            error_owner="user",
+            retryable=False,
+        ),
+        organization_id=organization_id,
+        workflow_id=workflow_id,
+    )
 
 
 def _extract_initial_context(response_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -88,17 +118,10 @@ async def execute_pre_call_fetch(
             if credential:
                 headers.update(build_auth_header(credential))
             else:
-                log_failure(
-                    DograhFailure(
-                        source=ErrorSource.INTEGRATION,
-                        type=ErrorType.CONFIG_ERROR,
-                        code="pre-call-fetch-credential-not-found",
-                        internal_message="Pre-call fetch credential was not found",
-                        external_message="The credential configured for pre-call fetch no longer exists.",
-                        provider="pre-call-fetch",
-                        error_owner="user",
-                        retryable=False,
-                    ),
+                _log_config_failure(
+                    "pre-call-fetch-credential-not-found",
+                    "Pre-call fetch credential was not found",
+                    "The credential configured for pre-call fetch no longer exists.",
                     organization_id=organization_id,
                     workflow_id=workflow_id,
                 )
@@ -117,7 +140,12 @@ async def execute_pre_call_fetch(
     logger.info(f"Pre-call fetch: POST {redact_failure_message(url)}")
 
     try:
-        async with httpx.AsyncClient(timeout=PRE_CALL_FETCH_TIMEOUT_SECONDS) as client:
+        # The tenant sets this URL: the guard decides where the request may go. With the guard off the
+        # DEPLOYMENT_MODE check runs, as for custom tools and the transfer resolver (in OSS mode it lets it through).
+        target = await guard_egress(url, field="pre_call_fetch_url", hint=_URL_HINT)
+        async with target.httpx_client(
+            timeout=PRE_CALL_FETCH_TIMEOUT_SECONDS
+        ) as client:
             response = await client.post(url, headers=headers, json=payload)
 
             try:
@@ -127,17 +155,10 @@ async def execute_pre_call_fetch(
 
             if response.is_success:
                 if not isinstance(response_data, dict):
-                    log_failure(
-                        DograhFailure(
-                            source=ErrorSource.INTEGRATION,
-                            type=ErrorType.CONFIG_ERROR,
-                            code="pre-call-fetch-invalid-response",
-                            internal_message="Pre-call fetch response was not a JSON object",
-                            external_message="The pre-call fetch endpoint returned an invalid response.",
-                            provider="pre-call-fetch",
-                            error_owner="user",
-                            retryable=False,
-                        ),
+                    _log_config_failure(
+                        "pre-call-fetch-invalid-response",
+                        "Pre-call fetch response was not a JSON object",
+                        "The pre-call fetch endpoint returned an invalid response.",
                         organization_id=organization_id,
                         workflow_id=workflow_id,
                     )
@@ -168,6 +189,15 @@ async def execute_pre_call_fetch(
                 )
                 return {}
 
+    except EgressBlocked as e:
+        _log_config_failure(
+            "pre-call-fetch-url-blocked",
+            str(e),
+            f"The pre-call fetch URL was refused: {e.reason}. {e.hint}",
+            organization_id=organization_id,
+            workflow_id=workflow_id,
+        )
+        return {}
     except httpx.TimeoutException as e:
         log_failure(
             classify_exception(

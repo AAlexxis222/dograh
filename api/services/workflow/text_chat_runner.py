@@ -58,6 +58,7 @@ from api.services.pipecat.worker_runner import (
     run_pipeline_worker,
     wait_for_pipeline_worker_started,
 )
+from api.services.security.egress_guard import build_resolving_service_hosts
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.pipecat_engine import (
@@ -542,8 +543,11 @@ async def execute_text_chat_pending_turn(
     )
 
     service_tuning = run_configs.get("service_tuning")
-    llm = create_llm_service(
-        user_config, correlation_id=mps_correlation_id, tuning=service_tuning
+    llm = await build_resolving_service_hosts(
+        create_llm_service,
+        user_config,
+        correlation_id=mps_correlation_id,
+        tuning=service_tuning,
     )
     inference_llm = llm
     call_dispositions = WorkflowConfigurationDefaults.model_validate(
@@ -562,7 +566,8 @@ async def execute_text_chat_pending_turn(
         needs_extraction_llm
         and user_config.llm.provider == ServiceProviders.DOGRAH.value
     ):
-        variable_extraction_llm = create_llm_service(
+        variable_extraction_llm = await build_resolving_service_hosts(
+            create_llm_service,
             user_config,
             correlation_id=mps_correlation_id,
             usage_context="variable_extraction",
@@ -570,7 +575,8 @@ async def execute_text_chat_pending_turn(
             role="extraction",
         )
     elif needs_extraction_llm and not shares_existing_llm:
-        variable_extraction_llm = create_llm_service(
+        variable_extraction_llm = await build_resolving_service_hosts(
+            create_llm_service,
             user_config,
             correlation_id=mps_correlation_id,
             tuning=service_tuning,
@@ -977,7 +983,8 @@ async def extract_text_chat_final_variables(
         # Reuse the id the conversation already billed against rather than
         # minting a new one for a run that is over.
         correlation_id = initial_context.get(MPS_CORRELATION_ID_CONTEXT_KEY)
-        llm = create_llm_service(
+        llm = await build_resolving_service_hosts(
+            create_llm_service,
             user_config,
             correlation_id=correlation_id,
             usage_context="variable_extraction",

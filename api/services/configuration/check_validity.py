@@ -1,4 +1,7 @@
-from typing import Optional, TypedDict
+import asyncio
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Optional, TypedDict
 
 import httpx
 import openai
@@ -12,13 +15,17 @@ from groq import Groq
 from api.schemas.ai_model_configuration import (
     EffectiveAIModelConfiguration,
 )
+from api.services.configuration.client_urls import (
+    SERVICE_URL_FIELDS,
+    service_client_url,
+)
 from api.services.configuration.registry import (
     HOPPER_API_BASE_URL,
     ServiceConfig,
     ServiceProviders,
 )
 from api.services.mps_service_key_client import mps_service_key_client
-from api.utils.url_security import validate_user_configured_service_url
+from api.services.security.egress_guard import EgressTarget, check_service_url
 
 AuthContext = TypedDict(
     "AuthContext",
@@ -44,6 +51,18 @@ _OPENAI_COMPATIBLE_PROVIDER_NAMES = {
 _OPENAI_COMPATIBLE_PROVIDER_BASE_URLS = {
     ServiceProviders.HOPPER.value: HOPPER_API_BASE_URL,
 }
+
+# The bound of a key check that connects to a URL the tenant set (the same as the fixed-host checks below).
+_KEY_CHECK_TIMEOUT_SECONDS = 10.0
+# The bound of a whole validation: at most four sections (llm, stt, tts or realtime, embeddings), one bounded check each.
+_VALIDATION_DEADLINE_SECONDS = 4 * _KEY_CHECK_TIMEOUT_SECONDS
+# How many saves run their checks at once. A pool of their own: the loop's default executor also serves the process's
+# DNS (loop.getaddrinfo) and its to_thread calls, which saves that hang on a tenant URL must not hold. A save beyond
+# the pool waits in it, within its deadline.
+_VALIDATION_WORKERS = 4
+_VALIDATION_EXECUTOR = ThreadPoolExecutor(
+    max_workers=_VALIDATION_WORKERS, thread_name_prefix="config-validation"
+)
 
 
 class UserConfigurationValidator:
@@ -101,8 +120,42 @@ class UserConfigurationValidator:
             "organization_id": organization_id,
             "created_by": created_by,
         }
-        status_list = []
+        # The checks are synchronous network work (DNS, provider key checks): they run on the validator's pool, off
+        # the event loop the api's requests share, and the request has a total deadline. The context is copied, as
+        # to_thread does, so their logs keep the request's run and org ids.
+        try:
+            status_list = await asyncio.wait_for(
+                asyncio.get_running_loop().run_in_executor(
+                    _VALIDATION_EXECUTOR,
+                    contextvars.copy_context().run,
+                    self._validate_configuration,
+                    configuration,
+                ),
+                _VALIDATION_DEADLINE_SECONDS,
+            )
+        except TimeoutError:
+            raise ValueError(
+                [
+                    {
+                        "model": "all",
+                        "message": (
+                            f"Validation did not finish within {_VALIDATION_DEADLINE_SECONDS:.0f} s: "
+                            "a provider did not answer in time. Try again."
+                        ),
+                    }
+                ]
+            ) from None
 
+        if status_list:
+            raise ValueError(status_list)
+
+        return {"status": [{"model": "all", "message": "ok"}]}
+
+    def _validate_configuration(
+        self, configuration: EffectiveAIModelConfiguration
+    ) -> list[APIKeyStatus]:
+        """The error statuses of every section the configuration uses. Blocking: it connects to the providers."""
+        status_list: list[APIKeyStatus] = []
         status_list.extend(self._validate_service(configuration.llm, "llm"))
         if configuration.is_realtime:
             status_list.extend(
@@ -119,11 +172,7 @@ class UserConfigurationValidator:
                 configuration.embeddings, "embeddings", required=False
             )
         )
-
-        if status_list:
-            raise ValueError(status_list)
-
-        return {"status": [{"model": "all", "message": "ok"}]}
+        return status_list
 
     def _validate_service(
         self,
@@ -139,13 +188,16 @@ class UserConfigurationValidator:
 
         provider = service_config.provider
 
-        for url_field in ("base_url", "endpoint"):
+        # Where each checked URL may connect: the key check below uses the same address. The check judges the URL
+        # the runtime's client will use, so a value is saved exactly when a call can use it.
+        targets: dict[str, EgressTarget] = {}
+        for url_field in SERVICE_URL_FIELDS:
             url = getattr(service_config, url_field, None)
             if url:
                 try:
-                    validate_user_configured_service_url(
-                        url,
-                        field_name=url_field,
+                    targets[url_field] = check_service_url(
+                        service_client_url(provider, service_name, url),
+                        field=url_field,
                     )
                 except ValueError as e:
                     return [{"model": service_name, "message": str(e)}]
@@ -227,7 +279,9 @@ class UserConfigurationValidator:
         api_key = service_config.api_key
 
         try:
-            if not self._check_api_key(provider, api_key, service_config):
+            if not self._check_api_key(
+                provider, api_key, service_config, targets.get("base_url")
+            ):
                 return [
                     {
                         "model": service_name,
@@ -247,8 +301,13 @@ class UserConfigurationValidator:
         provider: str,
         api_key: str,
         service_config: Optional[ServiceConfig] = None,
+        target: Optional[EgressTarget] = None,
     ) -> bool:
-        """Check if an API key for a provider is valid."""
+        """Check if an API key for a provider is valid.
+
+        ``target`` is where the guard let the config's base_url connect; the validators that connect to that URL
+        use it, so the check reaches the address the guard validated.
+        """
         validator = self._validator_map.get(provider)
         if not validator:
             return False
@@ -259,23 +318,61 @@ class UserConfigurationValidator:
             ServiceProviders.HOPPER.value,
             ServiceProviders.OPENAI_REALTIME.value,
         ):
-            return validator(provider, api_key, service_config)
+            return validator(provider, api_key, service_config, target)
         return validator(provider, api_key)
 
     def _check_openai_api_key(
-        self, model: str, api_key: str, service_config: Optional[ServiceConfig] = None
+        self,
+        model: str,
+        api_key: str,
+        service_config: Optional[ServiceConfig] = None,
+        target: Optional[EgressTarget] = None,
     ) -> bool:
+        # It runs on validate()'s worker thread, against a URL the tenant may set. asyncio.run refuses to start on
+        # an event loop, and the async client can be cut off: see _list_openai_models.
+        return asyncio.run(
+            self._list_openai_models(model, api_key, service_config, target)
+        )
+
+    async def _list_openai_models(
+        self,
+        model: str,
+        api_key: str,
+        service_config: Optional[ServiceConfig],
+        target: Optional[EgressTarget],
+    ) -> bool:
+        """One attempt with a deadline on the whole request: the SDK's timeout bounds each read, so a server that
+        drips its answer would hold it; the deadline cancels the request and closes its connection."""
         provider_name = _OPENAI_COMPATIBLE_PROVIDER_NAMES.get(model, "OpenAI")
-        client_kwargs: dict[str, str] = {"api_key": api_key}
+        client_kwargs: dict[str, Any] = {
+            "api_key": api_key,
+            "timeout": _KEY_CHECK_TIMEOUT_SECONDS,
+            "max_retries": 0,
+        }
         base_url = (
             getattr(service_config, "base_url", None) if service_config else None
         ) or _OPENAI_COMPATIBLE_PROVIDER_BASE_URLS.get(model)
         if base_url:
             client_kwargs["base_url"] = base_url
-        client = openai.OpenAI(**client_kwargs)
+        if target is not None and target.address is not None:
+            # Pinned, redirects off: the SDK neither resolves the name again nor follows a 3xx elsewhere.
+            client_kwargs["http_client"] = target.httpx_client()
+        client = openai.AsyncOpenAI(**client_kwargs)
         try:
-            client.models.list()
+            async with client, asyncio.timeout(_KEY_CHECK_TIMEOUT_SECONDS):
+                await client.models.list()
             return True
+        except TimeoutError:
+            if base_url:
+                raise ValueError(
+                    f"The OpenAI-compatible API at {base_url} did not answer within "
+                    f"{_KEY_CHECK_TIMEOUT_SECONDS:.0f} s. Please verify that the base_url is "
+                    "correct and reachable, and try again."
+                )
+            raise ValueError(
+                f"The OpenAI API did not answer within {_KEY_CHECK_TIMEOUT_SECONDS:.0f} s. "
+                "Please try again later."
+            )
         except openai.AuthenticationError:
             if base_url and "openai.com" not in base_url:
                 raise ValueError(

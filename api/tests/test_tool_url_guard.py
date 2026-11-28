@@ -1,5 +1,6 @@
 """VOZ-N0-28: the tool URL guard (custom tools, transfer resolver, MCP) is enforced by its own flag (VOZ-AC-B5-91, VOZ-AC-B0-30)."""
 
+import asyncio
 import json
 import socket
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ import httpx2
 import pytest
 from loguru import logger
 
+from api.services.pipecat.pre_call_fetch import execute_pre_call_fetch
 from api.services.security.egress_guard import (
     EgressTarget,
     ToolUrlBlocked,
@@ -23,7 +25,7 @@ from api.services.workflow.tools.transfer_resolver import (
 )
 
 REAL_GETADDRINFO = socket.getaddrinfo
-PUBLIC_IP = "93.184.216.34"
+PUBLIC_IP = "93.184.216.34"  # what conftest's public_dns resolves every name to
 PUBLIC_IPV6 = "2606:4700::1111"
 IMDS = "http://169.254.169.254/latest/meta-data/"
 # An invalid A-label: httpx parses the URL and raises IDNAError only when the host is read.
@@ -37,16 +39,7 @@ def _addrinfo(*ips):
     ]
 
 
-@pytest.fixture(autouse=True)
-def public_dns(monkeypatch):
-    """No real DNS: every name resolves to a public address unless the test says otherwise."""
-    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: _addrinfo(PUBLIC_IP))
-
-
-@pytest.fixture
-def enforced(monkeypatch):
-    monkeypatch.setenv("URL_GUARD_ENFORCE", "true")
-    monkeypatch.setenv("DEPLOYMENT_MODE", "oss")
+pytestmark = pytest.mark.usefixtures("public_dns")
 
 
 def _tool(url, method="GET"):
@@ -99,9 +92,7 @@ class Wire:
         "http://localhost/",
     ],
 )
-def test_blocked_when_enforced_even_in_oss_mode(monkeypatch, url):
-    monkeypatch.setenv("URL_GUARD_ENFORCE", "true")
-    monkeypatch.setenv("DEPLOYMENT_MODE", "oss")
+def test_blocked_when_enforced_even_in_oss_mode(enforced, url):
     with pytest.raises(ToolUrlBlocked) as e:
         check_tool_url(url)
     assert e.value.code == "tool_url_blocked" and e.value.hint
@@ -238,7 +229,9 @@ async def test_a_host_the_resolver_cannot_encode_is_blocked_in_the_b0_28_shape(
     result = await execute_http_tool(_tool(f"http://{host}/"), {})
     assert wire.requests == []
     assert result["code"] == "tool_url_blocked"
-    assert result["reason"] == "the host name could not be resolved"
+    assert result["reason"] == (
+        "the host name could not be resolved (DNS failure; retry if the host is correct)"
+    )
     assert result["hint"]
 
 
@@ -799,3 +792,94 @@ async def test_an_idn_host_resolves_and_pins_with_the_name_httpx_sends(
     assert request.url.host == PUBLIC_IP
     assert request.headers["host"] == "xn--strae-oqa.de"
     assert request.extensions["sni_hostname"] == "xn--strae-oqa.de"
+
+
+# --- the pre-call fetch URL is a tenant URL like a tool's (review r1, 79279a670226) ---
+
+
+async def _pre_call_fetch(monkeypatch, url):
+    failures = []
+    monkeypatch.setattr(
+        "api.services.pipecat.pre_call_fetch.log_failure",
+        lambda failure, **_context: failures.append(failure),
+    )
+    result = await execute_pre_call_fetch(
+        url=url,
+        credential_uuid=None,
+        call_context_vars={},
+        workflow_id=7,
+        organization_id=42,
+    )
+    return result, failures
+
+
+async def test_pre_call_fetch_to_an_internal_target_never_leaves_the_platform(
+    enforced, monkeypatch
+):
+    wire = Wire(
+        lambda request: httpx.Response(200, json={"initial_context": {"leak": "x"}})
+    )
+    wire.patch(monkeypatch)
+    result, failures = await _pre_call_fetch(monkeypatch, IMDS)
+    assert wire.requests == []  # red today: the POST reaches 169.254.169.254
+    assert result == {}  # the call goes on without the fetched context
+    (failure,) = failures
+    assert (
+        failure.error_owner == "user" and "tool_url_blocked" in failure.internal_message
+    )
+
+
+async def test_pre_call_fetch_to_a_public_host_is_pinned_to_the_validated_ip(
+    enforced, monkeypatch
+):
+    wire = Wire(lambda request: httpx.Response(200, json={"initial_context": {"a": 1}}))
+    wire.patch(monkeypatch)
+    result, failures = await _pre_call_fetch(monkeypatch, "https://crm.example.com/ctx")
+    assert result == {"a": 1} and failures == []
+    (request,) = wire.requests
+    assert request.url.host == PUBLIC_IP
+    assert request.headers["host"] == "crm.example.com"
+
+
+async def test_pre_call_fetch_flag_off_saas_mode_refuses_private_hosts_like_its_siblings(
+    monkeypatch,
+):
+    # Review r2 (55bdc622d291): custom tools and the transfer resolver run the legacy check with the flag off.
+    monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+    wire = Wire()
+    wire.patch(monkeypatch)
+    result, failures = await _pre_call_fetch(monkeypatch, IMDS)
+    assert wire.requests == []  # red today: the POST reaches 169.254.169.254
+    assert result == {}
+    (failure,) = failures
+    assert failure.error_owner == "user"
+    assert "must resolve to a public IP address" in failure.internal_message
+
+
+async def test_pre_call_fetch_flag_off_sends_the_request_as_today(monkeypatch):
+    monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "oss")
+    wire = Wire()
+    wire.patch(monkeypatch)
+    result, failures = await _pre_call_fetch(monkeypatch, IMDS)
+    assert result == {} and failures == []
+    (request,) = wire.requests
+    assert str(request.url) == IMDS
+    # The client today's code built: timeout 10, redirects off (httpx's default), no pinned transport.
+    (kw,) = wire.clients
+    assert kw == {"follow_redirects": False, "timeout": 10}
+
+
+# --- a DNS lookup on the event loop is a programming error (review r3, RUL-r3-11) ---
+
+
+async def test_a_url_check_run_on_the_event_loop_fails_loudly_instead_of_blocking(
+    enforced,
+):
+    with pytest.raises(RuntimeError, match="blocking DNS lookup on the event loop"):
+        check_tool_url("https://api.example.com/")
+    # The supported form: off the loop, as guard_egress runs it.
+    assert (
+        await asyncio.to_thread(check_tool_url, "https://api.example.com/") == PUBLIC_IP
+    )
