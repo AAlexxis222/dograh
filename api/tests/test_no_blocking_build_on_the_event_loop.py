@@ -2,7 +2,7 @@
 
 The builders are synchronous and check every tenant URL they connect to; on an event loop a host the guard's cache
 has not resolved raises ServiceHostUnresolved. Async code therefore hands a builder to
-``build_resolving_service_hosts`` (or, for the configuration validator, to ``asyncio.to_thread``) instead of calling
+``build_resolving_service_hosts`` (or, for the configuration validator, to its own executor) instead of calling
 it. The check is on the source, over every module of the api, so a new caller is covered without a list of callers.
 """
 
@@ -26,7 +26,7 @@ _SEED = frozenset(
     }
 )
 # The calls that may receive a member as an argument: they run it off the loop, or resolve its hosts off the loop.
-_RUNNERS = frozenset({"build_resolving_service_hosts", "to_thread"})
+_RUNNERS = frozenset({"build_resolving_service_hosts", "to_thread", "run_in_executor"})
 _NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 

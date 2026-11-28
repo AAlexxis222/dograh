@@ -1,4 +1,6 @@
 import asyncio
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional, TypedDict
 
 import httpx
@@ -54,6 +56,13 @@ _OPENAI_COMPATIBLE_PROVIDER_BASE_URLS = {
 _KEY_CHECK_TIMEOUT_SECONDS = 10.0
 # The bound of a whole validation: at most four sections (llm, stt, tts or realtime, embeddings), one bounded check each.
 _VALIDATION_DEADLINE_SECONDS = 4 * _KEY_CHECK_TIMEOUT_SECONDS
+# How many saves run their checks at once. A pool of their own: the loop's default executor also serves the process's
+# DNS (loop.getaddrinfo) and its to_thread calls, which saves that hang on a tenant URL must not hold. A save beyond
+# the pool waits in it, within its deadline.
+_VALIDATION_WORKERS = 4
+_VALIDATION_EXECUTOR = ThreadPoolExecutor(
+    max_workers=_VALIDATION_WORKERS, thread_name_prefix="config-validation"
+)
 
 
 class UserConfigurationValidator:
@@ -111,11 +120,17 @@ class UserConfigurationValidator:
             "organization_id": organization_id,
             "created_by": created_by,
         }
-        # The checks are synchronous network work (DNS, provider key checks): they run off the event loop the
-        # api's requests share, and the request has a total deadline.
+        # The checks are synchronous network work (DNS, provider key checks): they run on the validator's pool, off
+        # the event loop the api's requests share, and the request has a total deadline. The context is copied, as
+        # to_thread does, so their logs keep the request's run and org ids.
         try:
             status_list = await asyncio.wait_for(
-                asyncio.to_thread(self._validate_configuration, configuration),
+                asyncio.get_running_loop().run_in_executor(
+                    _VALIDATION_EXECUTOR,
+                    contextvars.copy_context().run,
+                    self._validate_configuration,
+                    configuration,
+                ),
                 _VALIDATION_DEADLINE_SECONDS,
             )
         except TimeoutError:

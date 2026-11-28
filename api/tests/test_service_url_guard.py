@@ -15,6 +15,7 @@ import httpx2
 import pytest
 from fastapi import HTTPException
 from pipecat.services.huggingface.llm import HuggingFaceLLMService
+from pipecat.utils.run_context import run_id_var
 
 from api.services.configuration.check_validity import UserConfigurationValidator
 from api.services.configuration.registry import (
@@ -354,6 +355,23 @@ async def test_hanging_saves_leave_the_loops_default_executor_free(monkeypatch):
     finally:
         gate.set()
         await asyncio.gather(*saves, *probes, return_exceptions=True)
+
+
+async def test_the_checks_log_with_the_request_context(monkeypatch):
+    # The log patcher reads pipecat's run id from the context (api/logging_config.py); an executor does not copy
+    # the context the way to_thread did.
+    seen = []
+    monkeypatch.setattr(
+        UserConfigurationValidator,
+        "_validate_configuration",
+        lambda self, configuration: seen.append(run_id_var.get()) or [],
+    )
+    token = run_id_var.set("run-r4")
+    try:
+        await UserConfigurationValidator().validate(SimpleNamespace())
+    finally:
+        run_id_var.reset(token)
+    assert seen == ["run-r4"]
 
 
 async def test_an_async_build_with_a_cold_host_does_not_hold_the_event_loop(
