@@ -7,13 +7,13 @@ from http import HTTPStatus
 
 import aiohttp
 import pytest
-import websockets
 from aiohttp import web
 from websockets.datastructures import Headers
 from websockets.exceptions import InvalidStatus
 from websockets.http11 import Response
 
 from api.services.security import egress_guard
+from api.services.security.egress_clients import _NoRedirectConnect, _refuse_redirects
 from api.services.security.egress_flag import PbxAllowEntry, never_allowed, parse_pbx_allowlist
 from api.services.security.egress_guard import (
     PBX_NOT_ALLOWED_REFUSAL as NOT_ALLOWED,
@@ -318,10 +318,11 @@ async def test_guard_off_in_hosted_mode_resolves_off_the_event_loop(hosted_guard
     assert loop_threads == [False]  # one lookup, in a worker thread
 
 
-def test_aiohttp_session_guard_off_is_the_plain_session(monkeypatch):
+def test_aiohttp_session_guard_off_is_the_caller_session_refusing_redirects(monkeypatch):
     calls = []
     monkeypatch.setattr(aiohttp, "ClientSession", lambda **kw: calls.append(kw) or "session")
-    assert EgressTarget().aiohttp_session(timeout=7) == "session" and calls == [{"timeout": 7}]
+    assert EgressTarget().aiohttp_session(timeout=7) == "session"
+    assert calls == [{"timeout": 7, "middlewares": (_refuse_redirects,)}]  # no pinning, trust_env left to the caller
 
 
 @pytest.fixture
@@ -401,10 +402,12 @@ async def test_pinned_websocket_handshake_follows_no_redirect(location, pinned):
     assert e.value.response.status_code == 302 and requests == ["/ari/events"]  # refused, nothing followed
 
 
-def test_websocket_connect_guard_off_is_the_plain_connect(monkeypatch):
-    monkeypatch.setattr(websockets, "connect", lambda uri, **kw: ("plain", uri, kw))
-    assert EgressTarget().websocket_connect("ws://pbx.internal:8088/ari/events", ping_interval=30) == (
-        "plain", "ws://pbx.internal:8088/ari/events", {"ping_interval": 30})
+def test_websocket_connect_guard_off_is_the_caller_connect_refusing_redirects(monkeypatch):
+    calls = []
+    monkeypatch.setattr(_NoRedirectConnect, "__init__", lambda self, uri, **kw: calls.append((uri, kw)))
+    connect = EgressTarget().websocket_connect("ws://pbx.internal:8088/ari/events", ping_interval=30)
+    assert type(connect) is _NoRedirectConnect  # no host=, no proxy=: the caller's arguments only
+    assert calls == [("ws://pbx.internal:8088/ari/events", {"ping_interval": 30})]
 
 
 def test_pinned_websocket_refuses_every_redirect():

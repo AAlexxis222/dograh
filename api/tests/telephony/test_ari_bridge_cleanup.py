@@ -36,7 +36,7 @@ async def test_bridge_cleanup_verifies_conflicts(
         session.get.return_value.__aenter__.side_effect = get_status
     else:
         session.get.return_value.__aenter__.return_value = AsyncMock(status=get_status)
-    monkeypatch.setattr(ari_manager.aiohttp, "ClientSession", lambda: session)
+    monkeypatch.setattr(ari_manager.aiohttp, "ClientSession", lambda **kwargs: session)
     log = MagicMock()
     monkeypatch.setattr(ari_manager, "logger", log)
     connection = ari_manager.ARIConnection(

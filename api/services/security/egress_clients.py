@@ -60,7 +60,7 @@ _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 async def _refuse_redirects(
     request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType
 ) -> aiohttp.ClientResponse:
-    """Session middleware of a pinned session: a redirect goes to a URL the guard has not checked, so it is an error.
+    """Session middleware of every PBX session: a redirect goes to a URL the guard has not checked, so it is an error.
 
     A resolver alone does not stop it (an IP literal bypasses the resolver, and the same host on another port passes
     it), and aiohttp has no per-session switch to turn redirects off.
@@ -176,11 +176,11 @@ class EgressTarget:
         )
 
     def aiohttp_session(self, **kwargs: Any) -> aiohttp.ClientSession:
-        """An aiohttp session for a PBX endpoint. Guard off: the plain session, exactly the caller's arguments.
-        Pinned: connects to the checked address (the name stays in Host, SNI and the certificate check), reads no
-        env settings and follows no redirect."""
+        """An aiohttp session for a PBX endpoint that follows no redirect. Guard off: the caller's arguments plus
+        that refusal. Pinned: also connects to the checked address (the name stays in Host, SNI and the certificate
+        check) and reads no env settings."""
         if self.address is None:
-            return aiohttp.ClientSession(**kwargs)
+            return aiohttp.ClientSession(middlewares=(_refuse_redirects,), **kwargs)
         return aiohttp.ClientSession(
             connector=aiohttp.TCPConnector(
                 resolver=_PinnedResolver(self.host, self.address)
@@ -193,8 +193,8 @@ class EgressTarget:
     def websocket_connect(
         self, uri: str, **kwargs: Any
     ) -> websockets.asyncio.client.connect:
-        """A websockets connect for a PBX endpoint. Guard off: the plain connect. Pinned: to the checked address
-        (SNI stays the URI's host), no proxy, and every redirect refused."""
+        """A websockets connect for a PBX endpoint that refuses every redirect. Guard off: the caller's arguments
+        plus that refusal. Pinned: also to the checked address (SNI stays the URI's host) and no proxy."""
         if self.address is None:
-            return websockets.connect(uri, **kwargs)
+            return _NoRedirectConnect(uri, **kwargs)
         return _NoRedirectConnect(uri, host=self.address, proxy=None, **kwargs)
