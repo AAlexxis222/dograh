@@ -109,14 +109,15 @@ def assert_cell_startup_config(where: str = "api.app") -> None:
             f"{URL_GUARD_FLAG} is not exactly 'true', so tools could reach cloud metadata (IMDS) and the Docker network",
             f"set {URL_GUARD_FLAG}=true in the cell env (docker-compose.cell.yaml sets it for every role)",
         )
-    # VOZ-N0-43: a malformed operator allowlist would refuse every private PBX endpoint at the first call; fail here instead.
+    # VOZ-N0-43: a malformed operator allowlist would refuse every PBX endpoint, public ones included, at the first call;
+    # fail here instead.
     try:
         entries = parse_pbx_allowlist(os.environ.get(PBX_ALLOWLIST_FLAG))
     except ValueError as e:
         raise CellStartupError(
             "pbx_allowlist_invalid",
             where,
-            f"{PBX_ALLOWLIST_FLAG} is malformed ({e}), so every private PBX endpoint would be refused",
+            f"{PBX_ALLOWLIST_FLAG} is malformed ({e}), so every PBX endpoint would be refused, public ones included",
             f"fix {PBX_ALLOWLIST_FLAG}: comma-separated IPv4 address or CIDR[:port], or [IPv6 address or CIDR][:port] "
             "(host names are not accepted); "
             "leave it empty to refuse every private PBX destination",

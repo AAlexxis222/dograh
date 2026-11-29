@@ -182,6 +182,7 @@ def test_startup_refuses_a_malformed_pbx_allowlist_in_cell(cell_env, monkeypatch
     message = str(e.value)
     assert message.startswith("code=pbx_allowlist_invalid where=")
     assert "reason=URL_GUARD_PBX_ALLOWLIST is malformed (URL_GUARD_PBX_ALLOWLIST entry '10.0.0.1/8'" in message
+    assert "so every PBX endpoint would be refused, public ones included" in message  # red: said "private"
 
 
 @pytest.mark.parametrize("value", ["", "10.20.0.0/16:8088, [fd12:3456::/64]:8089"])
