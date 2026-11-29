@@ -3,6 +3,7 @@
 import base64
 import os
 import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -186,6 +187,57 @@ def test_startup_refuses_a_malformed_pbx_allowlist_in_cell(cell_env, monkeypatch
 @pytest.mark.parametrize("value", ["", "10.20.0.0/16:8088, [fd12:3456::/64]:8089"])
 def test_startup_accepts_an_empty_or_valid_pbx_allowlist_in_cell(cell_env, monkeypatch, value):  # regression
     monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", value)
+    assert_cell_startup_config()
+
+
+@pytest.fixture
+def own_addresses(monkeypatch):
+    """What this container's host name resolves to, stubbed in-process (no Docker): a test sets the list."""
+    answers = []
+
+    def lookup(host, *a, **k):
+        assert host == "cell-role-host"
+        return [(socket.AF_INET6 if ":" in ip else socket.AF_INET, 1, 6, "", (ip, 0)) for ip in answers]
+
+    monkeypatch.setattr("socket.gethostname", lambda: "cell-role-host")
+    monkeypatch.setattr("socket.getaddrinfo", lookup)
+    return answers
+
+
+@pytest.mark.parametrize(
+    ("allowlist", "network", "address"),
+    [("172.16.0.0/12:8088", "172.16.0.0/12", "172.18.0.3"), ("[fd12:3456::/64]", "fd12:3456::/64", "fd12:3456::5")],
+)
+def test_startup_refuses_an_allowlist_entry_covering_the_cell_role_s_own_address(
+    cell_env, monkeypatch, own_addresses, allowlist, network, address
+):  # red: DID NOT RAISE (a cell whose networks kept Docker's old subnets)
+    own_addresses.extend(["198.18.0.7", address])
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", allowlist)
+    with pytest.raises(RuntimeError) as e:
+        assert_cell_startup_config()
+    message = str(e.value)
+    assert message.startswith("code=pbx_allowlist_covers_cell_network where=")
+    assert f"entry {network} " in message and address in message
+
+
+def test_startup_passes_a_correctly_pinned_cell_with_any_valid_allowlist(cell_env, monkeypatch, own_addresses):
+    own_addresses.extend(["198.18.0.7", "198.18.1.7"])
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "172.16.0.0/12, 10.0.0.0/8:8088, [fd12:3456::/64]")
+    assert_cell_startup_config()
+
+
+def test_startup_with_an_empty_allowlist_looks_nothing_up(cell_env, monkeypatch):
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "")
+    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: pytest.fail("looked up with an empty allowlist"))
+    assert_cell_startup_config()
+
+
+def test_startup_passes_when_the_role_s_host_name_does_not_resolve(cell_env, monkeypatch):
+    def no_such_host(*a, **k):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr("socket.getaddrinfo", no_such_host)
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "172.16.0.0/12")
     assert_cell_startup_config()
 
 
