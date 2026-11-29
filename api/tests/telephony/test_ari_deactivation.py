@@ -5,13 +5,15 @@ policy is that a permanently broken customer PBX stops being retried (and stops
 emitting one ERROR per attempt) without an operator intervening.
 """
 
+import re
+import socket
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from api.errors.failure import DograhFailure, ErrorSource, ErrorType
-from api.services.security.egress_guard import _UNRESOLVED, EgressBlocked
+from api.services.security.egress_guard import _UNRESOLVED, EgressBlocked, check_pbx_url
 from api.services.telephony import ari_manager
 
 
@@ -377,3 +379,74 @@ async def test_unresolved_endpoint_does_not_park_at_the_permanent_threshold(cloc
     await conn._connection_loop()
     assert db.deactivated == []  # a DNS failure is transient, as it was before the guard (socket.gaierror)
     assert logged[0][0].code == "ari-endpoint-unresolved" and logged[0][0].retryable is True
+
+
+def _pbx_refusal(url):
+    """The EgressBlocked the real PBX check raises for ``url`` (the tests set the guard and the allowlist)."""
+    with pytest.raises(EgressBlocked) as e:
+        check_pbx_url(url, field="ari_endpoint", path=re.compile(r"/?"))
+    return e.value
+
+
+@pytest.fixture
+def operator_and_dns_refusals(enforced, no_operator_allowlist, monkeypatch):
+    """(unresolved, operator) refusals from the real guard: a name that does not resolve, an unlisted private address."""
+    def no_such_host(*a, **k):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr("socket.getaddrinfo", no_such_host)
+    return _pbx_refusal("http://pbx.missing.example:8088"), _pbx_refusal("http://10.20.0.5:8088")
+
+
+async def _run_loop(conn, monkeypatch, clock, refusals):
+    """Drive _connection_loop through ``refusals`` in order, the clock advancing by each backoff sleep."""
+    pending = list(refusals)
+
+    async def _connect_and_listen():
+        if not pending:
+            conn._running = False
+            return
+        raise pending.pop(0)
+
+    async def _sleep(seconds):
+        clock[0] += seconds
+
+    conn._running = True
+    monkeypatch.setattr(conn, "_connect_and_listen", _connect_and_listen)
+    monkeypatch.setattr(ari_manager.asyncio, "sleep", _sleep)
+    await conn._connection_loop()
+
+
+@pytest.mark.asyncio
+async def test_endpoint_the_operator_has_not_allowed_is_never_parked(
+    clock, db, logged, monkeypatch, operator_and_dns_refusals
+):  # red: parked at the permanent threshold
+    _, operator = operator_and_dns_refusals
+    conn = _connection()
+    await _run_loop(conn, monkeypatch, clock, [operator] * (3 * ari_manager._PERMANENT_FAILURE_THRESHOLD))
+    assert db.deactivated == [] and conn._consecutive_failures == 0 and conn._failing_since is None
+    assert [failure.code for failure, _ in logged] == ["ari-endpoint-not-allowed"]  # rate-limited: one line
+
+
+@pytest.mark.asyncio
+async def test_operator_refusals_break_the_transient_window_of_a_dns_streak(
+    clock, db, logged, monkeypatch, operator_and_dns_refusals
+):  # red: parked
+    unresolved, operator = operator_and_dns_refusals
+    conn = _connection()
+    # 25 backoff sleeps (1, 2, 4 ... capped at 300 s) wait longer than the transient window.
+    await _run_loop(conn, monkeypatch, clock, [unresolved] + [operator] * 25 + [unresolved])
+    assert db.deactivated == []
+    assert clock[0] - 1000.0 > ari_manager._TRANSIENT_FAILURE_WINDOW
+
+
+@pytest.mark.asyncio
+async def test_alternating_operator_and_dns_refusals_stay_rate_limited(
+    clock, db, logged, monkeypatch, operator_and_dns_refusals
+):  # red: one line per attempt
+    unresolved, operator = operator_and_dns_refusals
+    conn = _connection()
+    monkeypatch.setattr(conn, "_max_reconnect_delay", 1)  # ten attempts inside one log interval
+    await _run_loop(conn, monkeypatch, clock, [unresolved, operator] * 5)
+    assert [failure.code for failure, _ in logged] == ["ari-endpoint-unresolved", "ari-endpoint-not-allowed"]
+    assert db.deactivated == []

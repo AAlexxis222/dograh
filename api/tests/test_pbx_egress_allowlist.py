@@ -12,6 +12,7 @@ from websockets.datastructures import Headers
 from websockets.exceptions import InvalidStatus
 from websockets.http11 import Response
 
+from api.services.security import egress_guard
 from api.services.security.egress_flag import PbxAllowEntry, never_allowed, parse_pbx_allowlist
 from api.services.security.egress_guard import (
     PBX_NOT_ALLOWED_REFUSAL as NOT_ALLOWED,
@@ -203,6 +204,41 @@ def test_one_unlisted_private_address_among_public_ones_blocks(enforced, monkeyp
 def test_malformed_allowlist_fails_closed_at_check(enforced, public_dns, monkeypatch):
     monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.0.0.1/8")
     assert _refusal("https://pbx.example.com").startswith("URL_GUARD_PBX_ALLOWLIST is malformed (")  # even public
+
+
+def _kind(url):
+    with pytest.raises(EgressBlocked) as e:
+        _check(url)
+    return e.value.kind
+
+
+def test_a_name_that_does_not_resolve_is_refused_as_unresolved(enforced, monkeypatch):  # red: no kind
+    def no_such_host(*a, **k):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr("socket.getaddrinfo", no_such_host)
+    assert _kind("http://pbx.missing.example:8088") is egress_guard.RefusalKind.UNRESOLVED
+
+
+def test_a_never_allowed_address_is_permanent_and_an_unlisted_private_one_waits_for_the_operator(
+    enforced, monkeypatch
+):  # red: no kind
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.20.0.0/16:8088")
+    kinds = egress_guard.RefusalKind
+    assert _kind("http://169.254.169.254:8088") is kinds.PERMANENT  # no allowlist value opens it
+    assert _kind("http://10.30.0.5:8088") is kinds.OPERATOR  # the operator can list it
+    assert _kind("http://10.20.0.5:5038") is kinds.OPERATOR  # listed range, port not listed
+
+
+@pytest.mark.parametrize("answer", [("10.30.0.5", "169.254.169.254"), ("169.254.169.254", "10.30.0.5")])
+def test_one_never_allowed_address_makes_the_refusal_permanent_in_any_order(enforced, monkeypatch, answer):
+    _dns(monkeypatch, *answer)  # red: no kind
+    assert _kind("http://pbx.internal:8088") is egress_guard.RefusalKind.PERMANENT
+
+
+def test_a_malformed_allowlist_waits_for_the_operator(enforced, public_dns, monkeypatch):  # red: no kind
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.0.0.1/8")
+    assert _kind("https://pbx.example.com") is egress_guard.RefusalKind.OPERATOR
 
 
 def test_pbx_check_reuses_the_resolution_cache(enforced, monkeypatch):
