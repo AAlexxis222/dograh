@@ -120,6 +120,18 @@ async def test_save_hook_checks_the_vicidial_urls_in_a_cell(enforced, monkeypatc
     assert f"reason={NOT_ALLOWED} hint=" in e.value.detail
 
 
+async def test_save_hook_in_hosted_mode_with_the_guard_off_refuses_a_private_vicidial_url(monkeypatch):  # red: saved
+    monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: [(socket.AF_INET, 1, 6, "", ("93.184.216.34", 0))])
+    external = {"type": "vicidial", "agent_api": {
+        "url": "http://169.254.169.254/agc/api.php", "username": "u", "password": "p"}}
+    with pytest.raises(HTTPException) as e:
+        await ari_package._preprocess_credentials_on_save(
+            {**CREDS, "ari_endpoint": "https://pbx.example.com", "external_pbx": external})
+    assert e.value.status_code == 400 and "must resolve to a public IP address in SaaS mode" in e.value.detail
+
+
 async def test_save_hook_outside_a_cell_does_not_resolve(monkeypatch):  # regression
     monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
     monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: pytest.fail("resolved with the guard off"))

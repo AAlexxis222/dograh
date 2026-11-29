@@ -256,6 +256,55 @@ async def test_guard_off_checks_shape_only_and_never_resolves(monkeypatch):
     assert await guard_pbx_egress("http://10.20.0.5:8088", field="ari_endpoint", path=ROOT) == EgressTarget()
 
 
+@pytest.fixture
+def hosted_guard_off(monkeypatch):
+    """A hosted deployment (DEPLOYMENT_MODE other than oss) with the guard off: tool URLs get the legacy check there."""
+    monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+
+
+async def _guard_off_refusal(url):
+    with pytest.raises(EgressBlocked) as e:
+        await guard_pbx_egress(url, field="ari_endpoint", path=ROOT)
+    assert e.value.enforced is False
+    return e.value
+
+
+@pytest.mark.parametrize("url", ["http://169.254.169.254", "http://10.20.0.5:8088"])
+async def test_guard_off_in_hosted_mode_refuses_a_private_pbx_destination(hosted_guard_off, url):  # red: not refused
+    refusal = await _guard_off_refusal(url)
+    assert refusal.reason == "ari_endpoint must resolve to a public IP address in SaaS mode"
+    assert refusal.kind is egress_guard.RefusalKind.OPERATOR  # the operator can enforce the guard and list it
+
+
+async def test_guard_off_in_hosted_mode_an_unresolved_host_is_transient(hosted_guard_off, monkeypatch):  # red
+    def no_such_host(*a, **k):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr("socket.getaddrinfo", no_such_host)
+    refusal = await _guard_off_refusal("http://pbx.missing.example:8088")
+    assert refusal.reason == "Could not resolve service URL hostname"
+    assert refusal.kind is egress_guard.RefusalKind.UNRESOLVED
+
+
+async def test_guard_off_in_hosted_mode_a_bad_scheme_is_permanent(hosted_guard_off):  # red: not refused
+    refusal = await _guard_off_refusal("ftp://pbx.example.com")
+    assert refusal.reason == "ari_endpoint must be an http, https, ws, or wss URL"
+    assert refusal.kind is egress_guard.RefusalKind.PERMANENT
+
+
+async def test_guard_off_in_hosted_mode_resolves_off_the_event_loop(hosted_guard_off, monkeypatch):  # red: no lookup
+    loop_threads = []
+
+    def answer(*a, **k):
+        loop_threads.append(egress_guard._on_event_loop())
+        return [(socket.AF_INET, 1, 6, "", (PUBLIC_IP, 0))]
+
+    monkeypatch.setattr("socket.getaddrinfo", answer)
+    assert await guard_pbx_egress("https://pbx.example.com", field="ari_endpoint", path=ROOT) == EgressTarget()
+    assert loop_threads == [False]  # one lookup, in a worker thread
+
+
 def test_aiohttp_session_guard_off_is_the_plain_session(monkeypatch):
     calls = []
     monkeypatch.setattr(aiohttp, "ClientSession", lambda **kw: calls.append(kw) or "session")
