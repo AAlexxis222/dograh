@@ -132,6 +132,22 @@ async def test_save_hook_in_hosted_mode_with_the_guard_off_refuses_a_private_vic
     assert e.value.status_code == 400 and "must resolve to a public IP address in SaaS mode" in e.value.detail
 
 
+async def test_initiate_call_reads_a_refused_redirect_as_the_pbx_refusing_the_channel(monkeypatch):  # red: ClientError
+    # The pinned session refuses a 3xx with aiohttp.ClientResponseError; the campaign dispatcher would read that
+    # aiohttp.ClientError as an uncertain transport failure and keep the slot.
+    steps = []
+    monkeypatch.setattr(provider, "register_channel", AsyncMock(side_effect=lambda c, r: steps.append("register")))
+    monkeypatch.setattr(provider, "unregister_channel", AsyncMock(side_effect=lambda c: steps.append("unregister")))
+    session = MagicMock()
+    session.__aenter__.return_value = session
+    session.post.side_effect = aiohttp.ClientResponseError(
+        MagicMock(), (), status=301, message="redirect refused: PBX connections never follow redirects")
+    monkeypatch.setattr(provider, "ari_session", AsyncMock(return_value=session))
+    with pytest.raises(HTTPException) as e:
+        await provider.ARIProvider(dict(CREDS)).initiate_call("1001", "http://unused", workflow_run_id=1)
+    assert e.value.status_code == 301 and steps == ["register", "unregister"]
+
+
 async def test_save_hook_outside_a_cell_does_not_resolve(monkeypatch):  # regression
     monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
     monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: pytest.fail("resolved with the guard off"))
