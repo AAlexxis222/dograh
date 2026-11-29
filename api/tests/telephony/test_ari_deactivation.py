@@ -453,3 +453,19 @@ async def test_alternating_operator_and_dns_refusals_stay_rate_limited(
     await _run_loop(conn, monkeypatch, clock, [unresolved, operator] * 5)
     assert [failure.code for failure, _ in logged] == ["ari-endpoint-unresolved", "ari-endpoint-not-allowed"]
     assert db.deactivated == []
+
+
+@pytest.mark.asyncio
+async def test_vicidial_url_and_incomplete_config_failures_keep_their_own_log_slots(clock, db, logged, monkeypatch):
+    # red: the two codes overwrite one slot per config, so both re-log on every refresh
+    monkeypatch.setattr(ari_manager, "external_pbx_integrations_enabled", AsyncMock(return_value=True))
+    row = _row(1)
+    row.credentials["app_password"] = ""
+    row.credentials["external_pbx"] = {"type": "vicidial", "agent_api": {
+        "url": "https://vici.example.com/agc/api.php?function=x", "username": "u", "password": "p"}}
+    db.rows = [row]
+    manager = ari_manager.ARIManager()
+    for _ in range(3):  # three refreshes, 60 s apart, inside one log interval
+        await manager._load_ari_configs()
+        clock[0] += 60
+    assert [failure.code for failure, _ in logged] == ["ari-external-pbx-url-refused", "ari-incomplete-config"]

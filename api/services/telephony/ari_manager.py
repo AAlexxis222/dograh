@@ -1622,10 +1622,11 @@ class ARIManager:
         self._connections: Dict[str, ARIConnection] = {}  # key -> connection
         self._running = False
         self._config_refresh_interval = 60  # Check for config changes every 60 seconds
-        # config_id -> (last logged code, monotonic timestamp). Config-validation
+        # (config_id, code) -> monotonic timestamp of its last line. Config-validation
         # failures are re-detected on every refresh, so without this a row with a
-        # missing field emits one ERROR per minute for as long as it exists.
-        self._validation_log_state: Dict[int, tuple[str, float]] = {}
+        # missing field emits one ERROR per minute for as long as it exists. One
+        # slot per code: a row failing two checks must not re-log both each refresh.
+        self._validation_log_state: Dict[tuple[int, str], float] = {}
 
     async def start(self):
         """Start the ARI manager."""
@@ -1731,7 +1732,10 @@ class ARIManager:
                 f"[ARI Manager] Removing connection for org {conn.organization_id}"
             )
             await conn.stop()
-            self._validation_log_state.pop(conn.telephony_configuration_id, None)
+            for slot in [
+                s for s in self._validation_log_state if s[0] == conn.telephony_configuration_id
+            ]:
+                del self._validation_log_state[slot]
 
         if active_configs:
             logger.info(
@@ -1744,9 +1748,9 @@ class ARIManager:
     def _should_log_validation_failure(self, config_id: int, code: str) -> bool:
         """Rate-limit a config-validation failure that re-fires on every refresh."""
         now = time.monotonic()
-        last = self._validation_log_state.get(config_id)
-        if last is None or last[0] != code or now - last[1] >= _FAILURE_LOG_INTERVAL:
-            self._validation_log_state[config_id] = (code, now)
+        last = self._validation_log_state.get((config_id, code))
+        if last is None or now - last >= _FAILURE_LOG_INTERVAL:
+            self._validation_log_state[(config_id, code)] = now
             return True
         return False
 
