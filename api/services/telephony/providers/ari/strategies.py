@@ -113,26 +113,28 @@ class ARIBridgeSwapStrategy(TransferStrategy):
                 f"destination={destination_channel_id}, ext_media={ext_channel_id}"
             )
 
-            # 3. Set transfer state to prevent StasisEnd auto-teardown and
-            # persist the transferred pair for post-handoff participant cleanup.
-            workflow_run.gathered_context.update(
-                {
-                    "transfer_state": "in-progress",
-                    "transfer_bridge_id": bridge_id,
-                    "transfer_caller_channel_id": channel_id,
-                    "transfer_destination_channel_id": destination_channel_id,
-                }
-            )
-            await db_client.update_workflow_run(
-                run_id=int(workflow_run_id),
-                gathered_context=workflow_run.gathered_context,
-            )
-            logger.debug(
-                f"[ARI Transfer] Set transfer_state=in-progress for workflow {workflow_run_id}"
-            )
-
-            # 4. Execute bridge swap operations via ARI REST API
+            # 3. Open the ARI session before any state is written: an endpoint the guard refuses (or that no longer
+            # resolves) then fails with no in-progress transfer state left to skip the StasisEnd teardown.
             async with await ari_session(ari_endpoint) as session:
+                # Set transfer state to prevent StasisEnd auto-teardown and
+                # persist the transferred pair for post-handoff participant cleanup.
+                workflow_run.gathered_context.update(
+                    {
+                        "transfer_state": "in-progress",
+                        "transfer_bridge_id": bridge_id,
+                        "transfer_caller_channel_id": channel_id,
+                        "transfer_destination_channel_id": destination_channel_id,
+                    }
+                )
+                await db_client.update_workflow_run(
+                    run_id=int(workflow_run_id),
+                    gathered_context=workflow_run.gathered_context,
+                )
+                logger.debug(
+                    f"[ARI Transfer] Set transfer_state=in-progress for workflow {workflow_run_id}"
+                )
+
+                # 4. Execute bridge swap operations via ARI REST API
                 # Add destination channel to existing bridge
                 add_url = f"{ari_endpoint}/ari/bridges/{bridge_id}/addChannel"
                 async with session.post(
