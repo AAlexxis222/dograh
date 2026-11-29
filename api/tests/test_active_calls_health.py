@@ -81,9 +81,20 @@ def cell_env(monkeypatch):
     monkeypatch.setenv("URL_GUARD_ENFORCE", "true")
     monkeypatch.setenv("TELEPHONY_WS_TOKEN_SECRET", WS_TOKEN_SECRET)
     monkeypatch.delenv("CALL_K_P", raising=False)
+    monkeypatch.delenv("URL_GUARD_PBX_ALLOWLIST", raising=False)  # parsed at start: never the runner's value
 
 
 def test_startup_passes_with_a_valid_cell_config(cell_env):
+    assert_cell_startup_config()
+
+
+@pytest.fixture
+def runner_allowlist(monkeypatch):
+    """A runner that sourced an env file setting an allowlist the parser refuses (api/AGENTS.md: source api/.env.test)."""
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.0.0.1/8")
+
+
+def test_cell_env_does_not_inherit_the_runner_s_allowlist(runner_allowlist, cell_env):  # red: pbx_allowlist_invalid
     assert_cell_startup_config()
 
 
@@ -314,6 +325,7 @@ def _run_module(role, **env):
         "CALL_K_P",
         "CREDENTIALS_MASTER_KEY",
         "URL_GUARD_ENFORCE",
+        "URL_GUARD_PBX_ALLOWLIST",
         "TELEPHONY_WS_TOKEN_SECRET",
     }
     base = {k: v for k, v in os.environ.items() if k not in cell_vars}
@@ -336,6 +348,19 @@ def test_roles_without_lifespan_refuse_debug_logs_via_the_module(role):
     assert r.returncode == 1
     for key in (f"code=log_level_debug_in_cell where={role} ", "reason=", "hint="):
         assert key in r.stderr, r.stderr
+
+
+def test_module_child_does_not_inherit_the_runner_s_allowlist(runner_allowlist):  # red: exit 1
+    ok = _run_module(
+        "arq",
+        CELL_ROLE="arq",
+        DOGRAH_DEVOPS_SECRET=SECRET,
+        LOG_LEVEL="INFO",
+        CREDENTIALS_MASTER_KEY=MASTER_KEY,
+        URL_GUARD_ENFORCE="true",
+        TELEPHONY_WS_TOKEN_SECRET=WS_TOKEN_SECRET,
+    )
+    assert (ok.returncode, ok.stderr) == (0, "")
 
 
 def test_module_passes_in_a_valid_cell_and_outside_a_cell():
