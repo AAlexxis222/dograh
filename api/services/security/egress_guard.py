@@ -24,7 +24,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from enum import StrEnum
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlparse, urlsplit
 
 import httpx
 from loguru import logger
@@ -37,6 +37,7 @@ from api.services.security.egress_flag import (
     pbx_allowlist,
     url_guard_enforced,
 )
+from api.utils import url_security
 from api.utils.url_security import validate_user_configured_service_url
 
 # Compose service names (docker-compose.yaml): inside the Docker network they resolve to private addresses.
@@ -341,6 +342,42 @@ def _judge_addresses(
         raise EgressBlocked(host, refusal, field=field, hint=hint, kind=kind)
 
 
+def _legacy_kind(url: str, error: ValueError) -> RefusalKind:
+    """The kind of a refusal by the legacy DEPLOYMENT_MODE check, read from the error's cause and the URL, never its text."""
+    if isinstance(error.__cause__, socket.gaierror):
+        return RefusalKind.UNRESOLVED
+    if isinstance(error, UnicodeError):  # an IDNA label the codec refuses
+        return RefusalKind.PERMANENT
+    try:
+        parsed = urlparse(url)
+        parsed.port  # noqa: B018 - raises on a bad port, as the check's own parse does
+        readable = parsed.scheme in _SERVICE_SCHEMES and bool(parsed.hostname)
+    except ValueError:
+        readable = False
+    # A readable URL was refused for its destination (localhost, private, loopback, link-local): the operator's mode
+    # decides that, not the URL's shape.
+    return RefusalKind.OPERATOR if readable else RefusalKind.PERMANENT
+
+
+def _legacy_check(url: str | None, field: str, hint: str) -> None:
+    """The pre-existing DEPLOYMENT_MODE check of the guard-off mode, its text kept as the refusal's message.
+
+    In oss mode it returns at once; elsewhere it refuses private, loopback and link-local destinations and resolves
+    the host, so it blocks.
+    """
+    try:
+        validate_user_configured_service_url(url or "", field_name=field)
+    except ValueError as e:
+        raise EgressBlocked(
+            "(not checked)",
+            str(e),
+            field=field,
+            hint=hint,
+            enforced=False,
+            kind=_legacy_kind(url or "", e),
+        ) from e
+
+
 def _check_url(
     url: str | None,
     *,
@@ -360,12 +397,7 @@ def _check_url(
     """
     if not url_guard_enforced():
         if legacy_check:
-            try:
-                validate_user_configured_service_url(url, field_name=field)
-            except ValueError as e:
-                raise EgressBlocked(
-                    "(not checked)", str(e), field=field, hint=hint, enforced=False
-                ) from e
+            _legacy_check(url, field, hint)
         return None
     host, addresses = _url_addresses(url, field, hint, schemes, resolve)
     _judge_addresses(host, addresses, field=field, hint=hint)
@@ -434,10 +466,12 @@ def check_pbx_url(
     A public destination passes as for any tool URL. A private one passes only if the operator listed its address in
     URL_GUARD_PBX_ALLOWLIST (an address or range, with its port) and it is not in the set the list can never open; a
     host name passes only if every address it resolves to is public or listed.
-    Guard off: shape only, no lookup, and the empty target.
+    Guard off: the shape and the legacy DEPLOYMENT_MODE check tool URLs get (no lookup in oss mode), and the empty
+    target.
     """
     check_pbx_url_shape(url, field=field, path=path)
     if not url_guard_enforced():
+        _legacy_check(url, field, _DEFAULT_HINT)
         return EgressTarget()
     # the way the request will parse it; urlsplit in the shape check is more lenient
     parsed = _parse_url(url, field, _PBX_HINT)
@@ -536,7 +570,10 @@ async def guard_pbx_egress(
 ) -> EgressTarget:
     """Guard a PBX endpoint and return where its connections go; raises EgressBlocked (both modes). See check_pbx_url.
 
-    It runs on the loop: guard off (shape only) and a cached answer need no lookup, and a host the cache has not
-    resolved is looked up in a worker thread before the check runs again (build_resolving_service_hosts).
+    It runs on the loop: guard off in oss mode and a cached answer need no lookup, and a host the cache has not
+    resolved is looked up in a worker thread before the check runs again (build_resolving_service_hosts). Guard off
+    outside oss the legacy check resolves the host itself, so the whole check runs in a worker thread.
     """
+    if not url_guard_enforced() and url_security.DEPLOYMENT_MODE != "oss":
+        return await asyncio.to_thread(check_pbx_url, url, field=field, path=path)
     return await build_resolving_service_hosts(check_pbx_url, url, field=field, path=path)
