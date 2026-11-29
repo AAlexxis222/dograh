@@ -32,3 +32,8 @@ PyNaCl==1.6.2
 cryptography==50.0.2
 # Direct dependency of api/services/security/egress_guard.py (the MCP SDK's httpx line, pinned client); pinned to the version mcp resolved.
 httpx2==2.13.1
+# Direct dependencies of api/services/security/egress_clients.py (pinned PBX clients): aiohttp session middlewares and
+# aiohttp.ClientHandlerType need 3.12, the websockets asyncio client it subclasses needs 15. Floors only, no pin:
+# pipecat resolves the versions.
+aiohttp>=3.12
+websockets>=15
