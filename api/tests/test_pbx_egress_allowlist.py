@@ -173,6 +173,20 @@ def test_listed_name_resolving_to_metadata_loopback_or_the_cell_is_refused(enfor
     assert _refusal("http://pbx.internal:8088") == NOT_ALLOWED
 
 
+def test_a_host_name_entry_is_malformed():  # red: parsed as a name entry
+    with pytest.raises(ValueError) as e:
+        parse_pbx_allowlist("pbx.customer.com")
+    assert "'pbx.customer.com'" in str(e.value) and "host names are not accepted" in str(e.value)
+
+
+def test_a_host_name_entry_never_opens_a_private_destination(enforced, monkeypatch):  # red: pinned to 10.0.3.7
+    # Whoever controls the name's DNS (the tenant whose PBX it is) would choose the internal host and port.
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "pbx.customer.com")
+    _dns(monkeypatch, "10.0.3.7")
+    with pytest.raises(EgressBlocked):
+        _check("http://pbx.customer.com:6379")
+
+
 def test_internal_service_name_is_refused_even_if_listed(enforced, monkeypatch):
     monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "redis")
     assert _refusal("http://redis:6379") == "the host is an internal service name"
