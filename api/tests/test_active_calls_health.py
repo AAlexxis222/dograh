@@ -185,7 +185,8 @@ def test_startup_refuses_a_malformed_pbx_allowlist_in_cell(cell_env, monkeypatch
 
 
 @pytest.mark.parametrize("value", ["", "10.20.0.0/16:8088, [fd12:3456::/64]:8089"])
-def test_startup_accepts_an_empty_or_valid_pbx_allowlist_in_cell(cell_env, monkeypatch, value):  # regression
+def test_startup_accepts_an_empty_or_valid_pbx_allowlist_in_cell(cell_env, monkeypatch, own_addresses, value):
+    own_addresses.append("198.18.0.7")  # regression: a pinned cell
     monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", value)
     assert_cell_startup_config()
 

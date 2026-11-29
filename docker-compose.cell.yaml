@@ -1,6 +1,9 @@
 # Cell overlay: hardened deployment for one client cell.
 # Apply: docker compose -f docker-compose.yaml -f docker-compose.cell.yaml ...
 # Required secrets are listed in deploy/cell/.env.reference; compose fails if one is unset.
+# First deploy of this overlay on a host where the cell already runs: app-network and turn-net must be recreated with
+# the pinned subnets below (networks:), so run `down` and then `up` with both files; it restarts every role. A role
+# whose own address an URL_GUARD_PBX_ALLOWLIST entry covers refuses to start (code=pbx_allowlist_covers_cell_network).
 # The base file interpolates POSTGRES_PASSWORD, REDIS_PASSWORD and the MinIO credentials into the
 # api DATABASE_URL, REDIS_URL and MINIO_* settings, so requiring them here keeps api in step.
 x-logging: &logging

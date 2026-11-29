@@ -54,9 +54,13 @@ class PbxAllowEntry:
     network: IPNetwork
     port: int | None  # None: any port
 
-    def matches_address(self, ip: IPAddress, port: int) -> bool:
+    def covers(self, ip: IPAddress) -> bool:
+        """The address is in the entry's range, whatever the port."""
         # A version mismatch is simply "not in": ipaddress does not raise for `in`.
-        return _judged_as(ip) in self.network and (self.port is None or self.port == port)
+        return _judged_as(ip) in self.network
+
+    def matches_address(self, ip: IPAddress, port: int) -> bool:
+        return self.covers(ip) and (self.port is None or self.port == port)
 
 
 def never_allowed(ip: IPAddress) -> bool:

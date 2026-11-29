@@ -4,12 +4,16 @@ Light on purpose (no FastAPI import): the api lifespan calls it, and scripts/xpa
 `python -m api.services.runtime.cell_startup <role>` for every role, so arq and coordinators are covered too.
 """
 
+import ipaddress
 import os
+import socket
 import sys
 
 from api.services.runtime.cell_state import is_cell, parse_call_k_p
 from api.services.security import credential_box
 from api.services.security.egress_flag import (
+    CELL_APP_NETWORK,
+    CELL_TURN_NETWORK,
     PBX_ALLOWLIST_FLAG,
     URL_GUARD_FLAG,
     parse_pbx_allowlist,
@@ -50,6 +54,16 @@ def _require_valid_master_key(where: str) -> None:
         raise CellStartupError(
             e.code, where, f"{e.where}: {e.reason}", e.hint
         ) from None
+
+
+def _own_addresses() -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Every address this container's host name resolves to: in a compose container, its address on each network it
+    is attached to. A host name that does not resolve gives none."""
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None)
+    except socket.gaierror:
+        return []
+    return [ipaddress.ip_address(info[4][0]) for info in infos]
 
 
 def assert_cell_startup_config(where: str = "api.app") -> None:
@@ -97,7 +111,7 @@ def assert_cell_startup_config(where: str = "api.app") -> None:
         )
     # VOZ-N0-43: a malformed operator allowlist would refuse every private PBX endpoint at the first call; fail here instead.
     try:
-        parse_pbx_allowlist(os.environ.get(PBX_ALLOWLIST_FLAG))
+        entries = parse_pbx_allowlist(os.environ.get(PBX_ALLOWLIST_FLAG))
     except ValueError as e:
         raise CellStartupError(
             "pbx_allowlist_invalid",
@@ -107,6 +121,21 @@ def assert_cell_startup_config(where: str = "api.app") -> None:
             "(host names are not accepted); "
             "leave it empty to refuse every private PBX destination",
         ) from e
+    # NEVER_ALLOWED keeps the allowlist off the cell's own networks only while they are the pinned subnets: a cell whose
+    # networks predate docker-compose.cell.yaml's ipam keeps Docker's subnets, which an entry may cover. This role's
+    # own addresses are checked (not the whole network); nothing is looked up when the list is empty.
+    for address in _own_addresses() if entries else ():
+        for entry in entries:
+            if entry.covers(address):
+                raise CellStartupError(
+                    "pbx_allowlist_covers_cell_network",
+                    where,
+                    f"{PBX_ALLOWLIST_FLAG} entry {entry.network} covers {address}, an address of this cell role, so "
+                    "tenants could reach the cell's own services",
+                    f"the cell's Docker networks are not the pinned ones ({CELL_APP_NETWORK}, {CELL_TURN_NETWORK}): "
+                    "recreate them (docker compose -f docker-compose.yaml -f docker-compose.cell.yaml down, then up), "
+                    "or narrow the entry",
+                )
     # VOZ-AC-B4-46b: without the secret a cell refuses every answer URL (callback_auth.require_answer_url_token),
     # so every answered outbound call would drop while the cell reports healthy.
     if not os.environ.get("TELEPHONY_WS_TOKEN_SECRET"):
