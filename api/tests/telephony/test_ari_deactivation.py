@@ -313,6 +313,21 @@ def test_validation_failures_are_throttled_per_config(clock):
 
 
 @pytest.mark.asyncio
+async def test_removing_a_connection_drops_its_validation_log_slots(clock, db):
+    manager = ari_manager.ARIManager()
+    conn = _connection()  # config 7
+    conn.stop = AsyncMock()
+    manager._connections[conn.connection_key] = conn
+    for slot in [(7, "ari-missing-ws-client-name"), (7, "ari-incomplete-config"), (8, "ari-incomplete-config")]:
+        manager._should_log_validation_failure(*slot)
+
+    await manager._refresh_connections()  # no active rows: config 7 is removed
+
+    conn.stop.assert_awaited_once()
+    assert list(manager._validation_log_state) == [(8, "ari-incomplete-config")]
+
+
+@pytest.mark.asyncio
 async def test_stored_endpoint_with_query_or_fragment_is_parked(clock, db, logged):  # red: config kept active
     row = _row(1)
     row.credentials["ari_endpoint"] = "http://169.254.169.254/latest/meta-data/x?"
