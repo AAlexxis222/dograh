@@ -343,6 +343,7 @@ async def pbx_server():
     app.router.add_get("/to-ip", bounce("http://127.0.0.2:{port}/ari/asterisk/info"))
     app.router.add_get("/to-port", bounce("http://pbx.example.com:{other}/ari/asterisk/info"))
     app.router.add_get("/to-name", bounce("http://other.example.com:{port}/ari/asterisk/info"))
+    app.router.add_get("/to-self", bounce("http://127.0.0.1:{port}/ari/asterisk/info"))
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", 0).start()
@@ -367,8 +368,17 @@ async def test_pinned_session_follows_no_redirect(pbx_server, route):
     assert e.value.status == 302 and seen == []  # refused at the 302, nothing followed
 
 
+async def test_guard_off_session_follows_no_redirect(pbx_server):  # red: followed to the bounce target
+    port, seen = pbx_server
+    async with EgressTarget().aiohttp_session() as session:
+        with pytest.raises(aiohttp.ClientResponseError) as e:
+            await session.get(f"http://127.0.0.1:{port}/to-self")
+    assert e.value.status == 302 and seen == []  # refused at the 302, nothing followed
+
+
+@pytest.mark.parametrize("pinned", [True, False])  # False, red: the guard-off connect follows the redirect
 @pytest.mark.parametrize("location", ["/ari/events?x=1", "ws://other.example:{port}/ari/events"])
-async def test_pinned_websocket_handshake_follows_no_redirect(location):
+async def test_pinned_websocket_handshake_follows_no_redirect(location, pinned):
     # A live handshake: a websockets release that bypassed process_redirect would follow the same-origin redirect.
     from websockets.asyncio.server import serve
 
@@ -382,8 +392,9 @@ async def test_pinned_websocket_handshake_follows_no_redirect(location):
 
     async with serve(lambda ws: None, "127.0.0.1", 0, process_request=redirect) as server:
         port = next(iter(server.sockets)).getsockname()[1]
-        connect = EgressTarget("pbx.internal", "127.0.0.1").websocket_connect(
-            f"ws://pbx.internal:{port}/ari/events", open_timeout=5)
+        target, host = (EgressTarget("pbx.internal", "127.0.0.1"), "pbx.internal") if pinned else (
+            EgressTarget(), "127.0.0.1")
+        connect = target.websocket_connect(f"ws://{host}:{port}/ari/events", open_timeout=5)
         with pytest.raises(InvalidStatus) as e:
             async with connect:
                 pass
