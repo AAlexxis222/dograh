@@ -1850,8 +1850,9 @@ class ARIManager:
                     )
                 continue
 
-            # Only the shape (deterministic) acts at load; a refusal by the allowlist depends on the environment and
-            # DNS, so it fails at connect and parks through the permanent-failure threshold.
+            # Only the shape (deterministic) acts at load; an allowlist refusal depends on the environment and DNS, so
+            # it is decided at connect: an operator refusal retries without parking (ARIConnection._wait_for_operator),
+            # an unresolved host stays transient.
             try:
                 ARI_ENDPOINT.check_shape(ari_endpoint)
             except EgressBlocked as e:
