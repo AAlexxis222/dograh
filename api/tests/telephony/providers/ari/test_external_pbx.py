@@ -1298,3 +1298,14 @@ async def test_vicidial_dnc_refused_by_the_guard_logs_why_and_that_the_number_st
     assert result.ok is False
     errors = " ".join(str(call.args[0]) for call in log.error.call_args_list)
     assert reason in errors and "number remains callable" in errors
+
+
+def test_a_vicidial_url_in_an_error_text_never_shows_its_password():
+    from api.errors.failure import redact_credentials
+
+    text = redact_credentials(
+        "Cannot connect to https://pbx.example/agc/api.php?source=x&user=agent&pass=hunter2&function=y"
+    )
+
+    assert "hunter2" not in text
+    assert "pass=[REDACTED]" in text
