@@ -22,6 +22,7 @@ DENIED_PEER_LINES = (
     "denied-peer-ip=169.254.0.0-169.254.255.255",
     "denied-peer-ip=172.16.0.0-172.31.255.255",
     "denied-peer-ip=192.168.0.0-192.168.255.255",
+    "denied-peer-ip=198.18.0.0-198.19.255.255",  # the cell's own Docker networks (egress_flag.CELL_*_NETWORK)
     "denied-peer-ip=::1",
     "denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
     "denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
