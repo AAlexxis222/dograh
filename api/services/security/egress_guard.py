@@ -384,6 +384,12 @@ def _legacy_check(url: str | None, field: str, hint: str) -> None:
         ) from e
 
 
+def _legacy_check_resolves() -> bool:
+    """Whether _legacy_check looks the host up (blocking): validate_user_configured_service_url returns at once in oss
+    mode (api/utils/url_security.py:21)."""
+    return url_security.DEPLOYMENT_MODE != "oss"
+
+
 def _check_url(
     url: str | None,
     *,
@@ -582,6 +588,6 @@ async def guard_pbx_egress(
     resolved is looked up in a worker thread before the check runs again (build_resolving_service_hosts). Guard off
     outside oss the legacy check resolves the host itself, so the whole check runs in a worker thread.
     """
-    if not url_guard_enforced() and url_security.DEPLOYMENT_MODE != "oss":
+    if not url_guard_enforced() and _legacy_check_resolves():
         return await asyncio.to_thread(check_pbx_url, url, field=field, path=path)
     return await build_resolving_service_hosts(check_pbx_url, url, field=field, path=path)
