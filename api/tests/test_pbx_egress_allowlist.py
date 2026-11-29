@@ -141,6 +141,13 @@ def test_shape_refuses_credentials_scheme_path_and_no_host_in_a_cell(enforced, u
     assert e.value.reason == reason
 
 
+def test_guard_off_query_refusal_hint_does_not_point_at_the_allowlist(monkeypatch):  # red: names the allowlist
+    monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)  # the allowlist is never read in this mode
+    with pytest.raises(EgressBlocked) as e:
+        check_pbx_url_shape("http://pbx.example.com:8088?x", field="ari_endpoint", path=ROOT)
+    assert "URL_GUARD_PBX_ALLOWLIST" not in e.value.hint and "'?'" in e.value.hint
+
+
 def test_shape_accepts_the_bare_endpoint_in_a_cell(enforced):  # regression
     for url in ("http://pbx.example.com:8088", "https://pbx.example.com/"):
         check_pbx_url_shape(url, field="ari_endpoint", path=ROOT)

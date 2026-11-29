@@ -59,6 +59,8 @@ _PBX_HINT = (
     "ask the operator to list this PBX's address or range in URL_GUARD_PBX_ALLOWLIST, or use a public address; "
     "the URL is scheme://host[:port] plus the expected path, with no credentials, '?' or '#'"
 )
+# With the guard off the allowlist is never read: only the shape can be fixed.
+_PBX_GUARD_OFF_HINT = "remove the '?' or '#': the URL is scheme://host[:port] plus the expected path"
 _INTERNAL_REFUSAL = "the host maps to a private, loopback, link-local or otherwise internal address"
 _TOOL_SCHEMES = ("http", "https")
 _SERVICE_SCHEMES = ("http", "https", "ws", "wss")
@@ -431,6 +433,7 @@ def check_pbx_url_shape(
     guard on the URL must also be http(s), have a host, carry no credentials and a path that matches ``path`` whole.
     """
     text = url or ""
+    enforced = url_guard_enforced()
     try:
         parts = urlsplit(text)
         host = parts.hostname or "(none)"
@@ -438,11 +441,11 @@ def check_pbx_url_shape(
         parts, host = None, "(unparseable)"
 
     def blocked(reason: str) -> EgressBlocked:
-        return EgressBlocked(host, reason, field=field, hint=_PBX_HINT)
+        return EgressBlocked(host, reason, field=field, hint=_PBX_HINT if enforced else _PBX_GUARD_OFF_HINT)
 
     if "?" in text or "#" in text:
         raise blocked(QUERY_OR_FRAGMENT_REFUSAL)
-    if not url_guard_enforced():
+    if not enforced:
         return
     if parts is None:
         raise blocked("the URL cannot be parsed")
