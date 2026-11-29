@@ -3,6 +3,7 @@
 import ipaddress
 import re
 import socket
+from http import HTTPStatus
 
 import aiohttp
 import pytest
@@ -357,6 +358,29 @@ async def test_pinned_session_follows_no_redirect(pbx_server, route):
         with pytest.raises(aiohttp.ClientResponseError) as e:
             await session.get(f"http://pbx.example.com:{port}{route}")
     assert e.value.status == 302 and seen == []  # refused at the 302, nothing followed
+
+
+@pytest.mark.parametrize("location", ["/ari/events?x=1", "ws://other.example:{port}/ari/events"])
+async def test_pinned_websocket_handshake_follows_no_redirect(location):
+    # A live handshake: a websockets release that bypassed process_redirect would follow the same-origin redirect.
+    from websockets.asyncio.server import serve
+
+    requests = []
+
+    def redirect(connection, request):
+        requests.append(request.path)
+        response = connection.respond(HTTPStatus.FOUND, "")
+        response.headers["Location"] = location.format(port=port)
+        return response
+
+    async with serve(lambda ws: None, "127.0.0.1", 0, process_request=redirect) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        connect = EgressTarget("pbx.internal", "127.0.0.1").websocket_connect(
+            f"ws://pbx.internal:{port}/ari/events", open_timeout=5)
+        with pytest.raises(InvalidStatus) as e:
+            async with connect:
+                pass
+    assert e.value.response.status_code == 302 and requests == ["/ari/events"]  # refused, nothing followed
 
 
 def test_websocket_connect_guard_off_is_the_plain_connect(monkeypatch):
