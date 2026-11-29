@@ -9,6 +9,8 @@ from typing import Any, Mapping, Sequence
 import aiohttp
 from loguru import logger
 
+from api.errors.failure import redact_failure_message
+from api.services.security.egress_guard import EgressBlocked
 from api.services.telephony.providers.ari.egress import (
     VICIDIAL_AGENT_API,
     VICIDIAL_NON_AGENT_API,
@@ -66,6 +68,18 @@ def _update_applied(response_text: str) -> bool:
         line.startswith("SUCCESS") or _CUSTOM_FIELDS_UPDATED in line
         for line in (raw.strip() for raw in response_text.splitlines())
     )
+
+
+def _failure_detail(exc: Exception) -> str:
+    """What a failed request logs. A PBX egress refusal and a refused redirect carry their reason (redacted); any other
+    error only its type, because its text may carry the request URL, whose query holds the API password."""
+    if isinstance(exc, EgressBlocked):
+        reason = str(exc)
+    elif isinstance(exc, aiohttp.ClientResponseError):
+        reason = f"status={exc.status} {exc.message}"
+    else:
+        return f"error_type={type(exc).__name__}"
+    return f"error_type={type(exc).__name__} reason={redact_failure_message(reason)}"
 
 
 def _response_summary(response_text: str) -> str:
@@ -230,8 +244,7 @@ class VicidialAdapter(ExternalPBXAdapter):
             )
         except Exception as exc:
             logger.error(
-                "[VICIdial] ra_call_control failed "
-                f"stage={stage} error_type={type(exc).__name__}"
+                f"[VICIdial] ra_call_control failed stage={stage} {_failure_detail(exc)}"
             )
             return ExternalPBXResult(
                 False, stage.lower(), "VICIdial API request failed"
@@ -315,9 +328,7 @@ class VicidialAdapter(ExternalPBXAdapter):
                 async with session.get(self._non_agent_url, params=params) as response:
                     body = (await response.text()).strip()
         except Exception as exc:
-            logger.error(
-                f"[VICIdial] lead_field_info failed error_type={type(exc).__name__}"
-            )
+            logger.error(f"[VICIdial] lead_field_info failed {_failure_detail(exc)}")
             return ""
         if body.startswith("ERROR"):
             logger.warning(f"[VICIdial] lead_field_info: {_response_summary(body)}")
@@ -371,7 +382,7 @@ class VicidialAdapter(ExternalPBXAdapter):
                     status_code = response.status
         except Exception as exc:
             logger.error(
-                f"[VICIdial] add_dnc_phone failed error_type={type(exc).__name__}"
+                f"[VICIdial] add_dnc_phone failed - number remains callable: {_failure_detail(exc)}"
             )
             return ExternalPBXResult(
                 False, "add_dnc_phone", "VICIdial API request failed"
@@ -503,7 +514,7 @@ class VicidialAdapter(ExternalPBXAdapter):
         except Exception as exc:
             logger.error(
                 "[VICIdial] update_lead failed "
-                f"fields={sorted(safe_fields)} error_type={type(exc).__name__}"
+                f"fields={sorted(safe_fields)} {_failure_detail(exc)}"
             )
             return ExternalPBXResult(
                 False, "update_lead", "VICIdial API request failed"
