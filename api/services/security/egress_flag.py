@@ -31,12 +31,16 @@ IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 CELL_APP_NETWORK = ipaddress.ip_network("198.18.0.0/24")
 CELL_TURN_NETWORK = ipaddress.ip_network("198.18.1.0/24")
 
-# Never opened by the allowlist, whatever the operator writes. The IPv6 forms that carry an IPv4 inside (NAT64, 6to4,
-# Teredo, IPv4-compatible and IPv4-translated) are in it because opening them would open any IPv4 they wrap, IMDS included.
+# Never opened by the allowlist, whatever the operator writes: "this network", loopback, link-local (AWS/GCP/Azure metadata
+# at 169.254.169.254), multicast and broadcast, the two cloud metadata addresses outside link-local (Alibaba Cloud
+# 100.100.100.200, Oracle Cloud 192.0.0.192), the IPv6 link-local and multicast ranges and the AWS IMDS IPv6 address, the
+# IPv6 forms that carry an IPv4 inside (NAT64, 6to4, Teredo, IPv4-compatible and IPv4-translated: opening them would
+# open any IPv4 they wrap, IMDS included), and the cell's own networks.
 NEVER_ALLOWED: tuple[IPNetwork, ...] = tuple(
     ipaddress.ip_network(n)
     for n in (
         "0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32",
+        "100.100.100.200/32", "192.0.0.192/32",
         "::/96", "::ffff:0:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32",
         "fe80::/10", "ff00::/8", "fd00:ec2::254/128",
     )
