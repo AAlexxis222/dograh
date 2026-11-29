@@ -1,6 +1,9 @@
+import asyncio
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import aiohttp
 import pytest
 import redis.asyncio as aioredis
 from pipecat.utils.enums import EndTaskReason
@@ -8,6 +11,7 @@ from pipecat.utils.enums import EndTaskReason
 from api.db import db_client
 from api.enums import TelephonyCallStatus
 from api.services.telephony.external_pbx import resolve_external_pbx_field_mappings
+from api.services.telephony.providers.ari import egress
 from api.services.telephony.providers.ari.external_pbx import (
     ExternalPBXResult,
     create_adapter,
@@ -1250,3 +1254,21 @@ async def test_transfer_records_xfer_before_handing_the_customer_over():
     adapter.update_fields.assert_awaited_once_with(
         identity, {"status": "XFER", "Medicaid": "yes"}
     )
+
+
+async def test_vicidial_timeout_bounds_the_egress_check_too(monkeypatch):  # red: waits for the slow lookup
+    # The guard's DNS lookup runs before the session exists; the adapter's total timeout must cover it, as it covered
+    # aiohttp's own lookup, raising what a timed-out request raises (TimeoutError).
+    async def slow_guard(self, url):
+        await asyncio.sleep(3)
+        return egress.EgressTarget()
+
+    monkeypatch.setattr(egress.PbxEndpoint, "guard", slow_guard)
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        await egress.vicidial_session(
+            egress.VICIDIAL_AGENT_API,
+            "https://vici.example.com/agc/api.php",
+            timeout=aiohttp.ClientTimeout(total=0.2),
+        )
+    assert time.monotonic() - started < 2
