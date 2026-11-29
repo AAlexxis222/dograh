@@ -771,6 +771,7 @@ def enforced(monkeypatch):
     monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "oss")
     reset_service_resolutions()
     yield
+    reset_service_resolutions()
 
 
 @pytest.fixture
