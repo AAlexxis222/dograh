@@ -3,6 +3,9 @@
 import secrets
 from typing import Any, Dict
 
+from fastapi import HTTPException
+
+from api.services.security.egress_guard import EgressBlocked
 from api.services.telephony.registry import (
     ProviderSpec,
     ProviderUICondition,
@@ -13,6 +16,7 @@ from api.services.telephony.registry import (
 )
 
 from .config import ARIConfigurationRequest
+from .egress import guard_pbx_credentials
 from .provider import ARIProvider
 from .transport import create_transport
 
@@ -54,6 +58,10 @@ async def _preprocess_credentials_on_save(
     application the customer's dialplan never routes calls into, silently
     breaking a working setup on an unrelated edit.
     """
+    try:
+        await guard_pbx_credentials(credentials)
+    except EgressBlocked as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     credentials = dict(credentials)
     if existing_credentials is None:
         credentials["stasis_app_name"] = _generate_stasis_app_name()

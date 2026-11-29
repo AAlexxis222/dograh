@@ -20,6 +20,7 @@ _SEED = frozenset(
         "create_llm_service_from_provider",
         "create_llm_service_with_model_override",
         "check_service_url",
+        "check_pbx_url",
         "OpenAIEmbeddingService",
         "AzureOpenAIEmbeddingService",
         "DograhEmbeddingService",

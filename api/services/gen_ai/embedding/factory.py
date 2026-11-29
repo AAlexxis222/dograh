@@ -98,7 +98,6 @@ async def build_embedding_service(
             db_client=db_client,
             api_key=api_key,
             model_id=model_id,
-            base_url=base_url,
             correlation_id=cid,
         )
 

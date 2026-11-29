@@ -116,6 +116,7 @@ def test_privacy_and_security_env(cfg):
     assert env["TELEPHONY_WS_TOKEN_ENFORCE"] == "true" and env["ENABLE_SIGNUP"] == "false"
     assert env["LOG_LEVEL"] == "INFO" and env["SERIALIZE_LOG_OUTPUT"] == "true" and "LOG_FILE_PATH" not in env
     assert env["URL_GUARD_ENFORCE"] == "true"
+    assert env["URL_GUARD_PBX_ALLOWLIST"] == ""  # passed to every role, empty by default: private PBX destinations refused
     assert not env.get("AWS_ACCESS_KEY_ID") and not env.get("AWS_SECRET_ACCESS_KEY")  # host-vended short-lived credentials (credential_process), never IMDS or static keys
     assert not any(k.startswith("OTEL_EXPORTER") for k in env)  # spans off in cell
     # The env-level trace exporter is the Langfuse triple (api/constants.py); it must stay unset.
@@ -192,6 +193,16 @@ def test_overlay_source_forbids_creating_the_credentials_dir():
     # because the rendering of the flag differs by Compose version (2.x renders false as `bind: {}`, the same as an
     # empty `bind` from 5.0.2 on, which creates the path). Needs no Docker.
     assert overlay_source()["x-cell-aws-creds"]["bind"] == {"create_host_path": False}
+
+
+def test_cell_networks_render_with_the_pinned_subnets(empty_env_file):
+    # The PBX allowlist can never open these (CELL_APP_NETWORK / CELL_TURN_NETWORK): proves the merge with the base works.
+    _require_docker()
+    out = _render(empty_env_file, _values(), "--format", "json")
+    assert out.returncode == 0, out.stderr
+    networks = json.loads(out.stdout)["networks"]
+    assert networks["app-network"]["ipam"]["config"][0]["subnet"] == "198.18.0.0/24"
+    assert networks["turn-net"]["ipam"]["config"][0]["subnet"] == "198.18.1.0/24"
 
 
 def test_coturn_is_on_its_own_network(cfg):

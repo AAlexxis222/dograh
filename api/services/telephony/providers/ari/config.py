@@ -8,6 +8,11 @@ from api.services.telephony.providers.ari.dial_string import (
     DEFAULT_DIAL_STRING_TEMPLATE,
     has_channel_technology,
 )
+from api.services.telephony.providers.ari.egress import (
+    ARI_ENDPOINT,
+    VICIDIAL_AGENT_API,
+    VICIDIAL_NON_AGENT_API,
+)
 
 
 class VicidialAgentAPIConfiguration(BaseModel):
@@ -24,6 +29,7 @@ class VicidialAgentAPIConfiguration(BaseModel):
         stripped = value.strip()
         if not stripped.startswith(("http://", "https://")):
             raise ValueError("VICIdial agent API URL must use http:// or https://")
+        VICIDIAL_AGENT_API.check_shape(stripped)
         return stripped
 
 
@@ -43,6 +49,8 @@ class VicidialNonAgentAPIConfiguration(BaseModel):
         stripped = value.strip()
         if stripped and not stripped.startswith(("http://", "https://")):
             raise ValueError("VICIdial non-agent API URL must use http:// or https://")
+        if stripped:
+            VICIDIAL_NON_AGENT_API.check_shape(stripped)
         return stripped or None
 
     @model_validator(mode="after")
@@ -98,6 +106,12 @@ class ARIConfigurationRequest(BaseModel):
         default=None,
         description="Optional external PBX connected through this Asterisk instance",
     )
+
+    @field_validator("ari_endpoint")
+    @classmethod
+    def validate_ari_endpoint(cls, value: str) -> str:
+        ARI_ENDPOINT.check_shape(value)
+        return value
 
     @field_validator("dial_string_template")
     @classmethod

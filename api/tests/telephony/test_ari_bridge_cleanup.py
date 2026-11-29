@@ -1,9 +1,11 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
 
 from api.services.telephony import ari_manager
+from api.services.telephony.providers.ari import strategies
 
 
 @pytest.mark.asyncio
@@ -34,7 +36,7 @@ async def test_bridge_cleanup_verifies_conflicts(
         session.get.return_value.__aenter__.side_effect = get_status
     else:
         session.get.return_value.__aenter__.return_value = AsyncMock(status=get_status)
-    monkeypatch.setattr(ari_manager.aiohttp, "ClientSession", lambda: session)
+    monkeypatch.setattr(ari_manager.aiohttp, "ClientSession", lambda **kwargs: session)
     log = MagicMock()
     monkeypatch.setattr(ari_manager, "logger", log)
     connection = ari_manager.ARIConnection(
@@ -60,3 +62,24 @@ async def test_bridge_cleanup_verifies_conflicts(
         assert str(delete_status) in log.error.call_args.args[0]
     if delete_status == 409 and get_status == 404:
         assert "already gone" in log.debug.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_transfer_refused_at_the_ari_session_writes_no_transfer_state(enforced, no_operator_allowlist, monkeypatch):
+    # red: transfer_state='in-progress' persisted, so the ext media StasisEnd later skips the teardown
+    manager = AsyncMock()
+    manager.find_transfer_context_for_call.return_value = SimpleNamespace(transfer_id="t1", call_sid="dest-1")
+    monkeypatch.setattr(
+        "api.services.telephony.call_transfer_manager.get_call_transfer_manager", AsyncMock(return_value=manager)
+    )
+    redis = AsyncMock()
+    redis.get.return_value = "42"
+    monkeypatch.setattr("redis.asyncio.from_url", lambda *a, **k: redis)
+    run = SimpleNamespace(gathered_context={"bridge_id": "b1", "ext_channel_id": "ext-1"})
+    db = AsyncMock()
+    db.get_workflow_run_by_id.return_value = run
+    monkeypatch.setattr("api.db.db_client", db)
+    context = {"channel_id": "caller-1", "ari_endpoint": "http://10.20.0.5:8088", "app_name": "a", "app_password": "p"}
+    assert await strategies.ARIBridgeSwapStrategy().execute_transfer(context) is False  # the guard refuses 10.20.0.5
+    db.update_workflow_run.assert_not_awaited()
+    assert "transfer_state" not in run.gathered_context

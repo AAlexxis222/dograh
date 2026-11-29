@@ -3,6 +3,7 @@
 import base64
 import os
 import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -80,9 +81,20 @@ def cell_env(monkeypatch):
     monkeypatch.setenv("URL_GUARD_ENFORCE", "true")
     monkeypatch.setenv("TELEPHONY_WS_TOKEN_SECRET", WS_TOKEN_SECRET)
     monkeypatch.delenv("CALL_K_P", raising=False)
+    monkeypatch.delenv("URL_GUARD_PBX_ALLOWLIST", raising=False)  # parsed at start: never the runner's value
 
 
 def test_startup_passes_with_a_valid_cell_config(cell_env):
+    assert_cell_startup_config()
+
+
+@pytest.fixture
+def runner_allowlist(monkeypatch):
+    """A runner that sourced an env file setting an allowlist the parser refuses (api/AGENTS.md: source api/.env.test)."""
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.0.0.1/8")
+
+
+def test_cell_env_does_not_inherit_the_runner_s_allowlist(runner_allowlist, cell_env):  # red: pbx_allowlist_invalid
     assert_cell_startup_config()
 
 
@@ -173,6 +185,75 @@ def test_startup_refuses_a_cell_that_does_not_enforce_the_url_guard(
         assert key in message, message
 
 
+def test_startup_refuses_a_malformed_pbx_allowlist_in_cell(cell_env, monkeypatch):  # red: DID NOT RAISE
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.0.0.1/8")
+    with pytest.raises(RuntimeError) as e:
+        assert_cell_startup_config()
+    # CellStartupError has no structured fields (cell_startup.py:18-22): assert on its code= and reason= tokens.
+    message = str(e.value)
+    assert message.startswith("code=pbx_allowlist_invalid where=")
+    assert "reason=URL_GUARD_PBX_ALLOWLIST is malformed (URL_GUARD_PBX_ALLOWLIST entry '10.0.0.1/8'" in message
+    assert "so every PBX endpoint would be refused, public ones included" in message  # red: said "private"
+
+
+@pytest.mark.parametrize("value", ["", "10.20.0.0/16:8088, [fd12:3456::/64]:8089"])
+def test_startup_accepts_an_empty_or_valid_pbx_allowlist_in_cell(cell_env, monkeypatch, own_addresses, value):
+    own_addresses.append("198.18.0.7")  # regression: a pinned cell
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", value)
+    assert_cell_startup_config()
+
+
+@pytest.fixture
+def own_addresses(monkeypatch):
+    """What this container's host name resolves to, stubbed in-process (no Docker): a test sets the list."""
+    answers = []
+
+    def lookup(host, *a, **k):
+        assert host == "cell-role-host"
+        return [(socket.AF_INET6 if ":" in ip else socket.AF_INET, 1, 6, "", (ip, 0)) for ip in answers]
+
+    monkeypatch.setattr("socket.gethostname", lambda: "cell-role-host")
+    monkeypatch.setattr("socket.getaddrinfo", lookup)
+    return answers
+
+
+@pytest.mark.parametrize(
+    ("allowlist", "network", "address"),
+    [("172.16.0.0/12:8088", "172.16.0.0/12", "172.18.0.3"), ("[fd12:3456::/64]", "fd12:3456::/64", "fd12:3456::5")],
+)
+def test_startup_refuses_an_allowlist_entry_covering_the_cell_role_s_own_address(
+    cell_env, monkeypatch, own_addresses, allowlist, network, address
+):  # red: DID NOT RAISE (a cell whose networks kept Docker's old subnets)
+    own_addresses.extend(["198.18.0.7", address])
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", allowlist)
+    with pytest.raises(RuntimeError) as e:
+        assert_cell_startup_config()
+    message = str(e.value)
+    assert message.startswith("code=pbx_allowlist_covers_cell_network where=")
+    assert f"entry {network} " in message and address in message
+
+
+def test_startup_passes_a_correctly_pinned_cell_with_any_valid_allowlist(cell_env, monkeypatch, own_addresses):
+    own_addresses.extend(["198.18.0.7", "198.18.1.7"])
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "172.16.0.0/12, 10.0.0.0/8:8088, [fd12:3456::/64]")
+    assert_cell_startup_config()
+
+
+def test_startup_with_an_empty_allowlist_looks_nothing_up(cell_env, monkeypatch):
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "")
+    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: pytest.fail("looked up with an empty allowlist"))
+    assert_cell_startup_config()
+
+
+def test_startup_passes_when_the_role_s_host_name_does_not_resolve(cell_env, monkeypatch):
+    def no_such_host(*a, **k):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr("socket.getaddrinfo", no_such_host)
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "172.16.0.0/12")
+    assert_cell_startup_config()
+
+
 def test_startup_validates_the_master_key_without_touching_the_loader_cache(
     cell_env, monkeypatch
 ):
@@ -244,6 +325,7 @@ def _run_module(role, **env):
         "CALL_K_P",
         "CREDENTIALS_MASTER_KEY",
         "URL_GUARD_ENFORCE",
+        "URL_GUARD_PBX_ALLOWLIST",
         "TELEPHONY_WS_TOKEN_SECRET",
     }
     base = {k: v for k, v in os.environ.items() if k not in cell_vars}
@@ -266,6 +348,19 @@ def test_roles_without_lifespan_refuse_debug_logs_via_the_module(role):
     assert r.returncode == 1
     for key in (f"code=log_level_debug_in_cell where={role} ", "reason=", "hint="):
         assert key in r.stderr, r.stderr
+
+
+def test_module_child_does_not_inherit_the_runner_s_allowlist(runner_allowlist):  # red: exit 1
+    ok = _run_module(
+        "arq",
+        CELL_ROLE="arq",
+        DOGRAH_DEVOPS_SECRET=SECRET,
+        LOG_LEVEL="INFO",
+        CREDENTIALS_MASTER_KEY=MASTER_KEY,
+        URL_GUARD_ENFORCE="true",
+        TELEPHONY_WS_TOKEN_SECRET=WS_TOKEN_SECRET,
+    )
+    assert (ok.returncode, ok.stderr) == (0, "")
 
 
 def test_module_passes_in_a_valid_cell_and_outside_a_cell():

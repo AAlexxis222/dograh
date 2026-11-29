@@ -772,3 +772,10 @@ def enforced(monkeypatch):
     reset_service_resolutions()
     yield
     reset_service_resolutions()
+
+
+@pytest.fixture
+def no_operator_allowlist(monkeypatch):
+    """No PBX allowlist from the environment: a test that needs one sets it."""
+    monkeypatch.delenv("URL_GUARD_PBX_ALLOWLIST", raising=False)
+    reset_service_resolutions()

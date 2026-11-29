@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any, Dict
 from loguru import logger
 from pipecat.serializers.call_strategies import HangupStrategy, TransferStrategy
 
+from api.services.telephony.providers.ari.egress import ari_session
+
 if TYPE_CHECKING:
     from .external_pbx import ExternalPBXAdapter
 
@@ -29,7 +31,6 @@ class ARIBridgeSwapStrategy(TransferStrategy):
     async def execute_transfer(self, context: Dict[str, Any]) -> bool:
         """Execute bridge swap transfer for Asterisk ARI."""
         try:
-            import aiohttp
             import redis.asyncio as aioredis
             from aiohttp import BasicAuth
 
@@ -112,26 +113,28 @@ class ARIBridgeSwapStrategy(TransferStrategy):
                 f"destination={destination_channel_id}, ext_media={ext_channel_id}"
             )
 
-            # 3. Set transfer state to prevent StasisEnd auto-teardown and
-            # persist the transferred pair for post-handoff participant cleanup.
-            workflow_run.gathered_context.update(
-                {
-                    "transfer_state": "in-progress",
-                    "transfer_bridge_id": bridge_id,
-                    "transfer_caller_channel_id": channel_id,
-                    "transfer_destination_channel_id": destination_channel_id,
-                }
-            )
-            await db_client.update_workflow_run(
-                run_id=int(workflow_run_id),
-                gathered_context=workflow_run.gathered_context,
-            )
-            logger.debug(
-                f"[ARI Transfer] Set transfer_state=in-progress for workflow {workflow_run_id}"
-            )
+            # 3. Open the ARI session before any state is written: an endpoint the guard refuses (or that no longer
+            # resolves) then fails with no in-progress transfer state left to skip the StasisEnd teardown.
+            async with await ari_session(ari_endpoint) as session:
+                # Set transfer state to prevent StasisEnd auto-teardown and
+                # persist the transferred pair for post-handoff participant cleanup.
+                workflow_run.gathered_context.update(
+                    {
+                        "transfer_state": "in-progress",
+                        "transfer_bridge_id": bridge_id,
+                        "transfer_caller_channel_id": channel_id,
+                        "transfer_destination_channel_id": destination_channel_id,
+                    }
+                )
+                await db_client.update_workflow_run(
+                    run_id=int(workflow_run_id),
+                    gathered_context=workflow_run.gathered_context,
+                )
+                logger.debug(
+                    f"[ARI Transfer] Set transfer_state=in-progress for workflow {workflow_run_id}"
+                )
 
-            # 4. Execute bridge swap operations via ARI REST API
-            async with aiohttp.ClientSession() as session:
+                # 4. Execute bridge swap operations via ARI REST API
                 # Add destination channel to existing bridge
                 add_url = f"{ari_endpoint}/ari/bridges/{bridge_id}/addChannel"
                 async with session.post(
@@ -215,7 +218,6 @@ class ARIHangupStrategy(HangupStrategy):
     async def execute_hangup(self, context: Dict[str, Any]) -> bool:
         """Hang up the Asterisk channel via ARI REST API."""
         try:
-            import aiohttp
             from aiohttp import BasicAuth
 
             channel_id = context["channel_id"]
@@ -239,7 +241,7 @@ class ARIHangupStrategy(HangupStrategy):
             endpoint = f"{ari_endpoint}/ari/channels/{channel_id}"
             auth = BasicAuth(app_name, app_password)
 
-            async with aiohttp.ClientSession() as session:
+            async with await ari_session(ari_endpoint) as session:
                 if bye_wait_seconds > 0 and await self._await_external_pbx_bye(
                     session, endpoint, auth, channel_id, bye_wait_seconds
                 ):

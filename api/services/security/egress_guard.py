@@ -8,23 +8,36 @@ the wording (field, hint) and map the refusal to their own result shape.
 embeddings, STT/TTS); it also admits ws and wss. Its lookups go through a short-lived cache. On an event loop a cache
 miss never looks up: it raises ``ServiceHostUnresolved``, and async callers build their services through
 ``await build_resolving_service_hosts(builder, ...)``, which resolves the host off the loop and runs the build again.
+``check_pbx_url()`` / ``guard_pbx_egress()`` are the entry for the PBX endpoints a tenant sets (Asterisk ARI, VICIdial):
+a private destination passes only when the operator lists it in URL_GUARD_PBX_ALLOWLIST, and the connection is pinned
+to the address that was checked (``EgressTarget.aiohttp_session`` / ``websocket_connect``, no redirect followed).
+The pinned clients themselves live in ``egress_clients``; ``EgressTarget`` is re-exported here.
 """
 
 import asyncio
 import ipaddress
+import re
 import socket
 import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
+from urllib.parse import urlparse, urlsplit
 
 import httpx
-import httpx2  # the httpx line the MCP SDK is built on
 from loguru import logger
 
-from api.services.security.egress_flag import url_guard_enforced
+from api.services.security.egress_clients import EgressTarget, ip_literal
+from api.services.security.egress_flag import (
+    PBX_ALLOWLIST_FLAG,
+    IPAddress,
+    never_allowed,
+    pbx_allowlist,
+    url_guard_enforced,
+)
+from api.utils import url_security
 from api.utils.url_security import validate_user_configured_service_url
 
 # Compose service names (docker-compose.yaml): inside the Docker network they resolve to private addresses.
@@ -42,6 +55,13 @@ _SERVICE_HINT = (
     "point it at a public http(s) or ws(s) endpoint: private, loopback, link-local and internal "
     "service addresses are not reachable"
 )
+_PBX_HINT = (
+    "ask the operator to list this PBX's address or range in URL_GUARD_PBX_ALLOWLIST, or use a public address; "
+    "the URL is scheme://host[:port] plus the expected path, with no credentials, '?' or '#'"
+)
+# With the guard off the allowlist is never read: only the shape can be fixed.
+_PBX_GUARD_OFF_HINT = "remove the '?' or '#': the URL is scheme://host[:port] plus the expected path"
+_INTERNAL_REFUSAL = "the host maps to a private, loopback, link-local or otherwise internal address"
 _TOOL_SCHEMES = ("http", "https")
 _SERVICE_SCHEMES = ("http", "https", "ws", "wss")
 # How long a service host's DNS answer is reused, and how many hosts are kept.
@@ -55,13 +75,35 @@ _RESOLUTION_CACHE_SIZE = 256
 _UNRESOLVED = (
     "the host name could not be resolved (DNS failure; retry if the host is correct)"
 )
+# The PBX refusals a caller or test may match on (EgressBlocked.reason).
+QUERY_OR_FRAGMENT_REFUSAL = (
+    "the URL contains '?' or '#', which would let it replace the path the platform appends"
+)
+PBX_NOT_ALLOWED_REFUSAL = (
+    f"the host maps to a private or internal address that {PBX_ALLOWLIST_FLAG} does not allow"
+)
+# Tenant-facing: the operator's entries and the parser's message go to the log only.
+PBX_ALLOWLIST_MALFORMED_REFUSAL = (
+    f"the operator's {PBX_ALLOWLIST_FLAG} is malformed, so no PBX destination is allowed until the operator fixes it"
+)
 
 # What a lookup answered: the addresses, or None when the name could not be resolved.
 Resolution = tuple[str, ...] | None
 
 
+class RefusalKind(StrEnum):
+    """What, other than the tenant changing the URL, could make the same URL pass. Set by the code that refuses."""
+
+    # Nothing: the URL's shape, an internal service name, an address no allowlist value opens (NEVER_ALLOWED).
+    PERMANENT = "permanent"
+    # The operator: a private address URL_GUARD_PBX_ALLOWLIST does not list, or a malformed allowlist.
+    OPERATOR = "operator"
+    # DNS: the host name did not resolve.
+    UNRESOLVED = "unresolved"
+
+
 class EgressBlocked(ValueError):
-    """A URL the guard refuses, in the VOZ-AC-B0-28 shape: stable code, what, where, reason, hint.
+    """A URL the guard refuses, in the VOZ-AC-B0-28 shape: stable code, what, where, reason, hint, and its ``kind``.
 
     With the guard off (``enforced`` False) it carries the legacy DEPLOYMENT_MODE check's refusal and its message
     is that check's text, unchanged, so the flag-off outcome of every caller stays what it was.
@@ -71,12 +113,20 @@ class EgressBlocked(ValueError):
     what = "outbound request blocked before it left the platform"
 
     def __init__(
-        self, host: str, reason: str, *, field: str, hint: str, enforced: bool = True
+        self,
+        host: str,
+        reason: str,
+        *,
+        field: str,
+        hint: str,
+        enforced: bool = True,
+        kind: RefusalKind = RefusalKind.PERMANENT,
     ):
         self.where = f"{field} host '{host}'"
         self.reason = reason
         self.hint = hint
         self.enforced = enforced
+        self.kind = kind
         super().__init__(
             f"code={self.code} what={self.what} where={self.where} reason={reason} hint={hint}"
             if enforced
@@ -101,13 +151,6 @@ def _is_internal_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> b
         elif ip not in _GLOBAL_UNICAST_V6:
             return True
     return not ip.is_global or ip.is_multicast
-
-
-def _ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    try:
-        return ipaddress.ip_address(host)
-    except ValueError:
-        return None
 
 
 def _resolve(ascii_host: str, port: int) -> Resolution:
@@ -210,6 +253,23 @@ def reset_service_resolutions() -> None:
     _service_resolutions.clear()
 
 
+def _parse_url(url: str | None, field: str, hint: str) -> httpx.URL:
+    """The URL the way the request will parse it, its ASCII host readable; refuses one it cannot parse."""
+    try:
+        parsed = httpx.URL(url)
+        parsed.raw_host.decode("ascii")
+    except (httpx.InvalidURL, UnicodeError):
+        raise EgressBlocked(
+            "(unparseable)", "the URL cannot be parsed", field=field, hint=hint
+        ) from None
+    return parsed
+
+
+def _default_port(parsed: httpx.URL) -> int:
+    """The port the request connects to: the URL's own, or its scheme's default."""
+    return parsed.port or (443 if parsed.scheme in ("https", "wss") else 80)
+
+
 def _url_addresses(
     url: str | None,
     field: str,
@@ -219,20 +279,22 @@ def _url_addresses(
 ) -> tuple[str, tuple[str, ...]]:
     """Parse the URL the way the request will, and return its host with every address that host maps to."""
 
-    def blocked(host: str, reason: str) -> EgressBlocked:
-        return EgressBlocked(host, reason, field=field, hint=hint)
+    def blocked(
+        host: str, reason: str, kind: RefusalKind = RefusalKind.PERMANENT
+    ) -> EgressBlocked:
+        return EgressBlocked(host, reason, field=field, hint=hint, kind=kind)
 
     if not url:
         raise blocked("(none)", "the URL has no host")
+    parsed = _parse_url(url, field, hint)
     try:
-        parsed = httpx.URL(url)
         # httpx decodes punycode when the host is read: an invalid A-label raises IDNAError (a UnicodeError) here.
         host = parsed.host.rstrip(".")  # httpx already lower-cases it
-        # The name the request will use (IDNA 2008, as httpx encodes it). getaddrinfo on the Unicode name would
-        # encode IDNA 2003 and resolve another domain for deviation characters (sharp s).
-        ascii_host = parsed.raw_host.decode("ascii").rstrip(".")
-    except (httpx.InvalidURL, UnicodeError):
+    except UnicodeError:
         raise blocked("(unparseable)", "the URL cannot be parsed") from None
+    # The name the request will use (IDNA 2008, as httpx encodes it). getaddrinfo on the Unicode name would
+    # encode IDNA 2003 and resolve another domain for deviation characters (sharp s).
+    ascii_host = parsed.raw_host.decode("ascii").rstrip(".")
     if parsed.scheme not in schemes:
         raise blocked(
             host or "(none)",
@@ -242,13 +304,90 @@ def _url_addresses(
         raise blocked("(none)", "the URL has no host")
     if host in _INTERNAL_HOSTNAMES:
         raise blocked(host, "the host is an internal service name")
-    if _ip_literal(host):
+    if ip_literal(host):
         return host, (host,)
-    port = parsed.port or (443 if parsed.scheme in ("https", "wss") else 80)
-    addresses = resolve(ascii_host, port)
+    addresses = resolve(ascii_host, _default_port(parsed))
     if addresses is None:
-        raise blocked(host, _UNRESOLVED)
+        raise blocked(host, _UNRESOLVED, RefusalKind.UNRESOLVED)
     return host, addresses
+
+
+def _judge_addresses(
+    host: str,
+    addresses: tuple[str, ...],
+    *,
+    field: str,
+    hint: str,
+    allows: Callable[[IPAddress], bool] = lambda ip: False,
+    operator_can_open: Callable[[IPAddress], bool] = lambda ip: False,
+    refusal: str = _INTERNAL_REFUSAL,
+) -> None:
+    """Refuse the host unless every address it maps to is public or one ``allows`` accepts: one bad record blocks.
+
+    The refusal is OPERATOR when the operator could open every refused address (``operator_can_open``), else
+    PERMANENT: one address nothing can open decides it, whatever the order of the answer.
+    """
+    if not addresses:
+        raise EgressBlocked(
+            host,
+            "the host name has no address",
+            field=field,
+            hint=hint,
+            kind=RefusalKind.UNRESOLVED,
+        )
+    refused: dict[RefusalKind, str] = {}
+    for address in addresses:
+        ip = ip_literal(address)
+        # unreadable is not vouched for
+        if ip is None or (_is_internal_address(ip) and not allows(ip)):
+            openable = ip is not None and operator_can_open(ip)
+            refused.setdefault(RefusalKind.OPERATOR if openable else RefusalKind.PERMANENT, address)
+    if refused:
+        kind = RefusalKind.PERMANENT if RefusalKind.PERMANENT in refused else RefusalKind.OPERATOR
+        logger.warning(f"Egress guard blocked '{host}': it maps to {refused[kind]}")
+        raise EgressBlocked(host, refusal, field=field, hint=hint, kind=kind)
+
+
+def _legacy_kind(url: str, error: ValueError) -> RefusalKind:
+    """The kind of a refusal by the legacy DEPLOYMENT_MODE check, read from the error's cause and the URL, never its text."""
+    if isinstance(error.__cause__, socket.gaierror):
+        return RefusalKind.UNRESOLVED
+    if isinstance(error, UnicodeError):  # an IDNA label the codec refuses
+        return RefusalKind.PERMANENT
+    try:
+        parsed = urlparse(url)
+        parsed.port  # noqa: B018 - raises on a bad port, as the check's own parse does
+        readable = parsed.scheme in _SERVICE_SCHEMES and bool(parsed.hostname)
+    except ValueError:
+        readable = False
+    # A readable URL was refused for its destination (localhost, private, loopback, link-local): the operator's mode
+    # decides that, not the URL's shape.
+    return RefusalKind.OPERATOR if readable else RefusalKind.PERMANENT
+
+
+def _legacy_check(url: str | None, field: str, hint: str) -> None:
+    """The pre-existing DEPLOYMENT_MODE check of the guard-off mode, its text kept as the refusal's message.
+
+    In oss mode it returns at once; elsewhere it refuses private, loopback and link-local destinations and resolves
+    the host, so it blocks.
+    """
+    try:
+        validate_user_configured_service_url(url or "", field_name=field)
+    except ValueError as e:
+        raise EgressBlocked(
+            "(not checked)",
+            str(e),
+            field=field,
+            hint=hint,
+            enforced=False,
+            kind=_legacy_kind(url or "", e),
+        ) from e
+
+
+def _legacy_check_resolves() -> bool:
+    """Whether _legacy_check looks the host up (blocking): validate_user_configured_service_url returns at once in oss
+    mode (api/utils/url_security.py:21)."""
+    return url_security.DEPLOYMENT_MODE != "oss"
 
 
 def _check_url(
@@ -270,28 +409,10 @@ def _check_url(
     """
     if not url_guard_enforced():
         if legacy_check:
-            try:
-                validate_user_configured_service_url(url, field_name=field)
-            except ValueError as e:
-                raise EgressBlocked(
-                    "(not checked)", str(e), field=field, hint=hint, enforced=False
-                ) from e
+            _legacy_check(url, field, hint)
         return None
     host, addresses = _url_addresses(url, field, hint, schemes, resolve)
-    if not addresses:
-        raise EgressBlocked(
-            host, "the host name has no address", field=field, hint=hint
-        )
-    for address in addresses:
-        ip = _ip_literal(address)
-        if ip is None or _is_internal_address(ip):  # unreadable is not vouched for
-            logger.warning(f"Egress guard blocked '{host}': it maps to {address}")
-            raise EgressBlocked(
-                host,
-                "the host maps to a private, loopback, link-local or otherwise internal address",
-                field=field,
-                hint=hint,
-            )
+    _judge_addresses(host, addresses, field=field, hint=hint)
     return addresses[0]
 
 
@@ -309,95 +430,91 @@ def check_tool_url(
     )
 
 
-class _Pinning:
-    """What a guarded client's transport does to each request: send it to the one validated address.
+def check_pbx_url_shape(
+    url: str | None, *, field: str, path: re.Pattern[str]
+) -> None:
+    """Refuse a PBX endpoint whose shape could take the request elsewhere. No DNS, so it is safe on an event loop.
 
-    The Host header stays as the client built it (the host name) and, for a name host, SNI and the certificate
-    check stay on it. A request for any other host is refused, so no redirect can take the client elsewhere. No
-    env settings: trust_env=False here and on the client, which turns off proxies (an env proxy would tunnel to
-    the IP and ignore sni_hostname, failing the certificate check) and also SSL_CERT_FILE / SSL_CERT_DIR and
-    .netrc; no cell sets them today.
+    In every mode a '?' or '#' is refused: it would let the value replace the path the platform appends. With the
+    guard on the URL must also be http(s), have a host, carry no credentials and a path that matches ``path`` whole.
     """
+    text = url or ""
+    enforced = url_guard_enforced()
+    try:
+        parts = urlsplit(text)
+        host = parts.hostname or "(none)"
+    except ValueError:
+        parts, host = None, "(unparseable)"
 
-    _http: Any  # the httpx line: httpx (custom tools, transfer resolver) or httpx2 (the MCP SDK)
+    def blocked(reason: str) -> EgressBlocked:
+        return EgressBlocked(host, reason, field=field, hint=_PBX_HINT if enforced else _PBX_GUARD_OFF_HINT)
 
-    def __init__(self, host: str, address: str):
-        self._host = host  # ASCII, as the request URL carries it
-        self._address = address
-
-    def _pin(self, request: Any) -> Any:
-        host = request.url.raw_host.decode("ascii")
-        if host != self._host:
-            raise self._http.ConnectError(
-                f"'{host}' is not the validated host '{self._host}'", request=request
-            )
-        extensions = dict(request.extensions)
-        if not _ip_literal(self._host):
-            extensions["sni_hostname"] = self._host
-        # A new request object: the client keeps the original (host name URL) to judge redirects against.
-        return self._http.Request(
-            request.method,
-            request.url.copy_with(host=self._address),
-            headers=request.headers,
-            stream=request.stream,
-            extensions=extensions,
+    if "?" in text or "#" in text:
+        raise blocked(QUERY_OR_FRAGMENT_REFUSAL)
+    if not enforced:
+        return
+    if parts is None:
+        raise blocked("the URL cannot be parsed")
+    if not text:
+        raise blocked("the URL has no host")
+    if parts.scheme not in _TOOL_SCHEMES:
+        raise blocked(f"scheme '{parts.scheme}' is not one of {', '.join(_TOOL_SCHEMES)}")
+    if not parts.hostname:
+        raise blocked("the URL has no host")
+    if "@" in parts.netloc:
+        raise blocked(
+            "the URL carries credentials (user:password@); set them in the configuration's own fields"
         )
+    if not path.fullmatch(parts.path):
+        raise blocked(f"the path '{parts.path}' is not the expected one")
 
 
-class _PinnedTransportBase(_Pinning):
-    """The async transport of a guarded client (see ``_Pinning``)."""
+def check_pbx_url(
+    url: str | None, *, field: str, path: re.Pattern[str]
+) -> "EgressTarget":
+    """Guard a PBX endpoint a tenant sets (Asterisk ARI, VICIdial) and return where its connections go.
 
-    def __init__(self, host: str, address: str):
-        super().__init__(host, address)
-        self._inner = self._http.AsyncHTTPTransport(trust_env=False)
-
-    async def handle_async_request(self, request: Any) -> Any:
-        return await self._inner.handle_async_request(self._pin(request))
-
-    async def aclose(self) -> None:
-        await self._inner.aclose()
-
-
-class _PinnedHttpxTransport(_PinnedTransportBase, httpx.AsyncBaseTransport):
-    _http = httpx
-
-
-class _PinnedHttpx2Transport(_PinnedTransportBase, httpx2.AsyncBaseTransport):
-    _http = httpx2
-
-
-@dataclass(frozen=True)
-class EgressTarget:
-    """Where a guarded request goes: the URL's ASCII host and the validated address the client is pinned to.
-
-    No address: the guard is off, the client connects as usual.
+    Its lookups go through the service host cache: off an event loop a miss waits for DNS, on a loop it raises
+    ``ServiceHostUnresolved`` (``guard_pbx_egress`` resolves the host off the loop and runs the check again).
+    A public destination passes as for any tool URL. A private one passes only if the operator listed its address in
+    URL_GUARD_PBX_ALLOWLIST (an address or range, with its port) and it is not in the set the list can never open; a
+    host name passes only if every address it resolves to is public or listed.
+    Guard off: the shape and the legacy DEPLOYMENT_MODE check tool URLs get (no lookup in oss mode), and the empty
+    target.
     """
-
-    host: str | None = None
-    address: str | None = None
-
-    def httpx_client(self, **kwargs: Any) -> httpx.AsyncClient:
-        """An httpx client that never follows redirects (a 3xx would go to a URL the guard has not checked)."""
-        if self.address is None:
-            return httpx.AsyncClient(follow_redirects=False, **kwargs)
-        return httpx.AsyncClient(
-            follow_redirects=False,
-            trust_env=False,
-            transport=_PinnedHttpxTransport(self.host, self.address),
-            **kwargs,
-        )
-
-    def httpx2_client(self, **kwargs: Any) -> httpx2.AsyncClient:
-        """An httpx2 client for the MCP SDK. Guard off: follow_redirects=True, the client Pipecat's MCPClient built
-        (the SDK follows same-origin redirects itself and does not consult it)."""
-        if self.address is None:
-            return httpx2.AsyncClient(follow_redirects=True, **kwargs)
-        return httpx2.AsyncClient(
-            follow_redirects=False,
-            trust_env=False,
-            transport=_PinnedHttpx2Transport(self.host, self.address),
-            **kwargs,
-        )
+    check_pbx_url_shape(url, field=field, path=path)
+    if not url_guard_enforced():
+        _legacy_check(url, field, _DEFAULT_HINT)
+        return EgressTarget()
+    # the way the request will parse it; urlsplit in the shape check is more lenient
+    parsed = _parse_url(url, field, _PBX_HINT)
+    host = parsed.raw_host.decode("ascii").rstrip(".")
+    try:
+        entries = pbx_allowlist()
+    except ValueError as e:
+        logger.error(f"{PBX_ALLOWLIST_FLAG} is malformed, every PBX destination is refused: {e}")
+        raise EgressBlocked(
+            host,
+            PBX_ALLOWLIST_MALFORMED_REFUSAL,
+            field=field,
+            hint=_PBX_HINT,
+            kind=RefusalKind.OPERATOR,
+        ) from e
+    _, addresses = _url_addresses(
+        url, field, _PBX_HINT, _TOOL_SCHEMES, _service_resolutions.resolve
+    )
+    port = _default_port(parsed)
+    _judge_addresses(
+        host,
+        addresses,
+        field=field,
+        hint=_PBX_HINT,
+        allows=lambda ip: not never_allowed(ip)
+        and any(entry.matches_address(ip, port) for entry in entries),
+        operator_can_open=lambda ip: not never_allowed(ip),
+        refusal=PBX_NOT_ALLOWED_REFUSAL,
+    )
+    return EgressTarget(host, addresses[0])
 
 
 def _egress_target(url: str, address: str | None) -> EgressTarget:
@@ -460,3 +577,17 @@ async def guard_egress(
         check_tool_url, url, field=field, hint=hint, legacy_check=legacy_check
     )
     return _egress_target(url, address)
+
+
+async def guard_pbx_egress(
+    url: str | None, *, field: str, path: re.Pattern[str]
+) -> EgressTarget:
+    """Guard a PBX endpoint and return where its connections go; raises EgressBlocked (both modes). See check_pbx_url.
+
+    It runs on the loop: guard off in oss mode and a cached answer need no lookup, and a host the cache has not
+    resolved is looked up in a worker thread before the check runs again (build_resolving_service_hosts). Guard off
+    outside oss the legacy check resolves the host itself, so the whole check runs in a worker thread.
+    """
+    if not url_guard_enforced() and _legacy_check_resolves():
+        return await asyncio.to_thread(check_pbx_url, url, field=field, path=path)
+    return await build_resolving_service_hosts(check_pbx_url, url, field=field, path=path)

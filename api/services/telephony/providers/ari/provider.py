@@ -33,6 +33,7 @@ from api.services.telephony.providers.ari.dial_string import (
     DEFAULT_DIAL_STRING_TEMPLATE,
     build_dial_string,
 )
+from api.services.telephony.providers.ari.egress import ari_session
 from api.services.telephony.providers.ari.external_pbx import create_adapter
 
 if TYPE_CHECKING:
@@ -144,42 +145,48 @@ class ARIProvider(TelephonyProvider):
             f"via app={self.stasis_app_name}, workflow_run_id={workflow_run_id}"
         )
 
-        async with aiohttp.ClientSession() as session:
+        async with await ari_session(self.ari_endpoint) as session:
             # Asterisk can destroy a rejected/busy channel before this POST
             # returns, without ever entering Stasis. Publish our chosen ID
             # first so the manager can resolve even that earliest event.
             await register_channel(channel_id, workflow_run_id)
-            async with session.post(
-                endpoint,
-                params=params,
-                auth=self._get_auth(),
-            ) as response:
-                response_text = await response.text()
+            try:
+                async with session.post(
+                    endpoint,
+                    params=params,
+                    auth=self._get_auth(),
+                ) as response:
+                    response_text = await response.text()
+                    response_status = response.status
+            except aiohttp.ClientResponseError as e:
+                # The PBX answered (the pinned session refuses a redirect this way): no channel was created, so it
+                # is the non-200 answer below, not an uncertain transport failure that would keep a dial slot.
+                response_text, response_status = e.message, e.status
 
-                if response.status != 200:
-                    await unregister_channel(channel_id)
-                    raise HTTPException(
-                        status_code=response.status,
-                        detail=f"Failed to create ARI channel: {response_text}",
-                    )
-
-                response_data = json.loads(response_text)
-
-                logger.info(
-                    f"[ARI] Channel created: {channel_id} "
-                    f"state={response_data.get('state')}"
+            if response_status != 200:
+                await unregister_channel(channel_id)
+                raise HTTPException(
+                    status_code=response_status,
+                    detail=f"Failed to create ARI channel: {response_text}",
                 )
 
-                return CallInitiationResult(
-                    call_id=channel_id,
-                    status=response_data.get("state", "created"),
-                    caller_number=from_number,
-                    provider_metadata={
-                        "call_id": channel_id,
-                        "channel_name": response_data.get("name", ""),
-                    },
-                    raw_response=response_data,
-                )
+            response_data = json.loads(response_text)
+
+            logger.info(
+                f"[ARI] Channel created: {channel_id} "
+                f"state={response_data.get('state')}"
+            )
+
+            return CallInitiationResult(
+                call_id=channel_id,
+                status=response_data.get("state", "created"),
+                caller_number=from_number,
+                provider_metadata={
+                    "call_id": channel_id,
+                    "channel_name": response_data.get("name", ""),
+                },
+                raw_response=response_data,
+            )
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """Get channel status from ARI."""
@@ -188,7 +195,7 @@ class ARIProvider(TelephonyProvider):
 
         endpoint = f"{self.base_url}/channels/{call_id}"
 
-        async with aiohttp.ClientSession() as session:
+        async with await ari_session(self.ari_endpoint) as session:
             async with session.get(endpoint, auth=self._get_auth()) as response:
                 if response.status != 200:
                     error_data = await response.text()
@@ -525,7 +532,7 @@ class ARIProvider(TelephonyProvider):
                 "timeout": timeout,  # Keep timeout for transfer calls
             }
 
-            async with aiohttp.ClientSession() as session:
+            async with await ari_session(self.ari_endpoint) as session:
                 async with session.post(
                     endpoint,
                     params=params,
@@ -581,7 +588,7 @@ class ARIProvider(TelephonyProvider):
         params = {"reason_code": reason}
 
         try:
-            async with aiohttp.ClientSession() as session:
+            async with await ari_session(self.ari_endpoint) as session:
                 async with session.delete(
                     endpoint, params=params, auth=self._get_auth()
                 ) as response:
@@ -603,7 +610,7 @@ class ARIProvider(TelephonyProvider):
         endpoint = f"{self.base_url}/channels/{channel_id}/answer"
 
         try:
-            async with aiohttp.ClientSession() as session:
+            async with await ari_session(self.ari_endpoint) as session:
                 async with session.post(endpoint, auth=self._get_auth()) as response:
                     if response.status in (200, 204):
                         logger.info(f"[ARI] Channel {channel_id} answered")

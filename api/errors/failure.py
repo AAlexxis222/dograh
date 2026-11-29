@@ -43,7 +43,7 @@ class ErrorOwner(str, Enum):
 
 
 _SECRET_QUERY_RE = re.compile(
-    r"(?i)([?&](?:api[_-]?key|access[_-]?token|auth[_-]?token|token|signature|secret|password|key)=)([^&#\s]+)"
+    r"(?i)([?&](?:api[_-]?key|access[_-]?token|auth[_-]?token|token|signature|secret|pass(?:word)?|key)=)([^&#\s]+)"
 )
 _SECRET_NAME_PATTERN = (
     r"(?:x[-_])?(?:api[-_]?key|access[-_]?token|auth[-_]?token|authorization|"

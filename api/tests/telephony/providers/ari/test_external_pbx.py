@@ -1,13 +1,18 @@
+import asyncio
+import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
 import redis.asyncio as aioredis
 from pipecat.utils.enums import EndTaskReason
 
 from api.db import db_client
 from api.enums import TelephonyCallStatus
+from api.services.security.egress_guard import EgressBlocked
 from api.services.telephony.external_pbx import resolve_external_pbx_field_mappings
+from api.services.telephony.providers.ari import egress
 from api.services.telephony.providers.ari.external_pbx import (
     ExternalPBXResult,
     create_adapter,
@@ -1250,3 +1255,57 @@ async def test_transfer_records_xfer_before_handing_the_customer_over():
     adapter.update_fields.assert_awaited_once_with(
         identity, {"status": "XFER", "Medicaid": "yes"}
     )
+
+
+async def test_vicidial_timeout_bounds_the_egress_check_too(monkeypatch):  # red: waits for the slow lookup
+    # The guard's DNS lookup runs before the session exists; the adapter's total timeout must cover it, as it covered
+    # aiohttp's own lookup, raising what a timed-out request raises (TimeoutError).
+    async def slow_guard(self, url):
+        await asyncio.sleep(3)
+        return egress.EgressTarget()
+
+    monkeypatch.setattr(egress.PbxEndpoint, "guard", slow_guard)
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        await egress.vicidial_session(
+            egress.VICIDIAL_AGENT_API,
+            "https://vici.example.com/agc/api.php",
+            timeout=aiohttp.ClientTimeout(total=0.2),
+        )
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize(
+    "error,reason",
+    [
+        (EgressBlocked("10.30.0.7", "not allowed in this test", field="external_pbx.non_agent_api.url", hint="h"),
+         "reason=not allowed in this test"),
+        (aiohttp.ClientResponseError(MagicMock(), (), status=301, message="redirect refused in this test"),
+         "redirect refused in this test"),
+    ],
+)
+async def test_vicidial_dnc_refused_by_the_guard_logs_why_and_that_the_number_stays_callable(
+    monkeypatch, error, reason
+):  # red: only error_type is logged, and no "remains callable" line
+    from api.services.telephony.providers.ari.external_pbx import vicidial
+
+    monkeypatch.setattr(vicidial, "vicidial_session", AsyncMock(side_effect=error))
+    log = MagicMock()
+    monkeypatch.setattr(vicidial, "logger", log)
+    result = await create_adapter(_vicidial_config()).apply_do_not_call(
+        {"lead": {"phone_number": "+34600000000"}}, "DNC"
+    )
+    assert result.ok is False
+    errors = " ".join(str(call.args[0]) for call in log.error.call_args_list)
+    assert reason in errors and "number remains callable" in errors
+
+
+def test_a_vicidial_url_in_an_error_text_never_shows_its_password():
+    from api.errors.failure import redact_credentials
+
+    text = redact_credentials(
+        "Cannot connect to https://pbx.example/agc/api.php?source=x&user=agent&pass=hunter2&function=y"
+    )
+
+    assert "hunter2" not in text
+    assert "pass=[REDACTED]" in text

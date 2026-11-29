@@ -5,8 +5,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from api.services.configuration.ai_model_configuration import (
+    dograh_embeddings_base_url,
+)
+from api.services.configuration.registry import ServiceProviders
 from api.services.gen_ai.embedding.dograh_service import DograhEmbeddingService
-from api.services.gen_ai.embedding.factory import resolve_embedding_correlation_id
+from api.services.gen_ai.embedding.factory import (
+    build_embedding_service,
+    resolve_embedding_correlation_id,
+)
 
 
 def _service_with_fake_client(correlation_id):
@@ -14,7 +21,6 @@ def _service_with_fake_client(correlation_id):
         db_client=None,
         api_key="sk-test",
         model_id="text-embedding-3-small",
-        base_url=None,
         correlation_id=correlation_id,
     )
     create = AsyncMock(
@@ -98,3 +104,53 @@ async def test_resolve_correlation_swallows_errors(monkeypatch):
     result = await resolve_embedding_correlation_id(service_key="sk-mps")
 
     assert result is None
+
+
+def test_dograh_embeddings_use_the_operator_mps_url_without_the_tenant_guard(
+    enforced, monkeypatch
+):
+    monkeypatch.setattr(
+        "api.services.configuration.ai_model_configuration.MPS_API_URL",
+        "http://10.0.5.20:8080",
+    )
+    service = DograhEmbeddingService(db_client=None, api_key="sk-test")
+    assert (
+        str(service.client.base_url).rstrip("/") == "http://10.0.5.20:8080/api/v1/llm"
+    )
+
+
+async def test_dograh_embeddings_ignore_a_caller_base_url(monkeypatch):
+    monkeypatch.setattr(
+        "api.services.configuration.ai_model_configuration.MPS_API_URL",
+        "https://mps.example.com",
+    )
+    service = await build_embedding_service(
+        db_client=None,
+        provider=ServiceProviders.DOGRAH.value,
+        api_key="sk-test",
+        model=None,
+        base_url="http://10.0.0.10/v1",
+    )
+    assert (
+        str(service.client.base_url).rstrip("/") == "https://mps.example.com/api/v1/llm"
+    )
+
+
+async def test_private_mps_embeddings_work_in_a_cell_through_the_factory(
+    enforced, monkeypatch
+):
+    """Finding d6f30754782f as the callers hit it: base_url comes from apply_managed_embeddings_base_url."""
+    monkeypatch.setattr(
+        "api.services.configuration.ai_model_configuration.MPS_API_URL",
+        "http://10.0.5.20:8080",
+    )
+    service = await build_embedding_service(
+        db_client=None,
+        provider=ServiceProviders.DOGRAH.value,
+        api_key="sk-test",
+        model=None,
+        base_url=dograh_embeddings_base_url(),
+    )
+    assert (
+        str(service.client.base_url).rstrip("/") == "http://10.0.5.20:8080/api/v1/llm"
+    )

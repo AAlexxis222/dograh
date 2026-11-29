@@ -5,7 +5,7 @@ Document conversion and chunking now live in the Model Proxy Service (MPS);
 this file no longer pulls docling/transformers.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any, ClassVar, Dict, List, Optional
 
 from loguru import logger
 from openai import AsyncOpenAI
@@ -32,6 +32,10 @@ class EmbeddingAPIKeyNotConfiguredError(Exception):
 class OpenAIEmbeddingService(BaseEmbeddingService):
     """Embedding service using OpenAI's text-embedding-3-small."""
 
+    # True: base_url comes from a tenant (BYOK) and goes through the URL guard.
+    # False: the subclass passes an operator-set URL that must not be guarded as a tenant URL.
+    _base_url_from_tenant: ClassVar[bool] = True
+
     def __init__(
         self,
         db_client: DBClient,
@@ -56,7 +60,8 @@ class OpenAIEmbeddingService(BaseEmbeddingService):
         if self._api_key_configured:
             client_kwargs = {"api_key": api_key}
             if base_url:
-                check_service_url(base_url, field="base_url")
+                if self._base_url_from_tenant:
+                    check_service_url(base_url, field="base_url")
                 client_kwargs["base_url"] = base_url
             if default_headers:
                 client_kwargs["default_headers"] = default_headers

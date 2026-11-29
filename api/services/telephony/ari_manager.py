@@ -42,10 +42,17 @@ from api.services.call_concurrency import (
 )
 from api.services.organization_preferences import external_pbx_integrations_enabled
 from api.services.quota_service import authorize_workflow_run_start
+from api.services.security.egress_guard import EgressBlocked, RefusalKind
 from api.services.security.redaction import mask_phone
 from api.services.telephony import ws_auth
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.providers.ari import channel_registry
+from api.services.telephony.providers.ari.egress import (
+    ARI_ENDPOINT,
+    ari_session,
+    ari_websocket_connect,
+    vicidial_urls,
+)
 from api.services.telephony.providers.ari.external_pbx import create_adapter
 from api.services.telephony.status_processor import (
     StatusCallbackRequest,
@@ -101,6 +108,27 @@ def _log_ari_failure(
     )
 
 
+def _ari_user_failure(
+    code: str,
+    internal_message: str,
+    external_message: str,
+    *,
+    error_type: ErrorType = ErrorType.CONFIG_ERROR,
+    retryable: bool = False,
+) -> DograhFailure:
+    """A telephony failure the tenant's ARI settings cause (owner: the user), the shape every egress refusal takes."""
+    return DograhFailure(
+        source=ErrorSource.TELEPHONY,
+        type=error_type,
+        code=code,
+        internal_message=internal_message,
+        external_message=external_message,
+        provider="ari",
+        error_owner="user",
+        retryable=retryable,
+    )
+
+
 def _refusal_hangup_note(
     error: CallConcurrencyLimitError, organization_id: int, channel_id: str
 ) -> str:
@@ -152,6 +180,7 @@ class ARIConnection:
         self._failing_since: float | None = None
         self._last_logged_code: str | None = None
         self._last_logged_at = 0.0
+        self._operator_refusal_logged_at: float | None = None
         self._last_connection_stable = False
 
         # Redis client for channel-to-run reverse mapping (lazy init)
@@ -313,6 +342,35 @@ class ARIConnection:
                 await self._connect_and_listen()
             except asyncio.CancelledError:
                 break
+            except EgressBlocked as e:
+                if not self._running:
+                    break
+                # The guard sets the kind where it refuses. A refusal the operator can lift (an unlisted private
+                # address, a malformed allowlist) never parks: it waits for the operator, retrying. A name that did
+                # not resolve may be a DNS hiccup and stays transient, as the socket error it replaced was. Anything
+                # else is permanent (classify_exception would leave it retryable=None and wait out the transient window).
+                if e.kind is RefusalKind.OPERATOR:
+                    self._wait_for_operator(e)
+                elif e.kind is RefusalKind.UNRESOLVED:
+                    await self._record_failure(
+                        _ari_user_failure(
+                            "ari-endpoint-unresolved",
+                            str(e),
+                            "The ARI endpoint host name could not be resolved; check it in the telephony settings.",
+                            error_type=ErrorType.PROVIDER_ERROR,
+                            retryable=True,
+                        ),
+                        operation="connect ARI websocket",
+                    )
+                else:
+                    await self._record_failure(
+                        _ari_user_failure(
+                            "ari-endpoint-refused",
+                            str(e),
+                            "The ARI endpoint is not an allowed destination; fix it in the telephony settings.",
+                        ),
+                        operation="connect ARI websocket",
+                    )
             except Exception as e:
                 if not self._running:
                     break
@@ -364,7 +422,7 @@ class ARIConnection:
         """Open one WebSocket and pump events until it closes.
 
         Deliberately owns exactly one connection: the reconnecting
-        ``async for ws in websockets.connect(...)`` form resets the library's
+        ``async for ws in connect(...)`` form of the websockets library resets its
         own backoff after every successful handshake, which is the wrong
         behaviour for a PBX that accepts and immediately hangs up.
         """
@@ -374,7 +432,8 @@ class ARIConnection:
             f"{redact_failure_message(self.ari_endpoint)}..."
         )
 
-        async with websockets.connect(
+        async with await ari_websocket_connect(
+            self.ari_endpoint,
             ws_url,
             ping_interval=self._ping_interval,
             ping_timeout=10,
@@ -415,6 +474,41 @@ class ARIConnection:
         self._consecutive_failures = 0
         self._failing_since = None
         self._last_logged_code = None
+        self._operator_refusal_logged_at = None
+
+    def _wait_for_operator(self, refusal: EgressBlocked) -> None:
+        """An endpoint the operator's allowlist does not admit (unset, malformed, or not listing it): never parked.
+
+        It clears the failure streak, so no failure before or after it adds up to parking the config while it waits
+        for the operator; the reconnect backoff goes on, so the config connects by itself once the allowlist admits
+        it. Logged at most once per _FAILURE_LOG_INTERVAL on its own slot, so a streak that alternates it with
+        another failure does not log one line per attempt.
+        """
+        self._consecutive_failures = 0
+        self._failing_since = None
+        now = time.monotonic()
+        if (
+            self._operator_refusal_logged_at is not None
+            and now - self._operator_refusal_logged_at < _FAILURE_LOG_INTERVAL
+        ):
+            return
+        self._operator_refusal_logged_at = now
+        _log_ari_failure(
+            DograhFailure(
+                source=ErrorSource.TELEPHONY,
+                type=ErrorType.CONFIG_ERROR,
+                code="ari-endpoint-not-allowed",
+                internal_message=str(refusal),
+                external_message="The ARI endpoint is on a private network the operator has not allowed; ask the operator to allow it, or use a public address. The connection is retried until then.",
+                provider="ari",
+                error_owner="operator",
+                retryable=True,
+            ),
+            organization_id=self.organization_id,
+            telephony_configuration_id=self.telephony_configuration_id,
+            reconnect_delay_seconds=self._reconnect_delay,
+            operation="connect ARI websocket",
+        )
 
     def _should_log_failure(self, code: str, now: float) -> bool:
         """Log a streak's first failure, any change of code, then rate-limit.
@@ -722,7 +816,7 @@ class ARIConnection:
         url = f"{self.ari_endpoint}/ari{path}"
         auth = aiohttp.BasicAuth(self.app_name, self.app_password)
 
-        async with aiohttp.ClientSession() as session:
+        async with await ari_session(self.ari_endpoint) as session:
             async with session.request(method, url, auth=auth, **kwargs) as response:
                 response_text = await response.text()
                 if response.status not in (200, 201, 204):
@@ -1343,7 +1437,7 @@ class ARIConnection:
         url = f"{self.ari_endpoint}/ari/bridges/{bridge_id}"
         auth = aiohttp.BasicAuth(self.app_name, self.app_password)
 
-        async with aiohttp.ClientSession() as session:
+        async with await ari_session(self.ari_endpoint) as session:
             async with session.delete(url, auth=auth) as response:
                 if response.status in (200, 204):
                     logger.info(
@@ -1503,7 +1597,7 @@ class ARIConnection:
         url = f"{self.ari_endpoint}/ari/channels/{channel_id}"
         auth = aiohttp.BasicAuth(self.app_name, self.app_password)
 
-        async with aiohttp.ClientSession() as session:
+        async with await ari_session(self.ari_endpoint) as session:
             async with session.delete(url, auth=auth) as response:
                 if response.status in (200, 204):
                     logger.info(
@@ -1528,10 +1622,11 @@ class ARIManager:
         self._connections: Dict[str, ARIConnection] = {}  # key -> connection
         self._running = False
         self._config_refresh_interval = 60  # Check for config changes every 60 seconds
-        # config_id -> (last logged code, monotonic timestamp). Config-validation
+        # (config_id, code) -> monotonic timestamp of its last line. Config-validation
         # failures are re-detected on every refresh, so without this a row with a
-        # missing field emits one ERROR per minute for as long as it exists.
-        self._validation_log_state: Dict[int, tuple[str, float]] = {}
+        # missing field emits one ERROR per minute for as long as it exists. One
+        # slot per code: a row failing two checks must not re-log both each refresh.
+        self._validation_log_state: Dict[tuple[int, str], float] = {}
 
     async def start(self):
         """Start the ARI manager."""
@@ -1637,7 +1732,10 @@ class ARIManager:
                 f"[ARI Manager] Removing connection for org {conn.organization_id}"
             )
             await conn.stop()
-            self._validation_log_state.pop(conn.telephony_configuration_id, None)
+            for slot in [
+                s for s in self._validation_log_state if s[0] == conn.telephony_configuration_id
+            ]:
+                del self._validation_log_state[slot]
 
         if active_configs:
             logger.info(
@@ -1650,9 +1748,9 @@ class ARIManager:
     def _should_log_validation_failure(self, config_id: int, code: str) -> bool:
         """Rate-limit a config-validation failure that re-fires on every refresh."""
         now = time.monotonic()
-        last = self._validation_log_state.get(config_id)
-        if last is None or last[0] != code or now - last[1] >= _FAILURE_LOG_INTERVAL:
-            self._validation_log_state[config_id] = (code, now)
+        last = self._validation_log_state.get((config_id, code))
+        if last is None or now - last >= _FAILURE_LOG_INTERVAL:
+            self._validation_log_state[(config_id, code)] = now
             return True
         return False
 
@@ -1715,6 +1813,24 @@ class ARIManager:
                 row.organization_id
             ):
                 external_pbx = None
+            if external_pbx:
+                try:
+                    for url, endpoint in vicidial_urls(external_pbx):
+                        endpoint.check_shape(url)
+                except EgressBlocked as e:
+                    external_pbx = None
+                    if self._should_log_validation_failure(
+                        row.id, "ari-external-pbx-url-refused"
+                    ):
+                        _log_ari_failure(
+                            _ari_user_failure(
+                                "ari-external-pbx-url-refused",
+                                str(e),
+                                "Fix the VICIdial API URL: scheme://host[:port] plus its php path, with no credentials, '?' or '#'. Calls go on without the VICIdial integration.",
+                            ),
+                            organization_id=row.organization_id,
+                            telephony_configuration_id=row.id,
+                        )
 
             if not all([ari_endpoint, app_name, app_password]):
                 if self._should_log_validation_failure(row.id, "ari-incomplete-config"):
@@ -1732,6 +1848,22 @@ class ARIManager:
                         organization_id=row.organization_id,
                         telephony_configuration_id=row.id,
                     )
+                continue
+
+            # Only the shape (deterministic) acts at load; an allowlist refusal depends on the environment and DNS, so
+            # it is decided at connect: an operator refusal retries without parking (ARIConnection._wait_for_operator),
+            # an unresolved host stays transient.
+            try:
+                ARI_ENDPOINT.check_shape(ari_endpoint)
+            except EgressBlocked as e:
+                await self._deactivate_invalid_config(
+                    row,
+                    _ari_user_failure(
+                        "ari-endpoint-refused",
+                        str(e),
+                        "Fix the ARI endpoint: scheme://host[:port], with no credentials, '?' or '#'.",
+                    ),
+                )
                 continue
 
             # The websocket itself still connects without a ws_client_name, so
