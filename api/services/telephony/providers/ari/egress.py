@@ -4,6 +4,7 @@ Each endpoint is checked by ``guard_pbx_egress`` and the connection goes to the 
 decides: the rules live in ``api.services.security.egress_guard``.
 """
 
+import asyncio
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -47,9 +48,22 @@ VICIDIAL_NON_AGENT_API = PbxEndpoint(
 )
 
 
+async def _guard_within_timeout(
+    endpoint: PbxEndpoint, url: str, session_kwargs: dict[str, Any]
+) -> EgressTarget:
+    """``endpoint.guard(url)`` bounded by the session's total timeout, if it has one.
+
+    The guard's DNS lookup runs before the session exists, so the timeout that covered aiohttp's own lookup must cover
+    it too. On expiry it raises TimeoutError, what a request past its total timeout raises, so callers handle both alike.
+    """
+    total = getattr(session_kwargs.get("timeout"), "total", None)
+    async with asyncio.timeout(total):
+        return await endpoint.guard(url)
+
+
 async def ari_session(ari_endpoint: str, **session_kwargs: Any) -> aiohttp.ClientSession:
     """A session for ARI REST calls to ``ari_endpoint``; raises EgressBlocked if the endpoint is refused."""
-    target = await ARI_ENDPOINT.guard(ari_endpoint)
+    target = await _guard_within_timeout(ARI_ENDPOINT, ari_endpoint, session_kwargs)
     return target.aiohttp_session(**session_kwargs)
 
 
@@ -65,7 +79,7 @@ async def vicidial_session(
     endpoint: PbxEndpoint, url: str, **session_kwargs: Any
 ) -> aiohttp.ClientSession:
     """A session for the VICIdial API ``endpoint`` (VICIDIAL_AGENT_API or VICIDIAL_NON_AGENT_API) at ``url``."""
-    target = await endpoint.guard(url)
+    target = await _guard_within_timeout(endpoint, url, session_kwargs)
     return target.aiohttp_session(**session_kwargs)
 
 
