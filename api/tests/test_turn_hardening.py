@@ -1,5 +1,6 @@
 """VOZ-AC-B4-05 / VOZ-AC-B4-05b: coturn is not a relay into the cell, and TURN credentials are short-lived."""
 
+import ipaddress
 import os
 import secrets
 import subprocess
@@ -57,6 +58,21 @@ def test_template_denies_internal_ranges_between_markers():
     assert [line for line in lines if line.startswith("denied-peer-ip")] == [
         line for line in lines[begin:end] if line.startswith("denied-peer-ip")
     ]  # no deny line outside the block
+
+
+def test_template_denies_both_pinned_cell_networks():  # red: the cell's own networks are relayed to
+    # The cell's Docker networks sit in 198.18.0.0/15 (egress_flag.py), outside RFC 1918: the deny block must name them.
+    from api.services.security.egress_flag import CELL_APP_NETWORK, CELL_TURN_NETWORK
+
+    def denied_range(line):
+        low, _, high = line.split("=", 1)[1].partition("-")
+        return ipaddress.ip_address(low), ipaddress.ip_address(high or low)
+
+    ranges = [denied_range(line) for line in _template_text().splitlines() if line.startswith("denied-peer-ip=")]
+    for network in (CELL_APP_NETWORK, CELL_TURN_NETWORK):
+        assert any(
+            low.version == network.version and low <= network[0] and network[-1] <= high for low, high in ranges
+        ), network
 
 
 def test_template_keeps_the_unconditional_hardening():
