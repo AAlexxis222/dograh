@@ -27,7 +27,7 @@ x-cell-env: &cell-env
   LOG_LEVEL: "INFO"
   SERIALIZE_LOG_OUTPUT: "true"
   URL_GUARD_ENFORCE: "true"
-  # PBX endpoints (Asterisk ARI, VICIdial) a tenant may reach on a private network: hosts and CIDR ranges with optional port, set by the operator. Empty: every private PBX destination is refused (api/services/security/egress_flag.py).
+  # PBX endpoints (Asterisk ARI, VICIdial) a tenant may reach on a private network: IP addresses and CIDR ranges with optional port (no host names), set by the operator. Empty: every private PBX destination is refused (api/services/security/egress_flag.py).
   URL_GUARD_PBX_ALLOWLIST: "${URL_GUARD_PBX_ALLOWLIST:-}"
   # Migrations run out of band in a cell (start_services_docker.sh skips them), never on a role's start.
   RUN_MIGRATIONS_ON_START: "false"

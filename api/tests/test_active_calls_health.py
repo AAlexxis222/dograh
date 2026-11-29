@@ -183,7 +183,7 @@ def test_startup_refuses_a_malformed_pbx_allowlist_in_cell(cell_env, monkeypatch
     assert "reason=URL_GUARD_PBX_ALLOWLIST is malformed (URL_GUARD_PBX_ALLOWLIST entry '10.0.0.1/8'" in message
 
 
-@pytest.mark.parametrize("value", ["", "10.20.0.0/16:8088, pbx.internal"])
+@pytest.mark.parametrize("value", ["", "10.20.0.0/16:8088, [fd12:3456::/64]:8089"])
 def test_startup_accepts_an_empty_or_valid_pbx_allowlist_in_cell(cell_env, monkeypatch, value):  # regression
     monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", value)
     assert_cell_startup_config()

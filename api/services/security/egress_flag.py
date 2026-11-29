@@ -5,7 +5,6 @@ Standard library only: the cell start check (api/services/runtime/cell_startup.p
 
 import ipaddress
 import os
-import re
 from dataclasses import dataclass
 
 # The guard has its own flag, so a cell (DEPLOYMENT_MODE=oss) can enforce it without changing the other branches
@@ -19,7 +18,8 @@ def url_guard_enforced() -> bool:
 
 
 # PBX endpoints (Asterisk ARI, VICIdial) a tenant may reach on a private network. Set by the operator, never by the
-# tenant: hosts and CIDR ranges with an optional port, comma separated. Empty: every private PBX destination is refused.
+# tenant: IP addresses and CIDR ranges with an optional port, comma separated; host names are not accepted, because whoever
+# controls a name's DNS would choose the internal address. Empty: every private PBX destination is refused.
 PBX_ALLOWLIST_FLAG = "URL_GUARD_PBX_ALLOWLIST"
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
@@ -42,9 +42,6 @@ NEVER_ALLOWED: tuple[IPNetwork, ...] = tuple(
     )
 ) + (CELL_APP_NETWORK, CELL_TURN_NETWORK)
 
-_HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*")
-
-
 def _judged_as(ip: IPAddress) -> IPAddress:
     """An IPv4-mapped IPv6 address is the IPv4 address it wraps."""
     if ip.version == 6 and ip.ipv4_mapped is not None:
@@ -54,19 +51,12 @@ def _judged_as(ip: IPAddress) -> IPAddress:
 
 @dataclass(frozen=True)
 class PbxAllowEntry:
-    host: str | None  # lower-case ASCII, no trailing dot
-    network: IPNetwork | None
+    network: IPNetwork
     port: int | None  # None: any port
-
-    def _port_ok(self, port: int) -> bool:
-        return self.port is None or self.port == port
-
-    def matches_host(self, ascii_host: str, port: int) -> bool:
-        return self.host is not None and self.host == ascii_host and self._port_ok(port)
 
     def matches_address(self, ip: IPAddress, port: int) -> bool:
         # A version mismatch is simply "not in": ipaddress does not raise for `in`.
-        return self.network is not None and _judged_as(ip) in self.network and self._port_ok(port)
+        return _judged_as(ip) in self.network and (self.port is None or self.port == port)
 
 
 def never_allowed(ip: IPAddress) -> bool:
@@ -81,7 +71,7 @@ def _parse_port(text: str) -> int:
 
 
 def _split_port(entry: str) -> tuple[str, int | None, bool]:
-    """(address or name, port, bracketed) of one entry. Only a bracketed IPv6 takes a port, because `fd12::1:8088` is
+    """(address or range, port, bracketed) of one entry. Only a bracketed IPv6 takes a port, because `fd12::1:8088` is
     itself an address."""
     if entry.startswith("["):
         close = entry.find("]")
@@ -93,14 +83,6 @@ def _split_port(entry: str) -> tuple[str, int | None, bool]:
         target, port = entry.split(":")
         return target, _parse_port(port), False
     return entry, None, False
-
-
-def _parse_name(target: str) -> str:
-    name = target.lower().removesuffix(".")
-    # A last label of digits only looks like an address and is not one (10.0.0.256, pbx.123).
-    if not _HOST_NAME.fullmatch(name) or name.rsplit(".", 1)[-1].isdigit():
-        raise ValueError("not a valid host name, IP address or CIDR range (host bits must be zero)")
-    return name
 
 
 def _parse_network(target: str) -> IPNetwork | None:
@@ -119,11 +101,14 @@ def _parse_network(target: str) -> IPNetwork | None:
 def _parse_entry(entry: str) -> PbxAllowEntry:
     target, port, bracketed = _split_port(entry)
     network = _parse_network(target)
-    if bracketed and (network is None or network.version != 6):
+    if network is None:
+        raise ValueError(
+            "not an IP address or CIDR range (host bits must be zero); host names are not accepted: "
+            "list the PBX's address or range"
+        )
+    if bracketed and network.version != 6:
         raise ValueError("between brackets only an IPv6 address or CIDR range is allowed")
-    if network is not None:
-        return PbxAllowEntry(host=None, network=network, port=port)
-    return PbxAllowEntry(host=_parse_name(target), network=None, port=port)
+    return PbxAllowEntry(network=network, port=port)
 
 
 def parse_pbx_allowlist(raw: str | None) -> tuple[PbxAllowEntry, ...]:

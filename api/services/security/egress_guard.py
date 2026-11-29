@@ -54,7 +54,7 @@ _SERVICE_HINT = (
     "service addresses are not reachable"
 )
 _PBX_HINT = (
-    "ask the operator to list this PBX host or range in URL_GUARD_PBX_ALLOWLIST, or use a public address; "
+    "ask the operator to list this PBX's address or range in URL_GUARD_PBX_ALLOWLIST, or use a public address; "
     "the URL is scheme://host[:port] plus the expected path, with no credentials, '?' or '#'"
 )
 _INTERNAL_REFUSAL = "the host maps to a private, loopback, link-local or otherwise internal address"
@@ -400,8 +400,9 @@ def check_pbx_url(
 
     Its lookups go through the service host cache: off an event loop a miss waits for DNS, on a loop it raises
     ``ServiceHostUnresolved`` (``guard_pbx_egress`` resolves the host off the loop and runs the check again).
-    A public destination passes as for any tool URL. A private one passes only if the operator listed it in
-    URL_GUARD_PBX_ALLOWLIST (by name or by range, with its port) and it is not in the set the list can never open.
+    A public destination passes as for any tool URL. A private one passes only if the operator listed its address in
+    URL_GUARD_PBX_ALLOWLIST (an address or range, with its port) and it is not in the set the list can never open; a
+    host name passes only if every address it resolves to is public or listed.
     Guard off: shape only, no lookup, and the empty target.
     """
     check_pbx_url_shape(url, field=field, path=path)
@@ -423,14 +424,13 @@ def check_pbx_url(
         url, field, _PBX_HINT, _TOOL_SCHEMES, _service_resolutions.resolve
     )
     port = _default_port(parsed)
-    named = any(entry.matches_host(host, port) for entry in entries)
     _judge_addresses(
         host,
         addresses,
         field=field,
         hint=_PBX_HINT,
         allows=lambda ip: not never_allowed(ip)
-        and (named or any(entry.matches_address(ip, port) for entry in entries)),
+        and any(entry.matches_address(ip, port) for entry in entries),
         refusal=PBX_NOT_ALLOWED_REFUSAL,
     )
     return EgressTarget(host, addresses[0])

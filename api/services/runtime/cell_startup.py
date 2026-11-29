@@ -103,7 +103,8 @@ def assert_cell_startup_config(where: str = "api.app") -> None:
             "pbx_allowlist_invalid",
             where,
             f"{PBX_ALLOWLIST_FLAG} is malformed ({e}), so every private PBX endpoint would be refused",
-            f"fix {PBX_ALLOWLIST_FLAG}: comma-separated host[:port], IPv4 address or CIDR[:port], or [IPv6 address or CIDR][:port]; "
+            f"fix {PBX_ALLOWLIST_FLAG}: comma-separated IPv4 address or CIDR[:port], or [IPv6 address or CIDR][:port] "
+            "(host names are not accepted); "
             "leave it empty to refuse every private PBX destination",
         ) from e
     # VOZ-AC-B4-46b: without the secret a cell refuses every answer URL (callback_auth.require_answer_url_token),

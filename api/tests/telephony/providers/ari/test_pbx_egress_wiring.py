@@ -135,7 +135,7 @@ def test_no_ari_or_vicidial_module_opens_an_unguarded_session():
 
 
 async def test_ari_request_connects_to_the_checked_address(enforced, pbx_dns, monkeypatch):
-    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "pbx.internal:8088")
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.20.0.0/16:8088")
     targets = []
 
     def fake_session(self, **kwargs):
@@ -161,7 +161,7 @@ async def test_refused_endpoint_never_sends(enforced, monkeypatch):
 
 
 async def test_ari_websocket_connects_to_the_checked_address(enforced, pbx_dns, monkeypatch):
-    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "pbx.internal:8088")
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.20.0.0/16:8088")
     captured = {}
 
     class _Stop(Exception):

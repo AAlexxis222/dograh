@@ -24,13 +24,12 @@ pytestmark = pytest.mark.usefixtures("no_operator_allowlist")  # each test sets 
 
 def test_parse_allowlist_examples():  # red: ImportError
     assert parse_pbx_allowlist(
-        "pbx.example.com, 10.20.0.0/16:8088 ,[fd12:3456::/64]:8089, 192.168.1.7, PBX2.Example.COM.:5038"
+        "10.20.0.0/16:8088 ,[fd12:3456::/64]:8089, 192.168.1.7, fd12:3456::7"
     ) == (
-        PbxAllowEntry(host="pbx.example.com", network=None, port=None),
-        PbxAllowEntry(host=None, network=ipaddress.ip_network("10.20.0.0/16"), port=8088),
-        PbxAllowEntry(host=None, network=ipaddress.ip_network("fd12:3456::/64"), port=8089),
-        PbxAllowEntry(host=None, network=ipaddress.ip_network("192.168.1.7/32"), port=None),
-        PbxAllowEntry(host="pbx2.example.com", network=None, port=5038),
+        PbxAllowEntry(network=ipaddress.ip_network("10.20.0.0/16"), port=8088),
+        PbxAllowEntry(network=ipaddress.ip_network("fd12:3456::/64"), port=8089),
+        PbxAllowEntry(network=ipaddress.ip_network("192.168.1.7/32"), port=None),
+        PbxAllowEntry(network=ipaddress.ip_network("fd12:3456::7/128"), port=None),
     )
 
 
@@ -47,7 +46,7 @@ def test_parse_allowlist_empty(raw):
 ])
 def test_parse_allowlist_refuses_malformed_or_unsafe(entry):
     with pytest.raises(ValueError) as e:
-        parse_pbx_allowlist(f"pbx.ok.example, {entry}")
+        parse_pbx_allowlist(f"10.1.0.0/16, {entry}")
     assert repr(entry) in str(e.value)
 
 
@@ -74,12 +73,11 @@ def test_never_allowed_judges_an_ipv4_mapped_address_as_its_ipv4():
 
 
 def test_entry_matching():
-    net, name = parse_pbx_allowlist("10.20.0.0/16:8088, pbx.internal")
+    (net,) = parse_pbx_allowlist("10.20.0.0/16:8088")
     assert net.matches_address(ipaddress.ip_address("10.20.0.5"), 8088)
     assert not net.matches_address(ipaddress.ip_address("10.20.0.5"), 5038)
     assert not net.matches_address(ipaddress.ip_address("10.21.0.5"), 8088)
     assert net.matches_address(ipaddress.ip_address("::ffff:10.20.0.5"), 8088)
-    assert name.matches_host("pbx.internal", 1234) and not name.matches_host("pbx.internal.evil.example", 1234)
 
 
 def test_cell_network_constants_match_the_overlay():  # red: ImportError, then KeyError until the overlay pins them
@@ -159,16 +157,17 @@ def test_listed_range_and_port_pass_and_pin(enforced, monkeypatch):
     assert _refusal("http://10.20.0.5:5038") == NOT_ALLOWED  # listed range, other port
 
 
-def test_listed_name_pins_to_its_resolved_address(enforced, monkeypatch):
-    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "pbx.internal:8088")
+def test_name_resolving_into_a_listed_range_pins_to_its_resolved_address(enforced, monkeypatch):
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.20.0.0/16:8088")
     _dns(monkeypatch, "10.20.0.5")
     assert _check("http://pbx.internal:8088") == EgressTarget("pbx.internal", "10.20.0.5")
     assert _check("http://pbx.internal.:8088") == EgressTarget("pbx.internal", "10.20.0.5")  # trailing dot dropped
+    assert _refusal("http://pbx.internal:5038") == NOT_ALLOWED  # listed range, other port
 
 
 @pytest.mark.parametrize("address", ["169.254.169.254", "127.0.0.1", "fd00:ec2::254", "198.18.0.5"])
-def test_listed_name_resolving_to_metadata_loopback_or_the_cell_is_refused(enforced, monkeypatch, address):
-    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "pbx.internal")
+def test_name_resolving_to_metadata_loopback_or_the_cell_is_refused(enforced, monkeypatch, address):
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.20.0.0/16")
     _dns(monkeypatch, address)
     assert _refusal("http://pbx.internal:8088") == NOT_ALLOWED
 
@@ -188,7 +187,7 @@ def test_a_host_name_entry_never_opens_a_private_destination(enforced, monkeypat
 
 
 def test_internal_service_name_is_refused_even_if_listed(enforced, monkeypatch):
-    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "redis")
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "172.16.0.0/12")
     assert _refusal("http://redis:6379") == "the host is an internal service name"
 
 
@@ -207,7 +206,7 @@ def test_malformed_allowlist_fails_closed_at_check(enforced, public_dns, monkeyp
 
 
 def test_pbx_check_reuses_the_resolution_cache(enforced, monkeypatch):
-    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "pbx.internal:8088")
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.20.0.0/16:8088")
     calls = []
     _dns(monkeypatch, "10.20.0.5", calls=calls)
     _check("http://pbx.internal:8088")
