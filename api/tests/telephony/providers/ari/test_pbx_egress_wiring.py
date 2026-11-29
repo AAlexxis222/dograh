@@ -148,6 +148,14 @@ async def test_initiate_call_reads_a_refused_redirect_as_the_pbx_refusing_the_ch
     assert e.value.status_code == 301 and steps == ["register", "unregister"]
 
 
+async def test_save_hook_never_shows_the_tenant_the_operator_s_malformed_allowlist(enforced, monkeypatch):
+    monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.20.0.0/16, pbx-core.corp.internal:5038x")  # red: entry quoted
+    with pytest.raises(HTTPException) as e:
+        await ari_package._preprocess_credentials_on_save(dict(CREDS))
+    assert e.value.status_code == 400 and "malformed" in e.value.detail
+    assert "pbx-core" not in e.value.detail and "5038x" not in e.value.detail
+
+
 async def test_save_hook_outside_a_cell_does_not_resolve(monkeypatch):  # regression
     monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
     monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: pytest.fail("resolved with the guard off"))

@@ -17,6 +17,7 @@ from api.services.security.egress_flag import PbxAllowEntry, never_allowed, pars
 from api.services.security.egress_guard import (
     PBX_NOT_ALLOWED_REFUSAL as NOT_ALLOWED,
     QUERY_OR_FRAGMENT_REFUSAL as QUERY_OR_FRAGMENT,
+    PBX_ALLOWLIST_MALFORMED_REFUSAL as MALFORMED,
     EgressBlocked, EgressTarget, check_pbx_url, check_pbx_url_shape, guard_pbx_egress,
 )
 
@@ -204,7 +205,10 @@ def test_one_unlisted_private_address_among_public_ones_blocks(enforced, monkeyp
 
 def test_malformed_allowlist_fails_closed_at_check(enforced, public_dns, monkeypatch):
     monkeypatch.setenv("URL_GUARD_PBX_ALLOWLIST", "10.0.0.1/8")
-    assert _refusal("https://pbx.example.com").startswith("URL_GUARD_PBX_ALLOWLIST is malformed (")  # even public
+    errors = []
+    monkeypatch.setattr(egress_guard.logger, "error", errors.append)
+    assert _refusal("https://pbx.example.com") == MALFORMED  # even public; the entry is not shown to the tenant
+    assert "'10.0.0.1/8'" in errors[0]  # the operator finds it in the log
 
 
 def _kind(url):

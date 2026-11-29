@@ -80,6 +80,10 @@ QUERY_OR_FRAGMENT_REFUSAL = (
 PBX_NOT_ALLOWED_REFUSAL = (
     f"the host maps to a private or internal address that {PBX_ALLOWLIST_FLAG} does not allow"
 )
+# Tenant-facing: the operator's entries and the parser's message go to the log only.
+PBX_ALLOWLIST_MALFORMED_REFUSAL = (
+    f"the operator's {PBX_ALLOWLIST_FLAG} is malformed, so no PBX destination is allowed until the operator fixes it"
+)
 
 # What a lookup answered: the addresses, or None when the name could not be resolved.
 Resolution = tuple[str, ...] | None
@@ -479,9 +483,10 @@ def check_pbx_url(
     try:
         entries = pbx_allowlist()
     except ValueError as e:
+        logger.error(f"{PBX_ALLOWLIST_FLAG} is malformed, every PBX destination is refused: {e}")
         raise EgressBlocked(
             host,
-            f"{PBX_ALLOWLIST_FLAG} is malformed ({e}), so no PBX destination is allowed",
+            PBX_ALLOWLIST_MALFORMED_REFUSAL,
             field=field,
             hint=_PBX_HINT,
             kind=RefusalKind.OPERATOR,
