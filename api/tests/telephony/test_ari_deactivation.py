@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from api.errors.failure import DograhFailure, ErrorSource, ErrorType
-from api.services.security.egress_guard import _UNRESOLVED, EgressBlocked, check_pbx_url
+from api.services.security.egress_guard import _UNRESOLVED, EgressBlocked, RefusalKind, check_pbx_url
 from api.services.telephony import ari_manager
 
 
@@ -369,7 +369,9 @@ async def test_unresolved_endpoint_does_not_park_at_the_permanent_threshold(cloc
         if attempts[0] > ari_manager._PERMANENT_FAILURE_THRESHOLD:
             conn._running = False
             return
-        raise EgressBlocked("pbx.example.com", _UNRESOLVED, field="ari_endpoint", hint="h")
+        raise EgressBlocked(
+            "pbx.example.com", _UNRESOLVED, field="ari_endpoint", hint="h", kind=RefusalKind.UNRESOLVED
+        )
 
     async def _no_sleep(_seconds):
         return None
@@ -423,6 +425,7 @@ async def test_endpoint_the_operator_has_not_allowed_is_never_parked(
 ):  # red: parked at the permanent threshold
     _, operator = operator_and_dns_refusals
     conn = _connection()
+    monkeypatch.setattr(conn, "_max_reconnect_delay", 1)  # every attempt inside one log interval
     await _run_loop(conn, monkeypatch, clock, [operator] * (3 * ari_manager._PERMANENT_FAILURE_THRESHOLD))
     assert db.deactivated == [] and conn._consecutive_failures == 0 and conn._failing_since is None
     assert [failure.code for failure, _ in logged] == ["ari-endpoint-not-allowed"]  # rate-limited: one line

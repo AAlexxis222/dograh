@@ -22,6 +22,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from enum import StrEnum
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -83,8 +84,19 @@ PBX_NOT_ALLOWED_REFUSAL = (
 Resolution = tuple[str, ...] | None
 
 
+class RefusalKind(StrEnum):
+    """What, other than the tenant changing the URL, could make the same URL pass. Set by the code that refuses."""
+
+    # Nothing: the URL's shape, an internal service name, an address no allowlist value opens (NEVER_ALLOWED).
+    PERMANENT = "permanent"
+    # The operator: a private address URL_GUARD_PBX_ALLOWLIST does not list, or a malformed allowlist.
+    OPERATOR = "operator"
+    # DNS: the host name did not resolve.
+    UNRESOLVED = "unresolved"
+
+
 class EgressBlocked(ValueError):
-    """A URL the guard refuses, in the VOZ-AC-B0-28 shape: stable code, what, where, reason, hint.
+    """A URL the guard refuses, in the VOZ-AC-B0-28 shape: stable code, what, where, reason, hint, and its ``kind``.
 
     With the guard off (``enforced`` False) it carries the legacy DEPLOYMENT_MODE check's refusal and its message
     is that check's text, unchanged, so the flag-off outcome of every caller stays what it was.
@@ -94,22 +106,25 @@ class EgressBlocked(ValueError):
     what = "outbound request blocked before it left the platform"
 
     def __init__(
-        self, host: str, reason: str, *, field: str, hint: str, enforced: bool = True
+        self,
+        host: str,
+        reason: str,
+        *,
+        field: str,
+        hint: str,
+        enforced: bool = True,
+        kind: RefusalKind = RefusalKind.PERMANENT,
     ):
         self.where = f"{field} host '{host}'"
         self.reason = reason
         self.hint = hint
         self.enforced = enforced
+        self.kind = kind
         super().__init__(
             f"code={self.code} what={self.what} where={self.where} reason={reason} hint={hint}"
             if enforced
             else reason
         )
-
-    @property
-    def unresolved(self) -> bool:
-        """True when the host name did not resolve (maybe a DNS hiccup), not when policy refused the destination."""
-        return self.reason == _UNRESOLVED
 
 
 # The name the tool callers (custom tools, transfer resolver, MCP, tool management) import; the same class.
@@ -257,8 +272,10 @@ def _url_addresses(
 ) -> tuple[str, tuple[str, ...]]:
     """Parse the URL the way the request will, and return its host with every address that host maps to."""
 
-    def blocked(host: str, reason: str) -> EgressBlocked:
-        return EgressBlocked(host, reason, field=field, hint=hint)
+    def blocked(
+        host: str, reason: str, kind: RefusalKind = RefusalKind.PERMANENT
+    ) -> EgressBlocked:
+        return EgressBlocked(host, reason, field=field, hint=hint, kind=kind)
 
     if not url:
         raise blocked("(none)", "the URL has no host")
@@ -284,7 +301,7 @@ def _url_addresses(
         return host, (host,)
     addresses = resolve(ascii_host, _default_port(parsed))
     if addresses is None:
-        raise blocked(host, _UNRESOLVED)
+        raise blocked(host, _UNRESOLVED, RefusalKind.UNRESOLVED)
     return host, addresses
 
 
@@ -295,19 +312,33 @@ def _judge_addresses(
     field: str,
     hint: str,
     allows: Callable[[IPAddress], bool] = lambda ip: False,
+    operator_can_open: Callable[[IPAddress], bool] = lambda ip: False,
     refusal: str = _INTERNAL_REFUSAL,
 ) -> None:
-    """Refuse the host unless every address it maps to is public or one ``allows`` accepts: one bad record blocks."""
+    """Refuse the host unless every address it maps to is public or one ``allows`` accepts: one bad record blocks.
+
+    The refusal is OPERATOR when the operator could open every refused address (``operator_can_open``), else
+    PERMANENT: one address nothing can open decides it, whatever the order of the answer.
+    """
     if not addresses:
         raise EgressBlocked(
-            host, "the host name has no address", field=field, hint=hint
+            host,
+            "the host name has no address",
+            field=field,
+            hint=hint,
+            kind=RefusalKind.UNRESOLVED,
         )
+    refused: dict[RefusalKind, str] = {}
     for address in addresses:
         ip = ip_literal(address)
         # unreadable is not vouched for
         if ip is None or (_is_internal_address(ip) and not allows(ip)):
-            logger.warning(f"Egress guard blocked '{host}': it maps to {address}")
-            raise EgressBlocked(host, refusal, field=field, hint=hint)
+            openable = ip is not None and operator_can_open(ip)
+            refused.setdefault(RefusalKind.OPERATOR if openable else RefusalKind.PERMANENT, address)
+    if refused:
+        kind = RefusalKind.PERMANENT if RefusalKind.PERMANENT in refused else RefusalKind.OPERATOR
+        logger.warning(f"Egress guard blocked '{host}': it maps to {refused[kind]}")
+        raise EgressBlocked(host, refusal, field=field, hint=hint, kind=kind)
 
 
 def _check_url(
@@ -419,6 +450,7 @@ def check_pbx_url(
             f"{PBX_ALLOWLIST_FLAG} is malformed ({e}), so no PBX destination is allowed",
             field=field,
             hint=_PBX_HINT,
+            kind=RefusalKind.OPERATOR,
         ) from e
     _, addresses = _url_addresses(
         url, field, _PBX_HINT, _TOOL_SCHEMES, _service_resolutions.resolve
@@ -431,6 +463,7 @@ def check_pbx_url(
         hint=_PBX_HINT,
         allows=lambda ip: not never_allowed(ip)
         and any(entry.matches_address(ip, port) for entry in entries),
+        operator_can_open=lambda ip: not never_allowed(ip),
         refusal=PBX_NOT_ALLOWED_REFUSAL,
     )
     return EgressTarget(host, addresses[0])

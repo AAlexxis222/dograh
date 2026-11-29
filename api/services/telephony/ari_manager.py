@@ -42,7 +42,7 @@ from api.services.call_concurrency import (
 )
 from api.services.organization_preferences import external_pbx_integrations_enabled
 from api.services.quota_service import authorize_workflow_run_start
-from api.services.security.egress_guard import EgressBlocked
+from api.services.security.egress_guard import EgressBlocked, RefusalKind
 from api.services.security.redaction import mask_phone
 from api.services.telephony import ws_auth
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
@@ -180,6 +180,7 @@ class ARIConnection:
         self._failing_since: float | None = None
         self._last_logged_code: str | None = None
         self._last_logged_at = 0.0
+        self._operator_refusal_logged_at: float | None = None
         self._last_connection_stable = False
 
         # Redis client for channel-to-run reverse mapping (lazy init)
@@ -344,24 +345,32 @@ class ARIConnection:
             except EgressBlocked as e:
                 if not self._running:
                     break
-                # A policy refusal is permanent (classify_exception would leave it retryable=None and wait out the
-                # transient window); a name that did not resolve may be a DNS hiccup and stays transient, as the
-                # socket error it replaced was.
-                if e.unresolved:
-                    failure = _ari_user_failure(
-                        "ari-endpoint-unresolved",
-                        str(e),
-                        "The ARI endpoint host name could not be resolved; check it in the telephony settings.",
-                        error_type=ErrorType.PROVIDER_ERROR,
-                        retryable=True,
+                # The guard sets the kind where it refuses. A refusal the operator can lift (an unlisted private
+                # address, a malformed allowlist) never parks: it waits for the operator, retrying. A name that did
+                # not resolve may be a DNS hiccup and stays transient, as the socket error it replaced was. Anything
+                # else is permanent (classify_exception would leave it retryable=None and wait out the transient window).
+                if e.kind is RefusalKind.OPERATOR:
+                    self._wait_for_operator(e)
+                elif e.kind is RefusalKind.UNRESOLVED:
+                    await self._record_failure(
+                        _ari_user_failure(
+                            "ari-endpoint-unresolved",
+                            str(e),
+                            "The ARI endpoint host name could not be resolved; check it in the telephony settings.",
+                            error_type=ErrorType.PROVIDER_ERROR,
+                            retryable=True,
+                        ),
+                        operation="connect ARI websocket",
                     )
                 else:
-                    failure = _ari_user_failure(
-                        "ari-endpoint-refused",
-                        str(e),
-                        "The ARI endpoint is not an allowed destination; fix it in the telephony settings or ask the operator to allow it.",
+                    await self._record_failure(
+                        _ari_user_failure(
+                            "ari-endpoint-refused",
+                            str(e),
+                            "The ARI endpoint is not an allowed destination; fix it in the telephony settings.",
+                        ),
+                        operation="connect ARI websocket",
                     )
-                await self._record_failure(failure, operation="connect ARI websocket")
             except Exception as e:
                 if not self._running:
                     break
@@ -465,6 +474,41 @@ class ARIConnection:
         self._consecutive_failures = 0
         self._failing_since = None
         self._last_logged_code = None
+        self._operator_refusal_logged_at = None
+
+    def _wait_for_operator(self, refusal: EgressBlocked) -> None:
+        """An endpoint the operator's allowlist does not admit (unset, malformed, or not listing it): never parked.
+
+        It clears the failure streak, so no failure before or after it adds up to parking the config while it waits
+        for the operator; the reconnect backoff goes on, so the config connects by itself once the allowlist admits
+        it. Logged at most once per _FAILURE_LOG_INTERVAL on its own slot, so a streak that alternates it with
+        another failure does not log one line per attempt.
+        """
+        self._consecutive_failures = 0
+        self._failing_since = None
+        now = time.monotonic()
+        if (
+            self._operator_refusal_logged_at is not None
+            and now - self._operator_refusal_logged_at < _FAILURE_LOG_INTERVAL
+        ):
+            return
+        self._operator_refusal_logged_at = now
+        _log_ari_failure(
+            DograhFailure(
+                source=ErrorSource.TELEPHONY,
+                type=ErrorType.CONFIG_ERROR,
+                code="ari-endpoint-not-allowed",
+                internal_message=str(refusal),
+                external_message="The ARI endpoint is on a private network the operator has not allowed; ask the operator to allow it, or use a public address. The connection is retried until then.",
+                provider="ari",
+                error_owner="operator",
+                retryable=True,
+            ),
+            organization_id=self.organization_id,
+            telephony_configuration_id=self.telephony_configuration_id,
+            reconnect_delay_seconds=self._reconnect_delay,
+            operation="connect ARI websocket",
+        )
 
     def _should_log_failure(self, code: str, now: float) -> bool:
         """Log a streak's first failure, any change of code, then rate-limit.
