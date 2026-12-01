@@ -29,11 +29,12 @@ jobs:
     if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # TEMPORARY (ci/audit trial): independent repeats of the whole job.
+    # TEMPORARY (ci/audit trial): ten independent runs of the whole job, each with the
+    # collected tests reordered by a different seed (api/tests/_trial_shuffle.py).
     strategy:
       fail-fast: false
       matrix:
-        repeat: [1]
+        seed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
     services:
       postgres:
@@ -112,7 +113,7 @@ jobs:
         # instead of the file pinning them to one worker (loadfile).
         run: |
           nproc; free -m
-          pytest tests/ -q --capture=fd -n auto --dist worksteal --durations=30
+          TEST_SHUFFLE_SEED=${{ matrix.seed }} pytest tests/ -q --capture=fd -n auto --dist worksteal --durations=30 -p api.tests._trial_shuffle
 
       - name: Show per-worker isolation (trial evidence)
         if: always()
