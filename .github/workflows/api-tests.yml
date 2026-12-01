@@ -33,8 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        output: [verbose, quiet]
-        repeat: [1, 2, 3]
+        repeat: [1]
 
     services:
       postgres:
@@ -113,13 +112,7 @@ jobs:
         # instead of the file pinning them to one worker (loadfile).
         run: |
           nproc; free -m
-          args=(tests/ -n auto --dist worksteal --durations=30 -p api.tests._db_probe)
-          if [ "${{ matrix.output }}" = verbose ]; then
-            args+=(-vs)
-          else
-            args+=(-o "addopts=--tb=short --import-mode=importlib")
-          fi
-          pytest "${args[@]}"
+          pytest tests/ -q --capture=fd -n auto --dist worksteal --durations=30
 
       - name: Show per-worker isolation (trial evidence)
         if: always()
@@ -127,8 +120,6 @@ jobs:
         run: |
           PGPASSWORD=postgres psql -h localhost -U postgres -Atc "select datname from pg_database where datname like 'test_db%' order by 1"
           python -c "import redis; print(redis.Redis().info('keyspace'))"
-          echo "tests that reach the test DB without setup_test_database:"
-          sort -u db_probe_*.txt
 
   notify-slack-failure:
     needs: pytest

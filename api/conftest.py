@@ -54,7 +54,10 @@ _isolate_xdist_worker()
 
 import logging
 import sys
+import traceback
 
+import asyncpg
+import asyncpg.connection
 import loguru
 import pytest
 
@@ -136,6 +139,71 @@ def get_test_db_name() -> str:
     """Extract the test database name from DATABASE_URL."""
     parsed = urlparse(get_test_database_url())
     return parsed.path.lstrip("/")
+
+
+# --- A test reaches the test database only through the fixture that creates it ---
+# `setup_test_database` creates and migrates the database once per session (per xdist
+# worker). A test that opens a connection to it without requesting that fixture works
+# only when an earlier test on the same worker happened to create it: an order
+# dependency that parallel runs expose. Every asyncpg connection to the test database
+# is checked against the running test's fixture closure, and a test that connects
+# without the fixture fails, naming the code that connected.
+_running_test: list[pytest.Item | None] = [None]
+_db_without_fixture = pytest.StashKey[str]()
+
+
+def _first_app_frame() -> str:
+    """The innermost application (non-test) frame on the stack: who opened the connection."""
+    for frame in reversed(traceback.extract_stack()):
+        path = Path(frame.filename).as_posix()
+        if "/api/" in path and "/api/tests/" not in path and not path.endswith("/conftest.py"):
+            return f"{path}:{frame.lineno} in {frame.name}"
+    return "unknown caller"
+
+
+def _guard_test_db(connect):
+    async def guarded(*args, **kwargs):
+        item = _running_test[0]
+        database = kwargs.get("database") or urlparse(str(args[0]) if args else "").path.lstrip("/")
+        if (
+            item is not None
+            and database == get_test_db_name()
+            and "setup_test_database" not in item.fixturenames
+            and _db_without_fixture not in item.stash
+        ):
+            item.stash[_db_without_fixture] = _first_app_frame()
+        return await connect(*args, **kwargs)
+
+    return guarded
+
+
+# SQLAlchemy's asyncpg dialect calls asyncpg.connect; asyncpg pools call connection.connect.
+asyncpg.connect = _guard_test_db(asyncpg.connect)
+asyncpg.connection.connect = _guard_test_db(asyncpg.connection.connect)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    _running_test[0] = item
+    try:
+        return (yield)
+    finally:
+        _running_test[0] = None
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    caller = item.stash.get(_db_without_fixture, None)
+    if caller and report.passed and call.when in ("call", "teardown"):
+        report.outcome = "failed"
+        report.longrepr = (
+            f"connected to the test database without the setup_test_database fixture "
+            f"(from {caller}); request a database fixture (db_session, test_engine, "
+            f"setup_test_database) or stub the read"
+        )
+        item.stash[_db_without_fixture] = ""  # reported once
+    return report
 
 
 @pytest.fixture(scope="session")
