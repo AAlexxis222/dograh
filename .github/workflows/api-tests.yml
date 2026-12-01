@@ -1,9 +1,6 @@
 name: API tests
 
 on:
-  # TEMPORARY (ci/audit trial): run on pushes to the trial branch without a PR.
-  push:
-    branches: ['ci/audit-**']
   pull_request:
     # feat/foundations-base: XPAND fork integration branch; its PRs need the same suite.
     branches: [main, feat/foundations-base]
