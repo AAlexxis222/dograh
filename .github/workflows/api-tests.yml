@@ -29,12 +29,6 @@ jobs:
     if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # TEMPORARY (ci/audit trial): ten independent runs of the whole job, each with the
-    # collected tests reordered by a different seed (api/tests/_trial_shuffle.py).
-    strategy:
-      fail-fast: false
-      matrix:
-        seed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
     services:
       postgres:
@@ -111,16 +105,11 @@ jobs:
         # api/conftest.py gives each worker its own DB and Redis index (at most 15 workers).
         # worksteal: the slow turn-scenario tests sit in two files, so idle workers steal them
         # instead of the file pinning them to one worker (loadfile).
-        run: |
-          nproc; free -m
-          TEST_SHUFFLE_SEED=${{ matrix.seed }} pytest tests/ -q --capture=fd -n auto --dist worksteal --durations=30 -p api.tests._trial_shuffle
-
-      - name: Show per-worker isolation (trial evidence)
-        if: always()
-        working-directory: api
-        run: |
-          PGPASSWORD=postgres psql -h localhost -U postgres -Atc "select datname from pg_database where datname like 'test_db%' order by 1"
-          python -c "import redis; print(redis.Redis().info('keyspace'))"
+        # -q --capture=fd overrides the -v -s of pytest.ini addopts in CI only: per-test lines and
+        # live logs cost ~11 s per run (2.7 MB of log); a failing test still prints its captured logs.
+        # No -x: under xdist it does not stop the run early (run 46631140258 drained one worker
+        # alone for 5 min), so a full run reports every failure in the same time as a green one.
+        run: pytest tests/ -q --capture=fd -n auto --dist worksteal --durations=30
 
   notify-slack-failure:
     needs: pytest
