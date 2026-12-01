@@ -47,11 +47,6 @@ from api.services.workflow.workflow_graph import WorkflowGraph
 from api.tests.pipecat_test_utils import run_engine_test_pipeline, stub_agent_runtime
 from pipecat.tests import MockLLMService, MockTTSService
 
-# PipecatEngine.initialize() reads the organization's disposition mapping from the
-# database (pipecat_engine.py:399-402); these engine tests run without one.
-pytestmark = pytest.mark.usefixtures("no_disposition_mapping")
-
-
 # ─── Constants ──────────────────────────────────────────────────
 
 START_PROMPT = "Start Call System Prompt"

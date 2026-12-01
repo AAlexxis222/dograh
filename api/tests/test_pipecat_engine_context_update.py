@@ -43,11 +43,6 @@ from pipecat.tests import (
 )
 
 
-# PipecatEngine.initialize() reads the organization's disposition mapping from the
-# database (pipecat_engine.py:399-402); these engine tests run without one.
-pytestmark = pytest.mark.usefixtures("no_disposition_mapping")
-
-
 async def run_pipeline_and_capture_context(
     workflow: WorkflowGraph,
     mock_steps: List[List],
