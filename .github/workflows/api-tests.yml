@@ -1,6 +1,9 @@
 name: API tests
 
 on:
+  # TEMPORARY (ci/audit trial): run on pushes to the trial branch without a PR.
+  push:
+    branches: ['ci/audit-**']
   pull_request:
     # feat/foundations-base: XPAND fork integration branch; its PRs need the same suite.
     branches: [main, feat/foundations-base]
@@ -97,7 +100,19 @@ jobs:
 
       - name: Run pytest
         working-directory: api
-        run: pytest tests/ -xvs
+        # -n: one xdist worker per CPU (api/conftest.py gives each its own DB and Redis index);
+        # worksteal: the slow turn-scenario tests sit in two files, so idle workers steal them
+        # instead of the file pinning them to one worker (loadfile).
+        run: |
+          nproc; free -m
+          pytest tests/ -xvs -n auto --dist worksteal --durations=30
+
+      - name: Show per-worker isolation (trial evidence)
+        if: always()
+        working-directory: api
+        run: |
+          PGPASSWORD=postgres psql -h localhost -U postgres -Atc "select datname from pg_database where datname like 'test_db%' order by 1"
+          python -c "import redis; print(redis.Redis().info('keyspace'))"
 
   notify-slack-failure:
     needs: pytest

@@ -24,6 +24,34 @@ from dotenv import load_dotenv
 env_path = Path(__file__).resolve().parent / ".env.test"
 load_dotenv(env_path)
 
+
+def _isolate_xdist_worker() -> None:
+    """Give each pytest-xdist worker its own Postgres database and Redis db index.
+
+    Workers run tests in parallel against the same Postgres and Redis servers;
+    without this they would share `test_db` (one migration race, shared rows from
+    tests that really commit) and Redis keys such as the fleet slot set. Must run
+    before `api.constants` is imported: it reads both URLs at import time.
+    """
+    worker = os.environ.get("PYTEST_XDIST_WORKER")  # "gw0", "gw1", ...; unset without xdist
+    if not worker:
+        return
+    if database_url := os.environ.get("DATABASE_URL"):
+        parsed = urlparse(database_url)
+        os.environ["DATABASE_URL"] = urlunparse(
+            parsed._replace(path=f"{parsed.path}_{worker}")
+        )
+    if redis_url := os.environ.get("REDIS_URL"):
+        parsed = urlparse(redis_url)
+        # The configured index stays for serial runs; workers take the ones after it.
+        index = int(parsed.path.lstrip("/") or 0) + 1 + int(worker.removeprefix("gw"))
+        if index > 15:  # Redis ships 16 databases (0-15)
+            raise RuntimeError(f"no free Redis database for xdist worker {worker}")
+        os.environ["REDIS_URL"] = urlunparse(parsed._replace(path=f"/{index}"))
+
+
+_isolate_xdist_worker()
+
 import logging
 import sys
 
