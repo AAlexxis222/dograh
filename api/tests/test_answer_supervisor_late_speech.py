@@ -79,9 +79,15 @@ class HeldOutput(MockOutputTransport):
         return await super().write_audio_frame(frame)
 
     async def process_frame(self, frame, direction):
-        await super().process_frame(frame, direction)
+        # Count on arrival. Playback resolves the interrupted speech in this
+        # transport's on_before_process_frame, in the same loop step as this
+        # line, while the base transport's interruption handling awaits task
+        # cancellation. Counting after it let a test see the speech interrupted
+        # and the counter still at 0, depending on when its poll woke up.
         if isinstance(frame, InterruptionFrame):
             self.interruptions += 1
+        await super().process_frame(frame, direction)
+        if isinstance(frame, InterruptionFrame):
             self.resume.set()
 
 
