@@ -100,14 +100,14 @@ jobs:
 
       - name: Run pytest
         working-directory: api
-        # -n 8 on a 4-vCPU runner: the slowest tests mostly wait on a real-time scenario clock
-        # (tests/turns/timeline.py), so twice as many workers as CPUs overlaps those waits.
+        # -n auto = one worker per vCPU (4 on ubuntu-latest). -n 8 was tried (run 46631140258) and
+        # broke a real-time race test (test_answer_supervisor_late_speech.py:499) under CPU starvation.
         # api/conftest.py gives each worker its own DB and Redis index (at most 15 workers).
         # worksteal: the slow turn-scenario tests sit in two files, so idle workers steal them
         # instead of the file pinning them to one worker (loadfile).
         run: |
           nproc; free -m
-          pytest tests/ -xvs -n 8 --dist worksteal --durations=30
+          pytest tests/ -xvs -n auto --dist worksteal --durations=30
 
       - name: Show per-worker isolation (trial evidence)
         if: always()
