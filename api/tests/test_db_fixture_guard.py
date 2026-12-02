@@ -145,6 +145,14 @@ def test_library_frame_of_a_checkout_under_a_directory_named_api_is_not_app_code
     assert found == f"{app_file.as_posix()}:2 in caller"
 
 
+def test_conftest_frame_is_not_app_code():
+    # api/conftest.py lives in the app directory, outside tests/: only its name excludes it.
+    conftest = APP_ROOT_DIR / "conftest.py"
+    app_file = APP_ROOT_DIR / "services" / "stand_in_reader.py"
+    found = _call_from(app_file, lambda: _call_from(conftest, guard._first_app_frame))
+    assert found == f"{app_file.as_posix()}:2 in caller"
+
+
 # Ownership: only code the running test started counts.
 
 
