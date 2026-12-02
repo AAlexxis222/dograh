@@ -6,6 +6,7 @@ inside `_running`, which makes it the guard's running test the way pytest does;
 the test that holds these checks is never the one the guard flags.
 """
 
+import asyncio
 from contextlib import contextmanager, suppress
 from types import SimpleNamespace
 
@@ -126,3 +127,36 @@ def test_first_app_frame_names_the_application_code_that_connected():
 
 def test_first_app_frame_without_application_code_is_unknown():
     assert guard._first_app_frame() == "unknown caller"
+
+
+# Ownership: only code the running test started counts.
+
+
+async def _connect_to_test_db_later() -> None:
+    await asyncio.sleep(0)
+    _connect_to_test_db()
+
+
+async def test_task_left_behind_by_an_earlier_test_fails_no_test():
+    earlier, current = _item(), _item()
+    with _running(earlier):
+        left_behind = asyncio.create_task(_connect_to_test_db_later())
+    with _running(current):
+        await left_behind
+    assert not _flagged(current)
+    assert not _flagged(earlier)
+
+
+async def test_async_test_connecting_itself_is_flagged():
+    item = _item()
+    with _running(item):
+        await _connect_to_test_db_later()
+    assert _flagged(item)
+
+
+async def test_task_spawned_by_the_running_test_is_flagged():
+    item = _item()
+    with _running(item):
+        await asyncio.create_task(_connect_to_test_db_later())
+    assert _flagged(item)
+
