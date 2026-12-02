@@ -1,0 +1,128 @@
+"""Tests of the no-fixture guard in api/tests/db_fixture_guard.py.
+
+They drive the guard's real listener and hook wrappers with stand-in items,
+connections and reports, so they need no database. Each stand-in test runs
+inside `_running`, which makes it the guard's running test the way pytest does;
+the test that holds these checks is never the one the guard flags.
+"""
+
+from contextlib import contextmanager, suppress
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import event
+from sqlalchemy.engine import Engine, make_url
+
+from api.constants import APP_ROOT_DIR
+from api.tests import db_fixture_guard as guard
+from api.tests.db_urls import get_test_db_name
+
+GUARD_MESSAGE = "connected to the test database without the setup_test_database fixture"
+
+
+def _item(*fixturenames: str) -> SimpleNamespace:
+    """A stand-in pytest item with the fixture closure the guard reads."""
+    return SimpleNamespace(
+        nodeid="tests/test_stand_in.py::test_stand_in",
+        fixturenames=list(fixturenames),
+        stash=pytest.Stash(),
+    )
+
+
+def _connection(database: str) -> SimpleNamespace:
+    """A stand-in for what engine_connect hands its listeners."""
+    url = make_url(f"postgresql+asyncpg://localhost:5432/{database}")
+    return SimpleNamespace(engine=SimpleNamespace(url=url))
+
+
+@contextmanager
+def _running(item):
+    """Run `item` through the guard's runtest-protocol wrapper, as pytest does."""
+    protocol = guard.pytest_runtest_protocol(item, None)
+    next(protocol)
+    try:
+        yield item
+    finally:
+        with suppress(StopIteration):
+            protocol.send(None)
+
+
+def _connect_to_test_db() -> None:
+    guard._check_test_database_dependency(_connection(get_test_db_name()))
+
+
+def _published_report(item, when: str, outcome: str = "passed") -> pytest.TestReport:
+    """The report pytest publishes for one phase, after the guard's makereport wrapper."""
+    report = pytest.TestReport(
+        item.nodeid,
+        ("tests/test_stand_in.py", 0, "test_stand_in"),
+        {},
+        outcome,
+        None if outcome == "passed" else "outcome of the test itself",
+        when,
+    )
+    wrapper = guard.pytest_runtest_makereport(item, SimpleNamespace(when=when))
+    next(wrapper)
+    with pytest.raises(StopIteration) as done:
+        wrapper.send(report)
+    return done.value.value
+
+
+def _flagged(item) -> bool:
+    return guard._db_without_fixture in item.stash
+
+
+def _call_from(filename, fn):
+    """Call `fn` from a frame whose code says it lives in `filename`."""
+    namespace = {"fn": fn}
+    exec(compile("def caller():\n    return fn()\n", str(filename), "exec"), namespace)
+    return namespace["caller"]()
+
+
+def test_connection_to_test_db_without_fixture_stashes_the_caller():
+    item = _item("tmp_path")
+    with _running(item):
+        _connect_to_test_db()
+    assert item.stash.get(guard._db_without_fixture, "")
+
+
+def test_passed_call_of_a_flagged_test_is_reported_failed_once():
+    item = _item()
+    with _running(item):
+        _connect_to_test_db()
+        call = _published_report(item, "call")
+        teardown = _published_report(item, "teardown")
+    assert call.failed
+    assert GUARD_MESSAGE in str(call.longrepr)
+    assert teardown.passed
+
+
+def test_test_with_the_fixture_is_not_flagged():
+    item = _item("setup_test_database", "db_session")
+    with _running(item):
+        _connect_to_test_db()
+        call = _published_report(item, "call")
+    assert not _flagged(item)
+    assert call.passed
+
+
+def test_connection_to_another_database_is_not_flagged():
+    item = _item()
+    with _running(item):
+        guard._check_test_database_dependency(_connection("postgres"))
+        call = _published_report(item, "call")
+    assert not _flagged(item)
+    assert call.passed
+
+
+def test_listener_is_registered_on_every_engine():
+    assert event.contains(Engine, "engine_connect", guard._check_test_database_dependency)
+
+
+def test_first_app_frame_names_the_application_code_that_connected():
+    app_file = APP_ROOT_DIR / "services" / "stand_in_reader.py"
+    assert _call_from(app_file, guard._first_app_frame) == f"{app_file.as_posix()}:2 in caller"
+
+
+def test_first_app_frame_without_application_code_is_unknown():
+    assert guard._first_app_frame() == "unknown caller"
