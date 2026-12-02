@@ -7,10 +7,14 @@ parallel and reordered runs expose. Every SQLAlchemy connection to the test data
 (pooled ones included) is checked against the running test's fixture closure, and a
 test that connects without the fixture fails, naming the code that connected.
 
+Only code the running test started counts: a task left behind by an earlier test
+belongs to that test and fails nobody.
+
 A pytest plugin, registered by `pytest_plugins` in api/conftest.py.
 """
 
 import traceback
+from contextvars import ContextVar
 from pathlib import Path
 
 import greenlet
@@ -21,6 +25,10 @@ from sqlalchemy.engine import Engine
 from api.tests.db_urls import get_test_db_name
 
 _running_test: list[pytest.Item | None] = [None]
+# The test whose code is executing. Every asyncio task copies it when it is created
+# (pytest-asyncio runs each test and fixture in a copy of the current context), so a
+# task keeps naming the test that started it after that test has ended.
+_test_owning_code: ContextVar[pytest.Item] = ContextVar("test_owning_code")
 _db_without_fixture = pytest.StashKey[str]()
 
 
@@ -42,25 +50,36 @@ def _first_app_frame() -> str:
     return "unknown caller"
 
 
+def _test_that_started_this_code() -> pytest.Item | None:
+    try:
+        return _test_owning_code.get()
+    except LookupError:  # a thread that did not copy the context (run_in_executor)
+        return _running_test[0]
+
+
 @event.listens_for(Engine, "engine_connect")
 def _check_test_database_dependency(connection) -> None:
     item = _running_test[0]
     if (
         item is not None
-        and connection.engine.url.database == get_test_db_name()
         and "setup_test_database" not in item.fixturenames
+        and connection.engine.url.database == get_test_db_name()
         and _db_without_fixture not in item.stash
+        and _test_that_started_this_code() is item
     ):
         item.stash[_db_without_fixture] = _first_app_frame()
 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_protocol(item, nextitem):
+    previous = _running_test[0]
     _running_test[0] = item
+    owner = _test_owning_code.set(item)
     try:
         return (yield)
     finally:
-        _running_test[0] = None
+        _test_owning_code.reset(owner)
+        _running_test[0] = previous
 
 
 @pytest.hookimpl(wrapper=True)
