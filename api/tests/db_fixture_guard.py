@@ -86,12 +86,16 @@ def pytest_runtest_protocol(item, nextitem):
 def pytest_runtest_makereport(item, call):
     report = yield
     caller = item.stash.get(_db_without_fixture, None)
-    if caller and report.passed and call.when in ("call", "teardown"):
+    if not caller or (call.when == "setup" and report.passed):
+        return report  # a violation during a passing setup goes on the call report
+    if report.passed:
         report.outcome = "failed"
         report.longrepr = (
             f"connected to the test database without the setup_test_database fixture "
             f"(from {caller}); request a database fixture (db_session, test_engine, "
             f"setup_test_database) or stub the read"
         )
-        item.stash[_db_without_fixture] = ""  # reported once
+    # Reported once. A phase that did not pass already shows the test, so the
+    # violation is dropped there rather than turning a later passing phase red.
+    item.stash[_db_without_fixture] = ""
     return report

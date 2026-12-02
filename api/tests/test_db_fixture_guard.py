@@ -160,3 +160,57 @@ async def test_task_spawned_by_the_running_test_is_flagged():
         await asyncio.create_task(_connect_to_test_db_later())
     assert _flagged(item)
 
+
+# One report per violation, never on top of a phase that did not pass.
+
+
+def test_skipped_call_stays_skipped_and_teardown_stays_green():
+    item = _item()
+    with _running(item):
+        _connect_to_test_db()
+        call = _published_report(item, "call", "skipped")
+        teardown = _published_report(item, "teardown")
+    assert call.skipped
+    assert teardown.passed
+
+
+def test_failed_call_gets_no_second_failure_at_teardown():
+    item = _item()
+    with _running(item):
+        _connect_to_test_db()
+        call = _published_report(item, "call", "failed")
+        teardown = _published_report(item, "teardown")
+    assert call.failed
+    assert GUARD_MESSAGE not in str(call.longrepr)
+    assert teardown.passed
+
+
+def test_skipped_setup_leaves_teardown_green():
+    item = _item()
+    with _running(item):
+        _connect_to_test_db()
+        setup = _published_report(item, "setup", "skipped")
+        teardown = _published_report(item, "teardown")
+    assert setup.skipped
+    assert teardown.passed
+
+
+def test_violation_during_a_passing_setup_fails_the_call():
+    item = _item()
+    with _running(item):
+        _connect_to_test_db()
+        setup = _published_report(item, "setup")
+        call = _published_report(item, "call")
+    assert setup.passed
+    assert call.failed
+
+
+def test_violation_first_seen_in_teardown_fails_the_teardown():
+    item = _item()
+    with _running(item):
+        call = _published_report(item, "call")
+        _connect_to_test_db()
+        teardown = _published_report(item, "teardown")
+    assert call.passed
+    assert teardown.failed
+    assert GUARD_MESSAGE in str(teardown.longrepr)
