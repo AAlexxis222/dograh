@@ -1,4 +1,4 @@
-"""URLs of the test database, read from DATABASE_URL on every call.
+"""URLs of the test database, and of each pytest-xdist worker's Redis database.
 
 api/conftest.py points DATABASE_URL at the pytest-xdist worker's own database
 before any test code runs; reading it per call (never at import) keeps these
@@ -6,7 +6,9 @@ helpers on that database whenever they are imported.
 """
 
 import os
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlparse, urlunparse
+
+REDIS_DATABASES = 16  # a stock Redis server has databases 0-15
 
 
 def get_test_database_url() -> str:
@@ -36,3 +38,44 @@ def get_test_db_name() -> str:
     """Extract the test database name from DATABASE_URL."""
     parsed = urlparse(get_test_database_url())
     return parsed.path.lstrip("/")
+
+
+def _redis_database(redis_url: str) -> int:
+    """The database index a Redis URL selects, read the way redis-py reads it."""
+    parsed = urlparse(redis_url)
+    if parsed.scheme == "unix":
+        raise RuntimeError(
+            "REDIS_URL points at a unix socket; per-worker Redis databases need a "
+            "redis:// or rediss:// URL"
+        )
+    # redis-py takes ?db= over the path (redis.connection.parse_url).
+    query_db = parse_qs(parsed.query).get("db")
+    return int(query_db[0] if query_db else parsed.path.lstrip("/") or 0)
+
+
+def redis_workers_that_fit(redis_url: str) -> int:
+    """How many xdist workers get a Redis database of their own above REDIS_URL's."""
+    return max(REDIS_DATABASES - 1 - _redis_database(redis_url), 0)
+
+
+def redis_url_for_worker(redis_url: str, worker: int) -> str:
+    """`redis_url` moved to xdist worker number `worker`'s own database.
+
+    The configured database stays for serial runs; workers take the ones after it.
+    """
+    database = _redis_database(redis_url)
+    fit = redis_workers_that_fit(redis_url)
+    if worker >= fit:
+        raise RuntimeError(
+            f"no Redis database for xdist worker gw{worker}: with REDIS_URL on database "
+            f"{database}, {fit} workers fit. Run with -n {fit} or point REDIS_URL at a "
+            f"lower database."
+        )
+    index = str(database + 1 + worker)
+    parsed = urlparse(redis_url)
+    query = parsed.query
+    if "db" in parse_qs(query, keep_blank_values=True):
+        pairs = parse_qsl(query, keep_blank_values=True)
+        query = urlencode([(k, index if k == "db" else v) for k, v in pairs], quote_via=quote)
+    # The path and ?db= both name the worker's database, so neither keeps the old one.
+    return urlunparse(parsed._replace(path=f"/{index}", query=query))

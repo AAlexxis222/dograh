@@ -24,6 +24,15 @@ from dotenv import load_dotenv
 env_path = Path(__file__).resolve().parent / ".env.test"
 load_dotenv(env_path)
 
+# db_urls reads the URLs per call, never at import, so it can load before the set-up below.
+from api.tests.db_urls import (  # noqa: E402
+    get_base_database_url,
+    get_test_database_url,
+    get_test_db_name,
+    redis_url_for_worker,
+    redis_workers_that_fit,
+)
+
 
 def _isolate_xdist_worker() -> None:
     """Give each pytest-xdist worker its own Postgres database and Redis db index.
@@ -42,12 +51,9 @@ def _isolate_xdist_worker() -> None:
             parsed._replace(path=f"{parsed.path}_{worker}")
         )
     if redis_url := os.environ.get("REDIS_URL"):
-        parsed = urlparse(redis_url)
-        # The configured index stays for serial runs; workers take the ones after it.
-        index = int(parsed.path.lstrip("/") or 0) + 1 + int(worker.removeprefix("gw"))
-        if index > 15:  # Redis ships 16 databases (0-15)
-            raise RuntimeError(f"no free Redis database for xdist worker {worker}")
-        os.environ["REDIS_URL"] = urlunparse(parsed._replace(path=f"/{index}"))
+        os.environ["REDIS_URL"] = redis_url_for_worker(
+            redis_url, int(worker.removeprefix("gw"))
+        )
 
 
 _isolate_xdist_worker()
@@ -57,6 +63,16 @@ import sys
 
 import loguru
 import pytest
+
+
+@pytest.hookimpl(wrapper=True, optionalhook=True)
+def pytest_xdist_auto_num_workers(config):
+    """`-n auto` starts no more workers than there are Redis databases for them."""
+    workers = yield
+    if redis_url := os.environ.get("REDIS_URL"):
+        return min(workers, redis_workers_that_fit(redis_url))
+    return workers
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SDK_PY_SRC = REPO_ROOT / "sdk" / "python" / "src"
@@ -107,12 +123,6 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import SessionTransaction
 from sqlalchemy.pool import NullPool
-
-from api.tests.db_urls import (
-    get_base_database_url,
-    get_test_database_url,
-    get_test_db_name,
-)
 
 # Fails a test that connects to the test database without requesting its fixture.
 pytest_plugins = ["api.tests.db_fixture_guard"]
