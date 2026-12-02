@@ -16,7 +16,6 @@ import os
 # Load environment variables before importing anything else
 from pathlib import Path
 from typing import AsyncGenerator
-from urllib.parse import urlparse, urlunparse
 
 from dotenv import load_dotenv
 
@@ -25,6 +24,7 @@ env_path = Path(__file__).resolve().parent / ".env.test"
 load_dotenv(env_path)
 
 from api.tests.db_urls import (  # noqa: E402 - reads the URLs per call, never at import
+    database_url_for_worker,
     get_base_database_url,
     get_test_database_url,
     get_test_db_name,
@@ -51,10 +51,7 @@ def _isolate_xdist_worker() -> None:
     if not worker:
         return
     if database_url := os.environ.get("DATABASE_URL"):
-        parsed = urlparse(database_url)
-        os.environ["DATABASE_URL"] = urlunparse(
-            parsed._replace(path=f"{parsed.path}_{worker}")
-        )
+        os.environ["DATABASE_URL"] = database_url_for_worker(database_url, worker)
     if redis_url := os.environ.get("REDIS_URL"):
         os.environ["REDIS_URL"] = redis_url_for_worker(
             redis_url, int(worker.removeprefix("gw"))

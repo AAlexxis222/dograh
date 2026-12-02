@@ -1,4 +1,4 @@
-"""URLs of the test database, and of each pytest-xdist worker's Redis database.
+"""URLs of the test database, and of each pytest-xdist worker's Postgres and Redis databases.
 
 api/conftest.py points DATABASE_URL at the pytest-xdist worker's own database
 before any test code runs; reading it per call (never at import) keeps these
@@ -38,6 +38,12 @@ def get_test_db_name() -> str:
     """Extract the test database name from DATABASE_URL."""
     parsed = urlparse(get_test_database_url())
     return parsed.path.lstrip("/")
+
+
+def database_url_for_worker(database_url: str, worker: str) -> str:
+    """`database_url` moved to xdist worker `worker`'s own database, `<name>_<worker>`."""
+    parsed = urlparse(database_url)
+    return urlunparse(parsed._replace(path=f"{parsed.path}_{worker}"))
 
 
 def _redis_database(redis_url: str) -> int:

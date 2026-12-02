@@ -1,6 +1,7 @@
-"""Per-worker Redis URLs (api/tests/db_urls.py) and the `-n auto` cap in api/conftest.py.
+"""Per-worker Postgres and Redis URLs (api/tests/db_urls.py) and the `-n auto` cap in api/conftest.py.
 
-Each worker URL is read back with redis-py's own URL parser, which is what the
+Each worker URL is read back the way its consumer reads it: the Postgres one with
+get_test_db_name, the Redis one with redis-py's own URL parser, which is what the
 application's Redis clients use, so the tests check the database they really get.
 """
 
@@ -10,7 +11,35 @@ import pytest
 import redis
 
 from api.constants import APP_ROOT_DIR
-from api.tests.db_urls import redis_url_for_worker, redis_workers_that_fit
+from api.tests.db_urls import (
+    database_url_for_worker,
+    get_test_db_name,
+    redis_url_for_worker,
+    redis_workers_that_fit,
+)
+
+
+@pytest.mark.parametrize(
+    "url, worker, worker_url",
+    [
+        (
+            "postgresql+asyncpg://localhost:5432/test_db",
+            "gw0",
+            "postgresql+asyncpg://localhost:5432/test_db_gw0",
+        ),
+        (
+            "postgresql+asyncpg://user@db:5432/test_db?ssl=disable",
+            "gw3",
+            "postgresql+asyncpg://user@db:5432/test_db_gw3?ssl=disable",
+        ),
+    ],
+)
+def test_worker_database_is_the_test_database_suffixed_with_the_worker(
+    monkeypatch, url, worker, worker_url
+):
+    assert database_url_for_worker(url, worker) == worker_url
+    monkeypatch.setenv("DATABASE_URL", worker_url)
+    assert get_test_db_name() == f"test_db_{worker}"
 
 
 def _database(url: str) -> int:
