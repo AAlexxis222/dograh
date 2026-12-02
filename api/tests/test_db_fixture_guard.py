@@ -131,6 +131,14 @@ def test_first_app_frame_without_application_code_is_unknown():
     assert guard._first_app_frame() == "unknown caller"
 
 
+def test_library_frame_of_a_checkout_under_a_directory_named_api_is_not_app_code():
+    # A venv inside a checkout at /srv/api/dograh: its frames contain "/api/".
+    library_file = "/srv/api/dograh/.venv/lib/python3.13/site-packages/sqlalchemy/engine/base.py"
+    app_file = APP_ROOT_DIR / "services" / "stand_in_reader.py"
+    found = _call_from(app_file, lambda: _call_from(library_file, guard._first_app_frame))
+    assert found == f"{app_file.as_posix()}:2 in caller"
+
+
 # Ownership: only code the running test started counts.
 
 

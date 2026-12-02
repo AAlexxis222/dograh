@@ -23,6 +23,7 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
+from api.constants import APP_ROOT_DIR
 from api.tests.db_urls import get_test_db_name
 
 _running_test: list[pytest.Item | None] = [None]
@@ -31,6 +32,19 @@ _running_test: list[pytest.Item | None] = [None]
 # task keeps naming the test that started it after that test has ended.
 _test_owning_code: ContextVar[pytest.Item] = ContextVar("test_owning_code")
 _db_without_fixture = pytest.StashKey[str]()
+_APP_TESTS_DIR = APP_ROOT_DIR / "tests"
+
+
+def _is_app_code(filename: str) -> bool:
+    path = Path(filename)
+    if not path.is_absolute():  # "<frozen ...>", "<string>": not a file of ours
+        return False
+    path = path.resolve()
+    return (
+        path.is_relative_to(APP_ROOT_DIR)
+        and not path.is_relative_to(_APP_TESTS_DIR)
+        and path.name != "conftest.py"
+    )
 
 
 def _first_app_frame() -> str:
@@ -45,9 +59,8 @@ def _first_app_frame() -> str:
         stacks.append(traceback.extract_stack(parent.gr_frame))
     for stack in stacks:
         for frame in reversed(stack):
-            path = Path(frame.filename).as_posix()
-            if "/api/" in path and "/api/tests/" not in path and not path.endswith("/conftest.py"):
-                return f"{path}:{frame.lineno} in {frame.name}"
+            if _is_app_code(frame.filename):
+                return f"{Path(frame.filename).as_posix()}:{frame.lineno} in {frame.name}"
     return "unknown caller"
 
 
