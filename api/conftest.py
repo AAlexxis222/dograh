@@ -41,6 +41,12 @@ def _isolate_xdist_worker() -> None:
     without this they would share `test_db` (one migration race, shared rows from
     tests that really commit) and Redis keys such as the fleet slot set. Must run
     before `api.constants` is imported: it reads both URLs at import time.
+
+    The Redis database index isolates keys and nothing else. Two Redis paths stay
+    shared by every worker: the arq pool (api/tasks/arq.py builds its RedisSettings
+    from host, port and password only, so it always uses database 0) and pub/sub
+    channels, which are server-wide whatever the index. A test that reaches either
+    one unpatched must patch it or run serially; no test does today.
     """
     worker = os.environ.get("PYTEST_XDIST_WORKER")  # "gw0", "gw1", ...; unset without xdist
     if not worker:
