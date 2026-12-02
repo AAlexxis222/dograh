@@ -216,6 +216,18 @@ def test_failed_call_gets_no_second_failure_at_teardown():
     assert teardown.passed
 
 
+def test_connection_after_the_reported_call_leaves_teardown_green():
+    # A fixture teardown that connects again once the call report took the violation.
+    item = _item()
+    with _running(item):
+        _connect_to_test_db()
+        call = _published_report(item, "call")
+        _connect_to_test_db()
+        teardown = _published_report(item, "teardown")
+    assert call.failed
+    assert teardown.passed
+
+
 def test_skipped_setup_leaves_teardown_green():
     item = _item()
     with _running(item):
