@@ -4,16 +4,30 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from pipecat.frames.frames import LLMContextFrame
 from pipecat.pipeline.worker import PipelineWorker
 
+from api.schemas.organization_preferences import OrganizationPreferences
 from api.services.pipecat.worker_runner import run_pipeline_worker
 from api.services.workflow.agent_runtime import AgentRuntime
 from api.services.workflow.pipecat_engine import PipecatEngine
 
 ReadyCallback = Callable[[], Awaitable[None]]
+
+
+def stub_no_disposition_mapping():
+    """Patch the organization-preferences read behind the disposition mapping.
+
+    Default preferences mean "this organization has no mapping", under which
+    every disposition passes through untranslated. Use it as a context manager;
+    it yields the stub.
+    """
+    return patch(
+        "api.services.workflow.disposition_mapping.get_organization_preferences",
+        AsyncMock(return_value=OrganizationPreferences()),
+    )
 
 
 async def run_engine_test_pipeline(
@@ -32,7 +46,12 @@ async def run_engine_test_pipeline(
     exercising an LLM response rather than the configured node greeting.
     """
     engine.set_transport_output(transport.output())
-    await engine.initialize()
+    # PipecatEngine.initialize loads the organization's disposition mapping from the
+    # database. Engine tests run without one: the organization has default
+    # preferences (no mapping) unless the test patches
+    # `api.services.workflow.pipecat_engine.get_disposition_mapping` itself.
+    with stub_no_disposition_mapping():
+        await engine.initialize()
 
     ready_state = {
         "pipeline_started": False,

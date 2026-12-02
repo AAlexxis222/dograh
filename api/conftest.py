@@ -16,7 +16,6 @@ import os
 # Load environment variables before importing anything else
 from pathlib import Path
 from typing import AsyncGenerator
-from urllib.parse import urlparse, urlunparse
 
 from dotenv import load_dotenv
 
@@ -24,11 +23,58 @@ from dotenv import load_dotenv
 env_path = Path(__file__).resolve().parent / ".env.test"
 load_dotenv(env_path)
 
+from api.tests.db_urls import (  # noqa: E402 - reads the URLs per call, never at import
+    database_url_for_worker,
+    get_base_database_url,
+    get_test_database_url,
+    get_test_db_name,
+    redis_url_for_worker,
+    redis_workers_that_fit,
+)
+
+
+def _isolate_xdist_worker() -> None:
+    """Give each pytest-xdist worker its own Postgres database and Redis db index.
+
+    Workers run tests in parallel against the same Postgres and Redis servers;
+    without this they would share `test_db` (one migration race, shared rows from
+    tests that really commit) and Redis keys such as the fleet slot set. Must run
+    before `api.constants` is imported: it reads both URLs at import time.
+
+    The Redis database index isolates keys and nothing else. Two Redis paths stay
+    shared by every worker: the arq pool (api/tasks/arq.py builds its RedisSettings
+    from host, port and password only, so it always uses database 0) and pub/sub
+    channels, which are server-wide whatever the index. A test that reaches either
+    one unpatched must patch it or run serially; no test does today.
+    """
+    worker = os.environ.get("PYTEST_XDIST_WORKER")  # "gw0", "gw1", ...; unset without xdist
+    if not worker:
+        return
+    if database_url := os.environ.get("DATABASE_URL"):
+        os.environ["DATABASE_URL"] = database_url_for_worker(database_url, worker)
+    if redis_url := os.environ.get("REDIS_URL"):
+        os.environ["REDIS_URL"] = redis_url_for_worker(
+            redis_url, int(worker.removeprefix("gw"))
+        )
+
+
+_isolate_xdist_worker()
+
 import logging
 import sys
 
 import loguru
 import pytest
+
+
+@pytest.hookimpl(wrapper=True, optionalhook=True)
+def pytest_xdist_auto_num_workers(config):
+    """`-n auto` starts no more workers than there are Redis databases for them."""
+    workers = yield
+    if redis_url := os.environ.get("REDIS_URL"):
+        return min(workers, redis_workers_that_fit(redis_url))
+    return workers
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SDK_PY_SRC = REPO_ROOT / "sdk" / "python" / "src"
@@ -80,34 +126,8 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import SessionTransaction
 from sqlalchemy.pool import NullPool
 
-
-def get_test_database_url() -> str:
-    """Get the test database URL from the DATABASE_URL env var."""
-    test_url = os.environ.get("DATABASE_URL")
-    if not test_url:
-        raise ValueError("DATABASE_URL environment variable is not set")
-    return test_url
-
-
-def get_base_database_url() -> str:
-    """Get base database URL (postgres) for creating/dropping test database."""
-    parsed = urlparse(get_test_database_url())
-    return urlunparse(
-        (
-            parsed.scheme,
-            parsed.netloc,
-            "/postgres",
-            parsed.params,
-            parsed.query,
-            parsed.fragment,
-        )
-    )
-
-
-def get_test_db_name() -> str:
-    """Extract the test database name from DATABASE_URL."""
-    parsed = urlparse(get_test_database_url())
-    return parsed.path.lstrip("/")
+# Fails a test that connects to the test database without requesting its fixture.
+pytest_plugins = ["api.tests.db_fixture_guard"]
 
 
 @pytest.fixture(scope="session")

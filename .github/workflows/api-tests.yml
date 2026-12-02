@@ -97,7 +97,17 @@ jobs:
 
       - name: Run pytest
         working-directory: api
-        run: pytest tests/ -xvs
+        # -n auto = one worker per vCPU (4 on ubuntu-latest), the count that was measured. -n 8
+        # (run 46631140258) exposed a counting race in the HeldOutput test helper, fixed since.
+        # api/conftest.py gives each worker its own DB and Redis index, and caps -n auto at the
+        # Redis databases left above REDIS_URL's (15 from database 0).
+        # worksteal: the slow turn-scenario tests sit in two files, so idle workers steal them
+        # instead of the file pinning them to one worker (loadfile).
+        # -q --capture=fd overrides the -v -s of pytest.ini addopts in CI only: per-test lines and
+        # live logs cost ~11 s per run (2.7 MB of log); a failing test still prints its captured logs.
+        # No -x: under xdist it does not stop the run early (run 46631140258 drained one worker
+        # alone for 5 min), so a full run reports every failure in the same time as a green one.
+        run: pytest tests/ -q --capture=fd -n auto --dist worksteal --durations=30
 
   notify-slack-failure:
     needs: pytest

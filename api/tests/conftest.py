@@ -15,7 +15,6 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from api.schemas.organization_preferences import OrganizationPreferences
 from api.services.security.egress_guard import reset_service_resolutions
 from api.services.workflow.dto import (
     AgentNodeData,
@@ -691,10 +690,9 @@ def no_disposition_mapping():
     under which every disposition passes through untranslated: the behaviour
     these tests were written against.
     """
-    with patch(
-        "api.services.workflow.disposition_mapping.get_organization_preferences",
-        AsyncMock(return_value=OrganizationPreferences()),
-    ) as stub:
+    from api.tests.pipecat_test_utils import stub_no_disposition_mapping
+
+    with stub_no_disposition_mapping() as stub:
         yield stub
 
 
