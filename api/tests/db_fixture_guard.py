@@ -3,9 +3,10 @@
 `setup_test_database` creates and migrates the database once per session (per xdist
 worker). A test that uses it without requesting that fixture works only when an
 earlier test on the same worker happened to create it: an order dependency that
-parallel and reordered runs expose. Every SQLAlchemy connection to the test database
-(pooled ones included) is checked against the running test's fixture closure, and a
-test that connects without the fixture fails, naming the code that connected.
+parallel and reordered runs expose. Every SQLAlchemy connection attempt to the test
+database (failed ones and pooled checkouts included) is checked against the running
+test's fixture closure, and a test that connects without the fixture fails, naming
+the code that connected.
 
 Only code the running test started counts: a task left behind by an earlier test
 belongs to that test and fails nobody.
@@ -57,17 +58,28 @@ def _test_that_started_this_code() -> pytest.Item | None:
         return _running_test[0]
 
 
-@event.listens_for(Engine, "engine_connect")
-def _check_test_database_dependency(connection) -> None:
+def _flag_running_test(database: str | None) -> None:
     item = _running_test[0]
     if (
         item is not None
         and "setup_test_database" not in item.fixturenames
-        and connection.engine.url.database == get_test_db_name()
+        and database == get_test_db_name()
         and _db_without_fixture not in item.stash
         and _test_that_started_this_code() is item
     ):
         item.stash[_db_without_fixture] = _first_app_frame()
+
+
+@event.listens_for(Engine, "engine_connect")
+def _check_test_database_dependency(connection) -> None:
+    _flag_running_test(connection.engine.url.database)
+
+
+@event.listens_for(Engine, "do_connect")
+def _check_test_database_connect_attempt(dialect, conn_rec, cargs, cparams) -> None:
+    # Fires before the DBAPI connect: an attempt that fails because this worker's
+    # database does not exist yet, and that the code under test swallows, still counts.
+    _flag_running_test(cparams.get("database"))
 
 
 @pytest.hookimpl(wrapper=True)

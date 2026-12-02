@@ -13,6 +13,8 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import event
 from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
 
 from api.constants import APP_ROOT_DIR
 from api.tests import db_fixture_guard as guard
@@ -214,3 +216,49 @@ def test_violation_first_seen_in_teardown_fails_the_teardown():
     assert call.passed
     assert teardown.failed
     assert GUARD_MESSAGE in str(teardown.longrepr)
+
+
+# Connection attempts: seen before the DBAPI connect, so a failed one counts too.
+
+
+def _attempt_on(database: str) -> None:
+    guard._check_test_database_connect_attempt(None, None, [], {"database": database})
+
+
+async def test_failed_connection_attempt_to_test_db_is_flagged():
+    # Nothing listens on port 1: the connect fails, as it does before this worker's
+    # database exists, and engine_connect never fires.
+    engine = create_async_engine(
+        f"postgresql+asyncpg://127.0.0.1:1/{get_test_db_name()}",
+        poolclass=NullPool,
+    )
+    item = _item()
+    try:
+        with _running(item), pytest.raises(OSError):
+            async with engine.connect():
+                pass
+    finally:
+        await engine.dispose()
+    assert _flagged(item)
+
+
+def test_attempt_on_another_database_is_not_flagged():
+    item = _item()
+    with _running(item):
+        _attempt_on("postgres")
+    assert not _flagged(item)
+
+
+def test_attempt_then_connection_fails_the_test_once():
+    item = _item()
+    with _running(item):
+        _attempt_on(get_test_db_name())
+        _connect_to_test_db()
+        call = _published_report(item, "call")
+        teardown = _published_report(item, "teardown")
+    assert call.failed
+    assert teardown.passed
+
+
+def test_attempt_listener_is_registered_on_every_engine():
+    assert event.contains(Engine, "do_connect", guard._check_test_database_connect_attempt)
