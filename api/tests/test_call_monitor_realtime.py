@@ -30,11 +30,7 @@ from api.services.pipecat.worker_runner import (
     run_worker_runner,
     wait_for_pipeline_worker_started,
 )
-from api.tests.test_call_monitor import ControlledOutput
-
-# Bound on every wait for an event the test expects. It costs time only when the
-# test fails, so it sits far above any stall a loaded CI worker can impose.
-EVENT_WAIT = 10
+from api.tests.test_call_monitor import EVENT_WAIT, ControlledOutput
 
 
 class OfflineGemini(DograhGeminiLiveLLMService):

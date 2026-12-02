@@ -45,6 +45,14 @@ from api.services.workflow.agent_transfer import TransferPhase
 from api.services.workflow.pipecat_engine import PipecatEngine
 from pipecat.tests import MockLLMService, MockTTSService
 
+# Bound on every wait for an event a test expects. It costs time only when the
+# test fails, so it sits far above any stall a loaded CI worker can impose.
+EVENT_WAIT = 10
+# The harness's short response deadline, for tests whose call must time out. A
+# test whose response must succeed lifts it to EVENT_WAIT first: a deadline this
+# short would race the response's own processing on a slow worker.
+RESPONSE_TIMEOUT = 0.15
+
 
 class ControlledLLM(MockLLMService):
     def __init__(self):
@@ -140,7 +148,7 @@ class ResponseHarness:
         )
         self.engine.active_agent.is_child = split
         self.engine.active_agent.worker = None
-        self.engine.call_monitor.response_timeout = 0.15
+        self.engine.call_monitor.response_timeout = RESPONSE_TIMEOUT
         self.engine.call_monitor.tool_timeout = 0.5
         self.user, self.assistant = LLMContextAggregatorPair(
             self.context,
@@ -218,12 +226,14 @@ class ResponseHarness:
     async def start(self, *, activate=True):
         self.task = asyncio.create_task(run_worker_runner(self.runner, self.worker))
         await wait_for_pipeline_worker_started(
-            self.worker, timeout=10, run_task=self.task
+            self.worker, timeout=EVENT_WAIT, run_task=self.task
         )
         if self.engine.active_agent.is_child:
             await self.worker.add_workers(self.child)
-            await wait_for_pipeline_worker_started(self.child, timeout=3)
-        assert await self.engine.activate_agent(self.engine.active_agent, timeout=1)
+            await wait_for_pipeline_worker_started(self.child, timeout=EVENT_WAIT)
+        assert await self.engine.activate_agent(
+            self.engine.active_agent, timeout=EVENT_WAIT
+        )
         if activate:
             self.monitor.activate()
 
@@ -237,10 +247,10 @@ class ResponseHarness:
         await self.worker.queue_frame(
             LLMContextFrame(self.context, speculation=speculative)
         )
-        await asyncio.wait_for(self.llm.requested.wait(), 1)
+        await asyncio.wait_for(self.llm.requested.wait(), EVENT_WAIT)
 
     async def assert_aborted(self):
-        await asyncio.wait_for(asyncio.shield(self.task), 2)
+        await asyncio.wait_for(asyncio.shield(self.task), EVENT_WAIT)
         assert (
             self.engine._gathered_context["call_status"]
             == EndTaskReason.PIPELINE_ERROR.value
@@ -265,7 +275,7 @@ async def response(request):
             await harness.engine.end_call_with_reason(
                 EndTaskReason.PIPELINE_ERROR.value, abort_immediately=True
             )
-        await asyncio.wait_for(harness.task, 3)
+        await asyncio.wait_for(harness.task, EVENT_WAIT)
         if harness.engine._response_timeout_task:
             await harness.engine._response_timeout_task
 
@@ -289,17 +299,37 @@ async def test_failed_tts_ends_call_without_bot_events(response):
 
 @pytest.mark.parametrize("response", [True, False], indirect=True)
 async def test_successful_long_audio_renews_deadline_and_arms_normal_idle(response):
+    response.monitor.response_timeout = EVENT_WAIT
+    deadlines = []
+    deliver = response.monitor.on_output
+
+    def record_deadline(speech_id):
+        deliver(speech_id)
+        if response.monitor._deadline_kind == "response":
+            deadlines.append(response.monitor._deadline.when())
+
+    response.monitor.on_output = record_deadline
     await response.request()
-    await asyncio.wait_for(response.idle.wait(), 2)
+    await asyncio.wait_for(response.idle.wait(), EVENT_WAIT)
     assert BotStoppedSpeakingFrame in response.output.events
-    await asyncio.sleep(0.2)
+    # Each delivered chunk moved the deadline later: audio buys time.
+    assert len(deadlines) > 1
+    assert deadlines[-1] > deadlines[0]
+    assert await response.worker.flush_pipeline(timeout=EVENT_WAIT)
     assert not response.engine.is_call_disposed()
     assert not response.engine.call_monitor.pending_response
 
 
 async def test_failed_idle_reminder_also_has_a_deadline(response):
+    response.monitor.response_timeout = EVENT_WAIT
+
+    def shorten_reminder_deadline(**_counts):
+        # Runs as the idle window expires, before the reminder's deadline is set.
+        response.monitor.response_timeout = RESPONSE_TIMEOUT
+
+    response.monitor.on_idle_diagnostic = shorten_reminder_deadline
     await response.request()
-    await asyncio.wait_for(response.output.writing.wait(), 1)
+    await asyncio.wait_for(response.output.writing.wait(), EVENT_WAIT)
     response.llm.mode = "error"
     response.handle_idle = True
     await response.assert_aborted()
@@ -311,7 +341,7 @@ async def test_failed_idle_reminder_also_has_a_deadline(response):
 async def test_bot_start_before_a_stuck_transport_write_is_not_progress(response):
     response.output.release.clear()
     await response.request()
-    await asyncio.wait_for(response.output.writing.wait(), 1)
+    await asyncio.wait_for(response.output.writing.wait(), EVENT_WAIT)
     await response.assert_aborted()
 
 
@@ -319,7 +349,7 @@ async def test_bot_start_before_a_stuck_transport_write_is_not_progress(response
 async def test_request_queued_behind_a_stuck_processor_is_still_watched(response):
     response.llm.mode = "queued"
     await response.child.queue_frame(DataFrame())
-    await asyncio.wait_for(response.llm.requested.wait(), 1)
+    await asyncio.wait_for(response.llm.requested.wait(), EVENT_WAIT)
     await response.request()
     await response.assert_aborted()
     assert not response.output.events
@@ -327,12 +357,12 @@ async def test_request_queued_behind_a_stuck_processor_is_still_watched(response
 
 @pytest.mark.parametrize("response", [True, False], indirect=True)
 async def test_call_duration_limit_still_applies_while_generation_is_stalled(response):
-    response.engine.call_monitor.response_timeout = 10
+    response.engine.call_monitor.response_timeout = EVENT_WAIT
     response.monitor.max_call_duration_seconds = 0
     response.llm.mode = "stalled"
     await response.request()
     await response.worker.queue_frame(HeartbeatFrame(timestamp=0))
-    await asyncio.wait_for(asyncio.shield(response.task), 2)
+    await asyncio.wait_for(asyncio.shield(response.task), EVENT_WAIT)
     assert (
         response.engine._gathered_context["call_status"]
         == EndTaskReason.CALL_DURATION_EXCEEDED.value
@@ -341,28 +371,35 @@ async def test_call_duration_limit_still_applies_while_generation_is_stalled(res
 
 
 async def test_response_stalling_after_partial_audio_is_bounded(response):
+    response.monitor.response_timeout = EVENT_WAIT
     response.llm.mode = "audio_then_stall"
     response.llm.set_mock_chunks(
         response.llm.create_text_chunks("Here is the first sentence. Still working.")
     )
     await response.request()
-    await asyncio.wait_for(response.output.writing.wait(), 1)
+    async with asyncio.timeout(EVENT_WAIT):
+        while BotStartedSpeakingFrame not in response.output.events:
+            await asyncio.sleep(0)
     assert not response.engine.is_call_disposed()
+    # The rest of the first sentence renews the deadline with the short budget.
+    response.monitor.response_timeout = RESPONSE_TIMEOUT
     await response.assert_aborted()
     assert BotStartedSpeakingFrame in response.output.events
 
 
 async def test_silent_retries_cannot_keep_resetting_the_response_budget(response):
-    response.engine.call_monitor.response_timeout = 0.25
+    response.monitor.response_timeout = EVENT_WAIT
     response.llm.mode = "empty"
     await response.request()
+    deadline = response.monitor._deadline.when()
     for _ in range(3):
         await asyncio.sleep(0.06)
         response.engine.expect_response()
         await response.worker.queue_frame(LLMContextFrame(response.context))
-    # If retries reset the clock, this would take another full 250 ms.
-    await asyncio.wait_for(asyncio.shield(response.task), 0.15)
-    await response.assert_aborted()
+    assert await response.worker.flush_pipeline(timeout=EVENT_WAIT)
+    # A retry that reset the clock would have moved the deadline 60 ms or more.
+    assert response.monitor._deadline.when() == deadline
+    assert response.monitor.pending_response
     assert not response.output.events
 
 
@@ -374,9 +411,11 @@ async def test_late_old_response_end_cannot_cancel_new_response_watch(response):
             old_ends.append(frame)
 
     response.llm.add_event_handler("on_before_push_frame", capture)
+    response.monitor.response_timeout = EVENT_WAIT
     await response.request()
-    await asyncio.wait_for(response.idle.wait(), 2)
+    await asyncio.wait_for(response.idle.wait(), EVENT_WAIT)
     assert old_ends
+    response.monitor.response_timeout = RESPONSE_TIMEOUT
     response.llm.mode = "stalled"
     response.llm.requested.clear()
     await response.request()
@@ -388,7 +427,7 @@ async def test_cancelled_speculation_does_not_arm_a_response_timeout(response):
     response.llm.mode = "stalled"
     await response.request(speculative=True)
     await response.worker.queue_frame(InterruptionFrame())
-    assert await response.worker.flush_pipeline(timeout=1)
+    assert await response.worker.flush_pipeline(timeout=EVENT_WAIT)
     await asyncio.sleep(0.2)
     assert not response.engine.is_call_disposed()
 
@@ -416,14 +455,16 @@ async def test_activation_does_not_start_idle_but_watches_the_first_request(resp
 @pytest.mark.parametrize("response", [(True, False), (False, False)], indirect=True)
 async def test_opening_can_finish_before_monitor_activation(response):
     speech = await response.engine.queue_speech(audio=b"\x01\x00" * 1600)
-    assert await asyncio.wait_for(speech.wait(), 1)
+    assert await asyncio.wait_for(speech.wait(), EVENT_WAIT)
     await asyncio.sleep(0.2)
     assert not response.idle.is_set()
     response.monitor.activate(waiting_for_user=True)
-    await asyncio.sleep(0.06)
+    window = response.monitor._deadline
+    assert response.monitor._deadline_kind == "idle"
     response.monitor.activate(waiting_for_user=True)
-    # A repeated activation must not restart the 100 ms listening window.
-    await asyncio.wait_for(response.idle.wait(), 0.08)
+    # A repeated activation must not restart the listening window.
+    assert response.monitor._deadline is window
+    await asyncio.wait_for(response.idle.wait(), EVENT_WAIT)
     assert not response.engine.is_call_disposed()
 
 
@@ -431,7 +472,7 @@ async def test_opening_can_finish_before_monitor_activation(response):
 async def test_hard_call_limit_applies_before_activation(response):
     response.monitor.max_call_duration_seconds = 0
     await response.worker.queue_frame(HeartbeatFrame(timestamp=0))
-    await asyncio.wait_for(asyncio.shield(response.task), 2)
+    await asyncio.wait_for(asyncio.shield(response.task), EVENT_WAIT)
     assert response.engine._gathered_context["call_status"] == (
         EndTaskReason.CALL_DURATION_EXCEEDED.value
     )
@@ -448,7 +489,7 @@ async def test_supervisor_release_watches_followup_before_a_stuck_agent_queue(re
 
     response.llm.mode = "queued"
     await response.child.queue_frame(DataFrame())
-    await asyncio.wait_for(response.llm.requested.wait(), 1)
+    await asyncio.wait_for(response.llm.requested.wait(), EVENT_WAIT)
     response.engine.active_agent.workflow = SimpleNamespace(start_node_id="start")
     response.engine.queue_node_opening = AsyncMock(
         return_value=NodeOpeningResult(
@@ -479,16 +520,19 @@ async def test_supervisor_release_watches_followup_before_a_stuck_agent_queue(re
 
 
 async def test_interrupted_request_cannot_end_the_next_turn(response):
+    response.monitor.response_timeout = EVENT_WAIT
     response.llm.mode = "stalled"
     await response.request()
     await response.worker.queue_frame(InterruptionFrame())
-    assert await response.worker.flush_pipeline(timeout=1)
-    await asyncio.sleep(0.2)
+    assert await response.worker.flush_pipeline(timeout=EVENT_WAIT)
+    # The interruption dropped the request's watch, deadline included.
+    assert not response.monitor.pending_response
+    assert response.monitor._deadline_kind != "response"
     assert not response.engine.is_call_disposed()
     response.llm.mode = "audio"
     response.llm.requested.clear()
     await response.request()
-    await asyncio.wait_for(response.idle.wait(), 2)
+    await asyncio.wait_for(response.idle.wait(), EVENT_WAIT)
     assert not response.engine.is_call_disposed()
 
 
@@ -509,11 +553,11 @@ async def test_hold_audio_does_not_count_as_a_response(response):
 
 
 async def test_deactivation_cancels_watch_and_ignores_retired_inference(response):
+    response.monitor.response_timeout = EVENT_WAIT
     response.llm.mode = "stalled"
     await response.request()
     await response.engine.deactivate_agent(response.engine.active_agent)
     response.engine.expect_response()
-    await asyncio.sleep(0.2)
     assert not response.engine.is_call_disposed()
     assert not response.engine.call_monitor.pending_response
 
@@ -528,14 +572,15 @@ async def test_deactivation_cancels_watch_and_ignores_retired_inference(response
     ],
 )
 async def test_transfer_request_is_gated_until_opening(response, phase):
+    response.monitor.response_timeout = EVENT_WAIT
     response.engine._transfer_coordinator = SimpleNamespace(
         in_progress=True, phase=phase
     )
     try:
         await response.worker.queue_frame(LLMContextFrame(response.context))
         if phase is TransferPhase.OPENING:
-            await asyncio.wait_for(response.llm.requested.wait(), 1)
-            await asyncio.wait_for(response.output.stopped.wait(), 2)
+            await asyncio.wait_for(response.llm.requested.wait(), EVENT_WAIT)
+            await asyncio.wait_for(response.output.stopped.wait(), EVENT_WAIT)
         else:
             await asyncio.sleep(0.2)
             assert not response.llm.requested.is_set()
@@ -548,14 +593,17 @@ async def test_transfer_request_is_gated_until_opening(response, phase):
 @pytest.mark.parametrize("continuation", ["audio", "empty", "stuck_tool"])
 @pytest.mark.parametrize("preamble", [False, True])
 async def test_tool_wait_and_followup_remain_bounded(response, continuation, preamble):
+    response.monitor.response_timeout = EVENT_WAIT
+    if continuation != "stuck_tool":
+        response.monitor.tool_timeout = EVENT_WAIT
     tool_started = asyncio.Event()
+    finish_tool = asyncio.Event()
 
     async def lookup(params):
         tool_started.set()
         if continuation == "stuck_tool":
             await asyncio.Event().wait()
-        # Longer than the first-audio budget, shorter than the tool budget.
-        await asyncio.sleep(0.25)
+        await finish_tool.wait()
         await params.result_callback(
             {"ok": True}, properties=FunctionCallResultProperties()
         )
@@ -576,9 +624,19 @@ async def test_tool_wait_and_followup_remain_bounded(response, continuation, pre
         ),
     ]
     await response.request()
-    await asyncio.wait_for(tool_started.wait(), 1)
+    await asyncio.wait_for(tool_started.wait(), EVENT_WAIT)
+    # While the tool runs, its own budget bounds the response, not the
+    # first-audio budget.
+    watch = response.monitor._response_watch
+    assert watch.tool_deadline is not None
+    assert response.monitor._deadline.when() == watch.tool_deadline
+    if continuation == "empty":
+        # The renewal at the result takes the short budget the empty
+        # follow-up must exhaust.
+        response.monitor.response_timeout = RESPONSE_TIMEOUT
+    finish_tool.set()
     if continuation == "audio":
-        await asyncio.wait_for(response.idle.wait(), 2)
+        await asyncio.wait_for(response.idle.wait(), EVENT_WAIT)
         assert not response.engine.is_call_disposed()
     else:
         await response.assert_aborted()
@@ -592,7 +650,8 @@ async def test_tool_wait_and_followup_remain_bounded(response, continuation, pre
 async def test_tool_without_followup_completes_spoken_response(
     response, settlement, after_playback
 ):
-    response.monitor.tool_timeout = 2
+    response.monitor.response_timeout = EVENT_WAIT
+    response.monitor.tool_timeout = EVENT_WAIT
     tool_started = asyncio.Event()
     finish_tool = asyncio.Event()
 
@@ -608,11 +667,11 @@ async def test_tool_without_followup_completes_spoken_response(
         [MockLLMService.create_mixed_chunks("All set.", "lookup", {}, "lookup-1")]
     )
     await response.request()
-    await asyncio.wait_for(tool_started.wait(), 1)
-    await asyncio.wait_for(response.output.writing.wait(), 1)
+    await asyncio.wait_for(tool_started.wait(), EVENT_WAIT)
+    await asyncio.wait_for(response.output.writing.wait(), EVENT_WAIT)
     if after_playback:
-        await asyncio.wait_for(response.output.stopped.wait(), 1)
-        async with asyncio.timeout(1):
+        await asyncio.wait_for(response.output.stopped.wait(), EVENT_WAIT)
+        async with asyncio.timeout(EVENT_WAIT):
             while (
                 response.monitor._response_watch.latest_scope
                 not in response.monitor._response_watch.finished_scopes
@@ -623,8 +682,8 @@ async def test_tool_without_followup_completes_spoken_response(
     else:
         finish_tool.set()
 
-    await asyncio.wait_for(response.idle.wait(), 2)
-    await asyncio.sleep(response.monitor.response_timeout + 0.05)
+    await asyncio.wait_for(response.idle.wait(), EVENT_WAIT)
+    assert await response.worker.flush_pipeline(timeout=EVENT_WAIT)
     assert not response.engine.is_call_disposed()
     assert not response.monitor.pending_response
     assert response.llm._current_step == 1
@@ -635,7 +694,8 @@ async def test_tool_without_followup_completes_spoken_response(
 async def test_tool_followup_stuck_before_generation_keeps_response_watch(
     response, settlement
 ):
-    response.monitor.tool_timeout = 2
+    response.monitor.response_timeout = EVENT_WAIT
+    response.monitor.tool_timeout = EVENT_WAIT
     tool_started = asyncio.Event()
     finish_tool = asyncio.Event()
 
@@ -649,9 +709,11 @@ async def test_tool_followup_stuck_before_generation_keeps_response_watch(
         [MockLLMService.create_mixed_chunks("Let me check.", "lookup", {}, "lookup-1")]
     )
     await response.request()
-    await asyncio.wait_for(tool_started.wait(), 1)
-    await asyncio.wait_for(response.output.stopped.wait(), 1)
+    await asyncio.wait_for(tool_started.wait(), EVENT_WAIT)
+    await asyncio.wait_for(response.output.stopped.wait(), EVENT_WAIT)
     response.llm.mode = "before_start"
+    # The renewal at settlement takes the short budget the stuck follow-up exhausts.
+    response.monitor.response_timeout = RESPONSE_TIMEOUT
     if settlement == "timeout":
         await response.llm._cancel_function_call_tasks(
             lambda item: item.tool_call_id == "lookup-1",
@@ -665,7 +727,8 @@ async def test_tool_followup_stuck_before_generation_keeps_response_watch(
 
 
 async def test_parallel_tools_without_followups_wait_for_every_result(response):
-    response.monitor.tool_timeout = 2
+    response.monitor.response_timeout = EVENT_WAIT
+    response.monitor.tool_timeout = EVENT_WAIT
     finish_tools = {tool_id: asyncio.Event() for tool_id in ("first", "second")}
 
     async def lookup(params):
@@ -691,31 +754,34 @@ async def test_parallel_tools_without_followups_wait_for_every_result(response):
         ]
     )
     await response.request()
-    await asyncio.wait_for(response.output.stopped.wait(), 1)
+    await asyncio.wait_for(response.output.stopped.wait(), EVENT_WAIT)
     finish_tools["first"].set()
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(EVENT_WAIT):
         while len(response.monitor._response_watch.tools) != 1:
             await asyncio.sleep(0)
     await asyncio.sleep(response.monitor.user_idle_timeout + 0.02)
     assert not response.idle.is_set()
     finish_tools["second"].set()
-    await asyncio.wait_for(response.idle.wait(), 1)
+    await asyncio.wait_for(response.idle.wait(), EVENT_WAIT)
     assert not response.engine.is_call_disposed()
 
 
 @pytest.mark.parametrize("response", [True, False], indirect=True)
 @pytest.mark.parametrize("recover", [False, True])
 async def test_pause_inside_response_never_prompts_the_user(response, recover):
-    response.monitor.response_timeout = 0.7
+    # The wait below outlasts an idle interval and stays an order of magnitude
+    # under the response deadline it must not reach.
+    response.monitor.response_timeout = 1.0
+    response.monitor.user_idle_timeout = 0.02
     response.handle_idle = True
     response.llm.mode = "audio_then_stall"
     response.llm.set_mock_chunks(
         response.llm.create_text_chunks("Here is the first sentence. Still working.")
     )
     await response.request()
-    await asyncio.wait_for(response.output.stopped.wait(), 2)
+    await asyncio.wait_for(response.output.stopped.wait(), EVENT_WAIT)
     # BotStopped has arrived, and more than a user-idle interval passes.
-    await asyncio.sleep(0.2)
+    await asyncio.sleep(0.05)
     assert response.monitor.pending_response
     assert response.monitor._retry_count == 0
     assert not response.idle.is_set()
@@ -724,7 +790,7 @@ async def test_pause_inside_response_never_prompts_the_user(response, recover):
         # window starts only after that audio drains.
         response.handle_idle = False
         response.llm.release.set()
-        await asyncio.wait_for(response.idle.wait(), 2)
+        await asyncio.wait_for(response.idle.wait(), EVENT_WAIT)
         assert not response.engine.is_call_disposed()
         assert not response.monitor.pending_response
     else:
@@ -734,9 +800,10 @@ async def test_pause_inside_response_never_prompts_the_user(response, recover):
 
 @pytest.mark.parametrize("response", [True, False], indirect=True)
 async def test_two_idle_windows_remind_then_disconnect(response):
+    response.monitor.response_timeout = EVENT_WAIT
     response.handle_idle = True
     await response.request()
-    await asyncio.wait_for(asyncio.shield(response.task), 4)
+    await asyncio.wait_for(asyncio.shield(response.task), EVENT_WAIT)
     assert response.monitor._retry_count == 2
     assert response.engine._gathered_context["call_status"] == (
         EndTaskReason.USER_IDLE_MAX_DURATION_EXCEEDED.value
@@ -749,26 +816,37 @@ async def test_two_idle_windows_remind_then_disconnect(response):
 
 @pytest.mark.parametrize("response", [True, False], indirect=True)
 async def test_recorded_greeting_starts_idle_after_playback(response):
+    response.monitor.response_timeout = EVENT_WAIT
     response.monitor.user_idle_timeout = 0.08
+    # Hold the transport so the greeting is still playing, however slow the
+    # worker, once more than an idle interval has passed.
+    response.output.release.clear()
     speech = await response.engine.queue_speech(audio=b"\x01\x00" * 6400, greeting=True)
-    await asyncio.wait_for(response.output.writing.wait(), 1)
+    await asyncio.wait_for(response.output.writing.wait(), EVENT_WAIT)
     await asyncio.sleep(0.12)
     assert not speech.done
     assert not response.idle.is_set()
-    assert await asyncio.wait_for(speech.wait(), 1)
+    response.output.release.set()
+    assert await asyncio.wait_for(speech.wait(), EVENT_WAIT)
     assert not response.idle.is_set()
-    await asyncio.wait_for(response.idle.wait(), 1)
+    await asyncio.wait_for(response.idle.wait(), EVENT_WAIT)
     assert not response.llm.requested.is_set()
 
 
 async def test_user_speaking_cancels_idle_and_resets_reminders(response):
-    response.monitor.user_idle_timeout = 0.2
+    response.monitor.response_timeout = EVENT_WAIT
+    # An idle window that cannot expire before the user starts speaking; the
+    # cancellation is read from the monitor.
+    response.monitor.user_idle_timeout = EVENT_WAIT
     await response.request()
-    await asyncio.wait_for(response.output.stopped.wait(), 1)
+    async with asyncio.timeout(EVENT_WAIT):
+        while response.monitor._deadline_kind != "idle":
+            await asyncio.sleep(0)
     await response.worker.queue_frame(UserStartedSpeakingFrame())
-    assert await response.worker.flush_pipeline(timeout=1)
-    await asyncio.sleep(0.25)
+    assert await response.worker.flush_pipeline(timeout=EVENT_WAIT)
+    assert response.monitor._deadline_kind != "idle"
     assert not response.idle.is_set()
+    response.monitor.user_idle_timeout = 0.1
     response.monitor._retry_count = 1
     # A user turn event resets the count even when speaking frames are disabled.
     await response.user._call_event_handler("on_user_turn_started", None)
@@ -777,23 +855,27 @@ async def test_user_speaking_cancels_idle_and_resets_reminders(response):
     await response.worker.queue_frame(UserStoppedSpeakingFrame())
     response.output.stopped.clear()
     await response.request()
-    await asyncio.wait_for(response.idle.wait(), 2)
+    await asyncio.wait_for(response.idle.wait(), EVENT_WAIT)
     assert not response.engine.is_call_disposed()
 
 
 async def test_transfer_suspension_cancels_idle_and_resume_starts_a_full_window(
     response,
 ):
+    response.monitor.response_timeout = EVENT_WAIT
     response.monitor.user_idle_timeout = 0.15
     await response.request()
-    await asyncio.wait_for(response.output.stopped.wait(), 1)
+    await asyncio.wait_for(response.output.stopped.wait(), EVENT_WAIT)
     response.monitor.suspend()
     await asyncio.sleep(0.2)
     assert not response.idle.is_set()
+    resumed_at = asyncio.get_running_loop().time()
     response.monitor.resume()
-    await asyncio.sleep(0.05)
+    # A full window from the resume, read from the monitor rather than raced.
+    assert response.monitor._deadline_kind == "idle"
+    assert response.monitor._deadline.when() >= resumed_at + 0.15
     assert not response.idle.is_set()
-    await asyncio.wait_for(response.idle.wait(), 1)
+    await asyncio.wait_for(response.idle.wait(), EVENT_WAIT)
 
 
 async def test_dispatched_idle_action_cannot_run_after_transfer_begins(response):
@@ -808,12 +890,14 @@ async def test_dispatched_idle_action_cannot_run_after_transfer_begins(response)
 
 
 async def test_disabling_user_idle_keeps_response_failure_detection(response):
+    response.monitor.response_timeout = EVENT_WAIT
     response.monitor.user_idle_timeout = 0
     await response.request()
-    await asyncio.wait_for(response.output.stopped.wait(), 1)
+    await asyncio.wait_for(response.output.stopped.wait(), EVENT_WAIT)
     await asyncio.sleep(0.2)
     assert not response.idle.is_set()
     assert not response.monitor.pending_response
+    response.monitor.response_timeout = RESPONSE_TIMEOUT
     response.llm.mode = "empty"
     response.llm.requested.clear()
     await response.request()
@@ -851,10 +935,10 @@ async def test_user_turn_without_any_generation_frame_is_bounded(
 async def test_unregistered_speech_uses_transport_events_for_idle(response):
     # A plain TTS request has no SpeechPlayback handle or LLM response markers.
     await response.child.queue_frame(TTSSpeakFrame("Hello."))
-    await asyncio.wait_for(response.output.writing.wait(), 1)
+    await asyncio.wait_for(response.output.writing.wait(), EVENT_WAIT)
     assert not response.engine.speech_playback.pending
     assert not response.idle.is_set()
-    await asyncio.wait_for(response.idle.wait(), 2)
+    await asyncio.wait_for(response.idle.wait(), EVENT_WAIT)
     assert BotStoppedSpeakingFrame in response.output.events
     assert not response.engine.is_call_disposed()
 
@@ -862,7 +946,7 @@ async def test_unregistered_speech_uses_transport_events_for_idle(response):
 @pytest.mark.parametrize("response", [True, False], indirect=True)
 async def test_turn_detector_request_is_bounded_before_user_stop(response):
     await response.worker.queue_frame(UserStartedSpeakingFrame())
-    assert await response.worker.flush_pipeline(timeout=1)
+    assert await response.worker.flush_pipeline(timeout=EVENT_WAIT)
     await response.user.user_turn_controller._call_event_handler(
         "on_user_turn_inference_triggered", None, None
     )
@@ -875,7 +959,7 @@ async def test_cancelled_speculation_does_not_satisfy_the_next_user_stop(respons
     response.llm.mode = "stalled"
     await response.request(speculative=True)
     await response.worker.queue_frame(InterruptionFrame())
-    assert await response.worker.flush_pipeline(timeout=1)
+    assert await response.worker.flush_pipeline(timeout=EVENT_WAIT)
     await response.worker.queue_frame(UserStoppedSpeakingFrame())
     await response.assert_aborted()
 
@@ -900,5 +984,5 @@ async def test_skipped_speech_does_not_leave_a_response_watch(response):
     speech = await response.engine.queue_speech("")
     assert speech.outcome is PlaybackOutcome.SKIPPED
     assert not response.monitor.pending_response
-    await asyncio.wait_for(response.idle.wait(), 1)
+    await asyncio.wait_for(response.idle.wait(), EVENT_WAIT)
     assert not response.engine.is_call_disposed()
