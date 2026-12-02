@@ -24,8 +24,7 @@ from dotenv import load_dotenv
 env_path = Path(__file__).resolve().parent / ".env.test"
 load_dotenv(env_path)
 
-# db_urls reads the URLs per call, never at import, so it can load before the set-up below.
-from api.tests.db_urls import (  # noqa: E402
+from api.tests.db_urls import (  # noqa: E402 - reads the URLs per call, never at import
     get_base_database_url,
     get_test_database_url,
     get_test_db_name,
