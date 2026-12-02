@@ -283,3 +283,10 @@ def test_attempt_then_connection_fails_the_test_once():
 
 def test_attempt_listener_is_registered_on_every_engine():
     assert event.contains(Engine, "do_connect", guard._check_test_database_connect_attempt)
+
+
+def test_guard_hooks_run_in_the_real_test_run(request):
+    # Importing the module, as this file does, registers its listeners but not its
+    # hook wrappers: only the pytest_plugins entry in api/conftest.py does that.
+    assert request.config.pluginmanager.is_registered(guard)
+    assert guard._running_test[0] is request.node
