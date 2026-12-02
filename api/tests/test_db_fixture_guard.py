@@ -131,6 +131,12 @@ def test_first_app_frame_without_application_code_is_unknown():
     assert guard._first_app_frame() == "unknown caller"
 
 
+def test_frame_without_a_file_is_not_app_code_even_from_the_app_directory(monkeypatch):
+    # CI runs pytest from api/: a relative name like "<string>" must not resolve into it.
+    monkeypatch.chdir(APP_ROOT_DIR)
+    assert _call_from("<string>", guard._first_app_frame) == "unknown caller"
+
+
 def test_library_frame_of_a_checkout_under_a_directory_named_api_is_not_app_code():
     # A venv inside a checkout at /srv/api/dograh: its frames contain "/api/".
     library_file = "/srv/api/dograh/.venv/lib/python3.13/site-packages/sqlalchemy/engine/base.py"
@@ -168,6 +174,13 @@ async def test_task_spawned_by_the_running_test_is_flagged():
     item = _item()
     with _running(item):
         await asyncio.create_task(_connect_to_test_db_later())
+    assert _flagged(item)
+
+
+async def test_thread_that_did_not_copy_the_context_falls_back_to_the_running_test():
+    item = _item()
+    with _running(item):
+        await asyncio.get_running_loop().run_in_executor(None, _connect_to_test_db)
     assert _flagged(item)
 
 
