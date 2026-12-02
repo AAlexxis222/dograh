@@ -1,6 +1,7 @@
 """Real Gemini frame semantics with local audio and no provider connection."""
 
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -43,8 +44,9 @@ class OfflineGemini(DograhGeminiLiveLLMService):
     "turn_timing", ["before_response", "after_response", "inference_first"]
 )
 @pytest.mark.parametrize("transcript_flush_delay", [0.02, 10])
+@pytest.mark.parametrize("loop_stall", [0, 0.3])
 async def test_gemini_transcript_sync_does_not_request_another_response(
-    turn_timing, transcript_flush_delay
+    turn_timing, transcript_flush_delay, loop_stall
 ):
     service = OfflineGemini(api_key="test-key")
     context = LLMContext()
@@ -84,6 +86,10 @@ async def test_gemini_transcript_sync_does_not_request_another_response(
 
     def observe_context(_source, frame):
         if isinstance(frame, LLMContextFrame):
+            if not synced.is_set():
+                # Block the event loop the way a CPU-starved xdist worker does:
+                # the outcome must not depend on how long the loop stalls.
+                time.sleep(loop_stall)
             synced.set()
 
     def observe_output(_output, frame):
