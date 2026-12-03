@@ -5,6 +5,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -19,6 +20,10 @@ START_SCRIPT = ROOT / "scripts/start_services_docker.sh"
 DRAIN_SCRIPT = ROOT / "scripts/drain_web.sh"
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="GATED bash_missing: POSIX signals; runs in CI")
+# _start_entrypoint reads the entrypoint's signal masks from procfs, which only Linux has.
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="GATED proc_missing: reads /proc/<pid>/status; runs in CI"
+)
 
 # Stands in for `alembic -c api/alembic.ini <current|heads>`, with the output shapes captured from the real tool
 # (fork head d7e3a915c2b8, real Postgres): two INFO lines, then one revision per line, "(head)" only on a head
@@ -86,7 +91,7 @@ def _wait_until(condition, what, p=None, timeout=20.0):
 def _term_in(p, field):
     """Whether SIGTERM is in a signal mask of the entrypoint's bash (SigCgt: trapped, SigIgn: ignored).
 
-    Read from Linux procfs, where CI runs these tests; without it the waits below time out by name.
+    Read from Linux procfs: tests that wait on it are marked linux_only.
     """
     try:
         status = Path(f"/proc/{p.pid}/status").read_text()
@@ -110,7 +115,7 @@ def _start_entrypoint(env, **popen_kwargs):
 # ---------------------------------------------------------------- call entrypoint: drain order and exit codes
 
 
-@posix_only
+@linux_only
 def test_term_drains_before_stopping_uvicorn(tmp_path, alembic_env):
     log = tmp_path / "order.log"
     ready = tmp_path / "child.ready"
@@ -127,7 +132,7 @@ def test_term_drains_before_stopping_uvicorn(tmp_path, alembic_env):
     assert log.read_text().split() == ["drained", "uvicorn_term"]
 
 
-@posix_only
+@linux_only
 def test_failed_drain_still_stops_and_reports(alembic_env):
     env = {**alembic_env(), "DRAIN_CMD": "exit 7", "CALL_CMD": "sleep 60"}
     p = _start_entrypoint(env, stderr=subprocess.PIPE, text=True)
@@ -140,7 +145,7 @@ def test_failed_drain_still_stops_and_reports(alembic_env):
         assert key in err, err
 
 
-@posix_only
+@linux_only
 def test_repeated_term_drains_once_and_stops_uvicorn_once(tmp_path, alembic_env):
     # A second TERM during the drain must not re-run it; one during the child's slow stop must not re-signal it
     # (uvicorn's second TERM forces exit and skips the lifespan shutdown).
@@ -176,7 +181,7 @@ def test_repeated_term_drains_once_and_stops_uvicorn_once(tmp_path, alembic_env)
     assert log.read_text().split() == ["drained", "uvicorn_term"]
 
 
-@posix_only
+@linux_only
 def test_call_serves_on_web_port_the_same_port_the_drain_polls(tmp_path, alembic_env):
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -358,7 +363,7 @@ def test_drain_default_proceeds_when_the_counter_is_unreadable():
     assert _drain(1, fail_closed=False).returncode == 0
 
 
-@posix_only
+@linux_only
 def test_drain_flag_is_cleared_at_start_and_set_on_term(tmp_path, alembic_env):
     # active-calls reports draining = this file exists: stale at start would report draining forever.
     flag = tmp_path / "draining"
