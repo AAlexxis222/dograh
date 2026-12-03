@@ -6,7 +6,9 @@ helpers on that database whenever they are imported.
 """
 
 import os
-from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlparse, urlunparse
+
+from redis.connection import parse_url as parse_redis_url
 
 REDIS_DATABASES = 16  # a stock Redis server has databases 0-15
 
@@ -47,23 +49,14 @@ def database_url_for_worker(database_url: str, worker: str) -> str:
 
 
 def _redis_database(redis_url: str) -> int:
-    """The database index a Redis URL selects, read the way redis-py reads it."""
-    parsed = urlparse(redis_url)
-    if parsed.scheme == "unix":
+    """The database index a Redis URL selects, read by redis-py's own URL parser."""
+    if urlparse(redis_url).scheme == "unix":
         raise RuntimeError(
             "REDIS_URL points at a unix socket; per-worker Redis databases need a "
             "redis:// or rediss:// URL"
         )
-    # redis-py takes ?db= over the path (redis.connection.parse_url).
-    query_db = parse_qs(parsed.query).get("db")
-    if query_db:
-        return int(query_db[0])
-    # Without ?db=, redis-py drops every "/" of the path and keeps database 0 when what is left is
-    # not a number (redis 5.3.1, connection.py parse_url).
-    try:
-        return int(unquote(parsed.path).replace("/", ""))
-    except ValueError:
-        return 0
+    # redis-py leaves "db" out (database 0) when neither ?db= nor the path names one.
+    return parse_redis_url(redis_url).get("db", 0)
 
 
 def redis_workers_that_fit(redis_url: str) -> int:
