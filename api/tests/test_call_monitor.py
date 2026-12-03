@@ -400,6 +400,10 @@ async def test_silent_retries_cannot_keep_resetting_the_response_budget(response
     # A retry that reset the clock would have moved the deadline 60 ms or more.
     assert response.monitor._deadline.when() == deadline
     assert response.monitor.pending_response
+    # The deadline the retries left armed must still end the call: a retry that invalidated it without
+    # re-arming would keep when() and leave the call alive. Fired here instead of waited out.
+    response.monitor._deadline._run()
+    await response.assert_aborted()
     assert not response.output.events
 
 
@@ -456,7 +460,14 @@ async def test_activation_does_not_start_idle_but_watches_the_first_request(resp
 async def test_opening_can_finish_before_monitor_activation(response):
     speech = await response.engine.queue_speech(audio=b"\x01\x00" * 1600)
     assert await asyncio.wait_for(speech.wait(), EVENT_WAIT)
-    await asyncio.sleep(0.2)
+    # The idle window can only be armed once the bot's stop has reached the monitor: wait for that event,
+    # not for a fixed time a stalled loop can outlast.
+    async with asyncio.timeout(EVENT_WAIT):
+        while (
+            BotStoppedSpeakingFrame not in response.output.events
+            or response.monitor._bot_speaking
+        ):
+            await asyncio.sleep(0)
     assert not response.idle.is_set()
     response.monitor.activate(waiting_for_user=True)
     window = response.monitor._deadline

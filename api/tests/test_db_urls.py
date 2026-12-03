@@ -65,6 +65,15 @@ def test_database_chosen_by_query_is_moved_in_query_and_path(url):
     assert urlparse(worker_url).path == "/4"
 
 
+@pytest.mark.parametrize(
+    "url",
+    ["redis://localhost:6379", "redis://localhost:6379/", "redis://localhost:6379/0/", "redis://localhost:6379/x"],
+)
+def test_path_is_read_the_way_redis_py_reads_it(url):
+    # redis-py leaves "db" unset (database 0) for these, so the first worker takes database 1.
+    assert _database(redis_url_for_worker(url, 0)) == 1
+
+
 def test_other_query_parameters_and_credentials_survive():
     worker_url = redis_url_for_worker(
         "redis://:p%40ss@localhost:6379?db=3&health_check_interval=5", 1

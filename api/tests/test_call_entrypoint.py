@@ -72,19 +72,56 @@ def alembic_env(tmp_path):
     return make
 
 
+def _wait_until(condition, what, p=None, timeout=20.0):
+    """Poll until condition() holds; fail naming what never happened (or that the entrypoint died first)."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if p is not None and p.poll() is not None:
+            pytest.fail(f"the entrypoint exited with {p.returncode} before {what}")
+        if time.monotonic() > deadline:
+            pytest.fail(f"timed out after {timeout}s waiting for {what}")
+        time.sleep(0.01)
+
+
+def _term_in(p, field):
+    """Whether SIGTERM is in a signal mask of the entrypoint's bash (SigCgt: trapped, SigIgn: ignored).
+
+    Read from Linux procfs, where CI runs these tests; without it the waits below time out by name.
+    """
+    try:
+        status = Path(f"/proc/{p.pid}/status").read_text()
+    except OSError:
+        return False
+    mask = re.search(rf"^{field}:\s*([0-9a-fA-F]+)", status, re.M)
+    return bool(mask and int(mask.group(1), 16) & (1 << (signal.SIGTERM - 1)))
+
+
+def _start_entrypoint(env, **popen_kwargs):
+    """Start call_entrypoint.sh and return once it traps TERM.
+
+    The script installs its trap only after require_db_head.sh ran and CALL_CMD was launched; a TERM sent
+    before that kills bash with the default action. A fixed sleep lost that race on a loaded xdist worker.
+    """
+    p = subprocess.Popen(["bash", str(SCRIPT)], env=env, **popen_kwargs)
+    _wait_until(lambda: _term_in(p, "SigCgt"), "the entrypoint to trap TERM", p)
+    return p
+
+
 # ---------------------------------------------------------------- call entrypoint: drain order and exit codes
 
 
 @posix_only
 def test_term_drains_before_stopping_uvicorn(tmp_path, alembic_env):
     log = tmp_path / "order.log"
+    ready = tmp_path / "child.ready"
     env = {
         **alembic_env(),
         "DRAIN_CMD": f"sleep 1; echo drained >> {log}",
-        "CALL_CMD": f"python -c \"import signal,time,sys; signal.signal(signal.SIGTERM, lambda *a: (open(r'{log}','a').write('uvicorn_term\\n'), sys.exit(0))); time.sleep(60)\"",
+        "CALL_CMD": f"python -c \"import signal,time,sys; signal.signal(signal.SIGTERM, lambda *a: (open(r'{log}','a').write('uvicorn_term\\n'), sys.exit(0))); open(r'{ready}','w').close(); time.sleep(60)\"",
     }
-    p = subprocess.Popen(["bash", str(SCRIPT)], env=env)
-    time.sleep(0.5)
+    p = _start_entrypoint(env)
+    # The child must have its own TERM handler before the drain ends, or it dies without logging.
+    _wait_until(ready.exists, "the stand-in uvicorn to install its TERM handler", p)
     p.send_signal(signal.SIGTERM)
     assert p.wait(timeout=10) == 0
     assert log.read_text().split() == ["drained", "uvicorn_term"]
@@ -93,8 +130,7 @@ def test_term_drains_before_stopping_uvicorn(tmp_path, alembic_env):
 @posix_only
 def test_failed_drain_still_stops_and_reports(alembic_env):
     env = {**alembic_env(), "DRAIN_CMD": "exit 7", "CALL_CMD": "sleep 60"}
-    p = subprocess.Popen(["bash", str(SCRIPT)], env=env, stderr=subprocess.PIPE, text=True)
-    time.sleep(0.5)
+    p = _start_entrypoint(env, stderr=subprocess.PIPE, text=True)
     p.send_signal(signal.SIGTERM)
     # Exactly 1: the child's own 143 (killed by TERM) would also be non-zero, so != 0 would not prove the report.
     assert p.wait(timeout=10) == 1
@@ -109,6 +145,7 @@ def test_repeated_term_drains_once_and_stops_uvicorn_once(tmp_path, alembic_env)
     # A second TERM during the drain must not re-run it; one during the child's slow stop must not re-signal it
     # (uvicorn's second TERM forces exit and skips the lifespan shutdown).
     log = tmp_path / "order.log"
+    ready = tmp_path / "child.ready"
     child = tmp_path / "child.py"
     child.write_text(
         "import signal, sys, time\n"
@@ -117,6 +154,7 @@ def test_repeated_term_drains_once_and_stops_uvicorn_once(tmp_path, alembic_env)
         "    time.sleep(1.5)\n"
         "    sys.exit(0)\n"
         "signal.signal(signal.SIGTERM, stop)\n"
+        f"open(r'{ready}', 'w').close()\n"
         "time.sleep(60)\n"
     )
     env = {
@@ -124,12 +162,15 @@ def test_repeated_term_drains_once_and_stops_uvicorn_once(tmp_path, alembic_env)
         "DRAIN_CMD": f"sleep 1; echo drained >> {log}",
         "CALL_CMD": f"exec python {child}",
     }
-    p = subprocess.Popen(["bash", str(SCRIPT)], env=env)
-    time.sleep(0.5)
+    p = _start_entrypoint(env)
+    _wait_until(ready.exists, "the stand-in uvicorn to install its TERM handler", p)
     p.send_signal(signal.SIGTERM)  # starts the drain
-    time.sleep(0.3)
+    # on_term's first act is to ignore further TERMs; once it has, the 1 s drain is running.
+    _wait_until(lambda: _term_in(p, "SigIgn"), "on_term to start the drain", p)
     p.send_signal(signal.SIGTERM)  # during the drain
-    time.sleep(1.3)  # the drain ended at ~1.5s: the child is now in its slow stop
+    _wait_until(
+        lambda: log.exists() and "uvicorn_term" in log.read_text(), "the child to begin its slow stop", p
+    )
     p.send_signal(signal.SIGTERM)  # while waiting for the child
     assert p.wait(timeout=10) == 0
     assert log.read_text().split() == ["drained", "uvicorn_term"]
@@ -150,8 +191,8 @@ def test_call_serves_on_web_port_the_same_port_the_drain_polls(tmp_path, alembic
         "UVICORN_PORT": "9999",  # the old, divergent knob: it must not decide the port
         "DRAIN_CMD": "true",
     }
-    p = subprocess.Popen(["bash", str(SCRIPT)], env=env)
-    time.sleep(0.5)
+    p = _start_entrypoint(env)
+    _wait_until(args.exists, "the fake uvicorn to record its arguments", p)
     p.send_signal(signal.SIGTERM)
     p.wait(timeout=10)
     assert "--port 8123" in args.read_text()
@@ -329,8 +370,7 @@ def test_drain_flag_is_cleared_at_start_and_set_on_term(tmp_path, alembic_env):
         "DRAIN_CMD": f"test -e {flag} && echo flag_set_before_drain > {seen}",
         "CALL_CMD": "sleep 60",
     }
-    p = subprocess.Popen(["bash", str(SCRIPT)], env=env)
-    time.sleep(0.5)
+    p = _start_entrypoint(env)
     assert not flag.exists()
     p.send_signal(signal.SIGTERM)
     p.wait(timeout=10)

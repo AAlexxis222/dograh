@@ -6,7 +6,7 @@ helpers on that database whenever they are imported.
 """
 
 import os
-from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlparse, urlunparse
 
 REDIS_DATABASES = 16  # a stock Redis server has databases 0-15
 
@@ -56,7 +56,14 @@ def _redis_database(redis_url: str) -> int:
         )
     # redis-py takes ?db= over the path (redis.connection.parse_url).
     query_db = parse_qs(parsed.query).get("db")
-    return int(query_db[0] if query_db else parsed.path.lstrip("/") or 0)
+    if query_db:
+        return int(query_db[0])
+    # Without ?db=, redis-py drops every "/" of the path and keeps database 0 when what is left is
+    # not a number (redis 5.3.1, connection.py parse_url).
+    try:
+        return int(unquote(parsed.path).replace("/", ""))
+    except ValueError:
+        return 0
 
 
 def redis_workers_that_fit(redis_url: str) -> int:
