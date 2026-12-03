@@ -101,6 +101,22 @@ def _term_in(p, field):
     return bool(mask and int(mask.group(1), 16) & (1 << (signal.SIGTERM - 1)))
 
 
+def _running_in_group(pgid):
+    """Pids of the processes in group pgid that still run; a zombie has already stopped and is only unreaped.
+
+    Read from Linux procfs: tests that wait on it are marked linux_only.
+    """
+    running = []
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            state, _ppid, pgrp = stat.read_text().rsplit(")", 1)[1].split()[:3]
+        except OSError:  # the process exited between the listing and the read
+            continue
+        if int(pgrp) == pgid and state != "Z":
+            running.append(int(stat.parent.name))
+    return running
+
+
 @pytest.fixture
 def start_entrypoint():
     """Start call_entrypoint.sh and return once it traps TERM; kill its whole process group at teardown.
@@ -153,6 +169,52 @@ def test_wait_until_polls_finely_enough_to_aim_a_signal_at_a_phase(monkeypatch):
     answers = iter([False, False, True])
     _wait_until(lambda: next(answers), "the event")
     assert len(naps) == 2 and max(naps) <= 0.05, naps
+
+
+# ---------------------------------------------------------------- the start_entrypoint fixture's own teardown
+
+# A test that fails a wait after start_entrypoint launched the script, run by a nested pytest so that its failure
+# is the probe's outcome and not this suite's. It records the entrypoint's group for the scan that follows.
+FAILING_PROBE = """\
+import os
+import subprocess
+from pathlib import Path
+
+from test_call_entrypoint import _wait_until
+
+
+def test_a_wait_fails_after_the_start(alembic_env, start_entrypoint):
+    env = {**alembic_env(), "DRAIN_CMD": "true", "CALL_CMD": "sleep 60"}
+    p = start_entrypoint(env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert os.getpgid(p.pid) == p.pid, "the entrypoint does not lead its own process group"
+    Path(__file__).with_name("pgid").write_text(str(p.pid))
+    _wait_until(lambda: False, "an event that never comes", p, timeout=0.05)
+"""
+
+
+@linux_only
+def test_teardown_stops_the_entrypoint_group_when_a_wait_fails(tmp_path):
+    probe = tmp_path / "test_probe.py"
+    probe.write_text(FAILING_PROBE)
+    tests_dir = str(Path(__file__).resolve().parent)
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(filter(None, [tests_dir, os.environ.get("PYTHONPATH")])),
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",  # only the fixtures under test, not the suite's plugins and database
+        "PYTEST_ADDOPTS": "",
+    }
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--noconftest", "-p", "test_call_entrypoint",
+         str(probe)],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert "1 failed" in r.stdout and "an event that never comes" in r.stdout, r.stdout + r.stderr
+    pgid = int((tmp_path / "pgid").read_text())
+    try:
+        _wait_until(lambda: not _running_in_group(pgid), "the teardown to stop the entrypoint and its child", timeout=5)
+    finally:
+        if _running_in_group(pgid):  # the teardown failed: do not leave its leak to the rest of the run
+            os.killpg(pgid, signal.SIGKILL)
 
 
 # ---------------------------------------------------------------- call entrypoint: drain order and exit codes
