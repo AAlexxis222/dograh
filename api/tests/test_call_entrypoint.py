@@ -5,6 +5,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -19,6 +20,10 @@ START_SCRIPT = ROOT / "scripts/start_services_docker.sh"
 DRAIN_SCRIPT = ROOT / "scripts/drain_web.sh"
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="GATED bash_missing: POSIX signals; runs in CI")
+# start_entrypoint reads the entrypoint's signal masks from procfs, which only Linux has.
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="GATED proc_missing: reads /proc/<pid>/status; runs in CI"
+)
 
 # Stands in for `alembic -c api/alembic.ini <current|heads>`, with the output shapes captured from the real tool
 # (fork head d7e3a915c2b8, real Postgres): two INFO lines, then one revision per line, "(head)" only on a head
@@ -72,29 +77,170 @@ def alembic_env(tmp_path):
     return make
 
 
+def _wait_until(condition, what, p=None, timeout=20.0):
+    """Poll until condition() holds; fail naming what never happened (or that the entrypoint died first)."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if p is not None and p.poll() is not None:
+            pytest.fail(f"the entrypoint exited with {p.returncode} before {what}")
+        if time.monotonic() > deadline:
+            pytest.fail(f"timed out after {timeout}s waiting for {what}")
+        time.sleep(0.01)
+
+
+def _term_in(p, field):
+    """Whether SIGTERM is in a signal mask of the entrypoint's bash (SigCgt: trapped, SigIgn: ignored).
+
+    Read from Linux procfs: tests that wait on it are marked linux_only.
+    """
+    try:
+        status = Path(f"/proc/{p.pid}/status").read_text()
+    except OSError:
+        return False
+    mask = re.search(rf"^{field}:\s*([0-9a-fA-F]+)", status, re.M)
+    return bool(mask and int(mask.group(1), 16) & (1 << (signal.SIGTERM - 1)))
+
+
+def _running_in_group(pgid):
+    """Pids of the processes in group pgid that still run; a zombie has already stopped and is only unreaped.
+
+    Read from Linux procfs: tests that wait on it are marked linux_only.
+    """
+    running = []
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            state, _ppid, pgrp = stat.read_text().rsplit(")", 1)[1].split()[:3]
+        except OSError:  # the process exited between the listing and the read
+            continue
+        if int(pgrp) == pgid and state != "Z":
+            running.append(int(stat.parent.name))
+    return running
+
+
+@pytest.fixture
+def start_entrypoint():
+    """Start call_entrypoint.sh and return once it traps TERM; kill its whole process group at teardown.
+
+    The script installs its trap only after require_db_head.sh ran and CALL_CMD was launched; a TERM sent
+    before that kills bash with the default action. A fixed sleep lost that race on a loaded xdist worker.
+    A wait that fails leaves bash and its CALL_CMD child running, so teardown reaps the group either way.
+    """
+    started = []
+
+    def start(env, **popen_kwargs):
+        p = subprocess.Popen(["bash", str(SCRIPT)], env=env, start_new_session=True, **popen_kwargs)
+        started.append(p)
+        _wait_until(lambda: _term_in(p, "SigCgt"), "the entrypoint to trap TERM", p)
+        return p
+
+    yield start
+    for p in started:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:  # the group already stopped on its own
+            pass
+        p.wait()
+        for stream in (p.stdin, p.stdout, p.stderr):
+            if stream:
+                stream.close()
+
+
+# ---------------------------------------------------------------- the wait helper itself
+
+
+def test_wait_until_fails_by_name_at_its_deadline():
+    give_up = time.monotonic() + 5  # a helper without its deadline returns here instead of failing
+    with pytest.raises(pytest.fail.Exception, match=r"timed out after 0\.05s waiting for the event"):
+        _wait_until(lambda: time.monotonic() > give_up, "the event", timeout=0.05)
+
+
+def test_wait_until_fails_by_name_when_the_process_exits_first():
+    p = subprocess.Popen([sys.executable, "-c", ""])
+    p.wait()
+    give_up = time.monotonic() + 5
+    with pytest.raises(pytest.fail.Exception, match=r"exited with 0 before the event"):
+        _wait_until(lambda: time.monotonic() > give_up, "the event", p)
+
+
+def test_wait_until_polls_finely_enough_to_aim_a_signal_at_a_phase(monkeypatch):
+    # The repeated-TERM test aims each TERM at a phase about a second long; a coarse poll lands it after the phase.
+    naps = []
+    monkeypatch.setattr(time, "sleep", naps.append)
+    answers = iter([False, False, True])
+    _wait_until(lambda: next(answers), "the event")
+    assert len(naps) == 2 and max(naps) <= 0.05, naps
+
+
+# ---------------------------------------------------------------- the start_entrypoint fixture's own teardown
+
+# A test that fails a wait after start_entrypoint launched the script, run by a nested pytest so that its failure
+# is the probe's outcome and not this suite's. It records the entrypoint's group for the scan that follows.
+FAILING_PROBE = """\
+import os
+import subprocess
+from pathlib import Path
+
+from test_call_entrypoint import _wait_until
+
+
+def test_a_wait_fails_after_the_start(alembic_env, start_entrypoint):
+    env = {**alembic_env(), "DRAIN_CMD": "true", "CALL_CMD": "sleep 60"}
+    p = start_entrypoint(env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert os.getpgid(p.pid) == p.pid, "the entrypoint does not lead its own process group"
+    Path(__file__).with_name("pgid").write_text(str(p.pid))
+    _wait_until(lambda: False, "an event that never comes", p, timeout=0.05)
+"""
+
+
+@linux_only
+def test_teardown_stops_the_entrypoint_group_when_a_wait_fails(tmp_path):
+    probe = tmp_path / "test_probe.py"
+    probe.write_text(FAILING_PROBE)
+    tests_dir = str(Path(__file__).resolve().parent)
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(filter(None, [tests_dir, os.environ.get("PYTHONPATH")])),
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",  # only the fixtures under test, not the suite's plugins and database
+        "PYTEST_ADDOPTS": "",
+    }
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--noconftest", "-p", "test_call_entrypoint",
+         str(probe)],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert "1 failed" in r.stdout and "an event that never comes" in r.stdout, r.stdout + r.stderr
+    pgid = int((tmp_path / "pgid").read_text())
+    try:
+        _wait_until(lambda: not _running_in_group(pgid), "the teardown to stop the entrypoint and its child", timeout=5)
+    finally:
+        if _running_in_group(pgid):  # the teardown failed: do not leave its leak to the rest of the run
+            os.killpg(pgid, signal.SIGKILL)
+
+
 # ---------------------------------------------------------------- call entrypoint: drain order and exit codes
 
 
-@posix_only
-def test_term_drains_before_stopping_uvicorn(tmp_path, alembic_env):
+@linux_only
+def test_term_drains_before_stopping_uvicorn(tmp_path, alembic_env, start_entrypoint):
     log = tmp_path / "order.log"
+    ready = tmp_path / "child.ready"
     env = {
         **alembic_env(),
         "DRAIN_CMD": f"sleep 1; echo drained >> {log}",
-        "CALL_CMD": f"python -c \"import signal,time,sys; signal.signal(signal.SIGTERM, lambda *a: (open(r'{log}','a').write('uvicorn_term\\n'), sys.exit(0))); time.sleep(60)\"",
+        "CALL_CMD": f"python -c \"import signal,time,sys; signal.signal(signal.SIGTERM, lambda *a: (open(r'{log}','a').write('uvicorn_term\\n'), sys.exit(0))); open(r'{ready}','w').close(); time.sleep(60)\"",
     }
-    p = subprocess.Popen(["bash", str(SCRIPT)], env=env)
-    time.sleep(0.5)
+    p = start_entrypoint(env)
+    # The child must have its own TERM handler before the drain ends, or it dies without logging.
+    _wait_until(ready.exists, "the stand-in uvicorn to install its TERM handler", p)
     p.send_signal(signal.SIGTERM)
     assert p.wait(timeout=10) == 0
     assert log.read_text().split() == ["drained", "uvicorn_term"]
 
 
-@posix_only
-def test_failed_drain_still_stops_and_reports(alembic_env):
+@linux_only
+def test_failed_drain_still_stops_and_reports(alembic_env, start_entrypoint):
     env = {**alembic_env(), "DRAIN_CMD": "exit 7", "CALL_CMD": "sleep 60"}
-    p = subprocess.Popen(["bash", str(SCRIPT)], env=env, stderr=subprocess.PIPE, text=True)
-    time.sleep(0.5)
+    p = start_entrypoint(env, stderr=subprocess.PIPE, text=True)
     p.send_signal(signal.SIGTERM)
     # Exactly 1: the child's own 143 (killed by TERM) would also be non-zero, so != 0 would not prove the report.
     assert p.wait(timeout=10) == 1
@@ -104,11 +250,13 @@ def test_failed_drain_still_stops_and_reports(alembic_env):
         assert key in err, err
 
 
-@posix_only
-def test_repeated_term_drains_once_and_stops_uvicorn_once(tmp_path, alembic_env):
+@linux_only
+def test_repeated_term_drains_once_and_stops_uvicorn_once(tmp_path, alembic_env, start_entrypoint):
     # A second TERM during the drain must not re-run it; one during the child's slow stop must not re-signal it
     # (uvicorn's second TERM forces exit and skips the lifespan shutdown).
     log = tmp_path / "order.log"
+    ready = tmp_path / "child.ready"
+    drain_started = tmp_path / "drain.started"
     child = tmp_path / "child.py"
     child.write_text(
         "import signal, sys, time\n"
@@ -117,26 +265,32 @@ def test_repeated_term_drains_once_and_stops_uvicorn_once(tmp_path, alembic_env)
         "    time.sleep(1.5)\n"
         "    sys.exit(0)\n"
         "signal.signal(signal.SIGTERM, stop)\n"
+        f"open(r'{ready}', 'w').close()\n"
         "time.sleep(60)\n"
     )
     env = {
         **alembic_env(),
-        "DRAIN_CMD": f"sleep 1; echo drained >> {log}",
+        "DRAIN_CMD": f"touch {drain_started}; sleep 1; echo drained >> {log}",
         "CALL_CMD": f"exec python {child}",
     }
-    p = subprocess.Popen(["bash", str(SCRIPT)], env=env)
-    time.sleep(0.5)
+    p = start_entrypoint(env)
+    _wait_until(ready.exists, "the stand-in uvicorn to install its TERM handler", p)
     p.send_signal(signal.SIGTERM)  # starts the drain
-    time.sleep(0.3)
+    _wait_until(drain_started.exists, "the drain to start", p)
     p.send_signal(signal.SIGTERM)  # during the drain
-    time.sleep(1.3)  # the drain ended at ~1.5s: the child is now in its slow stop
+    # Each TERM's phase is checked, not assumed: one that lands after its phase proves nothing about it.
+    assert not log.exists(), "the second TERM was sent after the drain had finished"
+    _wait_until(
+        lambda: log.exists() and "uvicorn_term" in log.read_text(), "the child to begin its slow stop", p
+    )
     p.send_signal(signal.SIGTERM)  # while waiting for the child
+    assert p.poll() is None, "the third TERM was sent after the entrypoint had exited"
     assert p.wait(timeout=10) == 0
     assert log.read_text().split() == ["drained", "uvicorn_term"]
 
 
-@posix_only
-def test_call_serves_on_web_port_the_same_port_the_drain_polls(tmp_path, alembic_env):
+@linux_only
+def test_call_serves_on_web_port_the_same_port_the_drain_polls(tmp_path, alembic_env, start_entrypoint):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     args = tmp_path / "uvicorn.args"
@@ -150,8 +304,8 @@ def test_call_serves_on_web_port_the_same_port_the_drain_polls(tmp_path, alembic
         "UVICORN_PORT": "9999",  # the old, divergent knob: it must not decide the port
         "DRAIN_CMD": "true",
     }
-    p = subprocess.Popen(["bash", str(SCRIPT)], env=env)
-    time.sleep(0.5)
+    p = start_entrypoint(env)
+    _wait_until(args.exists, "the fake uvicorn to record its arguments", p)
     p.send_signal(signal.SIGTERM)
     p.wait(timeout=10)
     assert "--port 8123" in args.read_text()
@@ -317,8 +471,8 @@ def test_drain_default_proceeds_when_the_counter_is_unreadable():
     assert _drain(1, fail_closed=False).returncode == 0
 
 
-@posix_only
-def test_drain_flag_is_cleared_at_start_and_set_on_term(tmp_path, alembic_env):
+@linux_only
+def test_drain_flag_is_cleared_at_start_and_set_on_term(tmp_path, alembic_env, start_entrypoint):
     # active-calls reports draining = this file exists: stale at start would report draining forever.
     flag = tmp_path / "draining"
     flag.touch()
@@ -329,8 +483,7 @@ def test_drain_flag_is_cleared_at_start_and_set_on_term(tmp_path, alembic_env):
         "DRAIN_CMD": f"test -e {flag} && echo flag_set_before_drain > {seen}",
         "CALL_CMD": "sleep 60",
     }
-    p = subprocess.Popen(["bash", str(SCRIPT)], env=env)
-    time.sleep(0.5)
+    p = start_entrypoint(env)
     assert not flag.exists()
     p.send_signal(signal.SIGTERM)
     p.wait(timeout=10)
