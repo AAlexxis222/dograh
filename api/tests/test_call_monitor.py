@@ -471,6 +471,9 @@ async def test_opening_can_finish_before_monitor_activation(response):
         lambda: BotStoppedSpeakingFrame in response.output.events
         and not response.monitor._bot_speaking
     )
+    # Nothing may be armed before activation. Checked on the monitor, not by waiting for idle to fire: a window
+    # armed this early would survive activate() and pass every check below.
+    assert response.monitor._deadline is None
     assert not response.idle.is_set()
     response.monitor.activate(waiting_for_user=True)
     window = response.monitor._deadline
