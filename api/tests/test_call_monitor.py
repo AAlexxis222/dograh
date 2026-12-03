@@ -54,6 +54,13 @@ EVENT_WAIT = 10
 RESPONSE_TIMEOUT = 0.15
 
 
+async def _until(condition):
+    """Yield to the loop until condition() holds, for at most EVENT_WAIT."""
+    async with asyncio.timeout(EVENT_WAIT):
+        while not condition():
+            await asyncio.sleep(0)
+
+
 class ControlledLLM(MockLLMService):
     def __init__(self):
         super().__init__(mock_chunks=self.create_text_chunks("Hello."), chunk_delay=0)
@@ -377,9 +384,7 @@ async def test_response_stalling_after_partial_audio_is_bounded(response):
         response.llm.create_text_chunks("Here is the first sentence. Still working.")
     )
     await response.request()
-    async with asyncio.timeout(EVENT_WAIT):
-        while BotStartedSpeakingFrame not in response.output.events:
-            await asyncio.sleep(0)
+    await _until(lambda: BotStartedSpeakingFrame in response.output.events)
     assert not response.engine.is_call_disposed()
     # The rest of the first sentence renews the deadline with the short budget.
     response.monitor.response_timeout = RESPONSE_TIMEOUT
@@ -462,12 +467,10 @@ async def test_opening_can_finish_before_monitor_activation(response):
     assert await asyncio.wait_for(speech.wait(), EVENT_WAIT)
     # The idle window can only be armed once the bot's stop has reached the monitor: wait for that event,
     # not for a fixed time a stalled loop can outlast.
-    async with asyncio.timeout(EVENT_WAIT):
-        while (
-            BotStoppedSpeakingFrame not in response.output.events
-            or response.monitor._bot_speaking
-        ):
-            await asyncio.sleep(0)
+    await _until(
+        lambda: BotStoppedSpeakingFrame in response.output.events
+        and not response.monitor._bot_speaking
+    )
     assert not response.idle.is_set()
     response.monitor.activate(waiting_for_user=True)
     window = response.monitor._deadline
@@ -682,12 +685,10 @@ async def test_tool_without_followup_completes_spoken_response(
     await asyncio.wait_for(response.output.writing.wait(), EVENT_WAIT)
     if after_playback:
         await asyncio.wait_for(response.output.stopped.wait(), EVENT_WAIT)
-        async with asyncio.timeout(EVENT_WAIT):
-            while (
-                response.monitor._response_watch.latest_scope
-                not in response.monitor._response_watch.finished_scopes
-            ):
-                await asyncio.sleep(0)
+        await _until(
+            lambda: response.monitor._response_watch.latest_scope
+            in response.monitor._response_watch.finished_scopes
+        )
     if settlement == "cancel":
         await response.llm._cancel_function_calls_by_tool_call_id("lookup-1")
     else:
@@ -767,9 +768,7 @@ async def test_parallel_tools_without_followups_wait_for_every_result(response):
     await response.request()
     await asyncio.wait_for(response.output.stopped.wait(), EVENT_WAIT)
     finish_tools["first"].set()
-    async with asyncio.timeout(EVENT_WAIT):
-        while len(response.monitor._response_watch.tools) != 1:
-            await asyncio.sleep(0)
+    await _until(lambda: len(response.monitor._response_watch.tools) == 1)
     await asyncio.sleep(response.monitor.user_idle_timeout + 0.02)
     assert not response.idle.is_set()
     finish_tools["second"].set()
@@ -850,9 +849,7 @@ async def test_user_speaking_cancels_idle_and_resets_reminders(response):
     # cancellation is read from the monitor.
     response.monitor.user_idle_timeout = EVENT_WAIT
     await response.request()
-    async with asyncio.timeout(EVENT_WAIT):
-        while response.monitor._deadline_kind != "idle":
-            await asyncio.sleep(0)
+    await _until(lambda: response.monitor._deadline_kind == "idle")
     await response.worker.queue_frame(UserStartedSpeakingFrame())
     assert await response.worker.flush_pipeline(timeout=EVENT_WAIT)
     assert response.monitor._deadline_kind != "idle"
