@@ -533,6 +533,7 @@ def test_log_webhook_request_redacts_headers_and_payload():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("public_dns")  # deliver_webhook resolves the host: no real DNS
 async def test_deliver_webhook_success():
     delivery = _fake_delivery()
     db = _delivery_db(delivery)
@@ -549,6 +550,7 @@ async def test_deliver_webhook_success():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("public_dns")  # deliver_webhook resolves the host: no real DNS
 async def test_deliver_webhook_transient_error_schedules_retry():
     delivery = _fake_delivery(attempt_count=0)
     db = _delivery_db(delivery)
@@ -574,6 +576,7 @@ async def test_deliver_webhook_transient_error_schedules_retry():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("public_dns")  # deliver_webhook resolves the host: no real DNS
 async def test_deliver_webhook_permanent_4xx_dead_letters():
     delivery = _fake_delivery()
     db = _delivery_db(delivery)
@@ -594,6 +597,7 @@ async def test_deliver_webhook_permanent_4xx_dead_letters():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("public_dns")  # deliver_webhook resolves the host: no real DNS
 async def test_deliver_webhook_retryable_5xx_schedules_retry():
     delivery = _fake_delivery()
     db = _delivery_db(delivery)
@@ -616,6 +620,7 @@ async def test_deliver_webhook_retryable_5xx_schedules_retry():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("public_dns")  # deliver_webhook resolves the host: no real DNS
 async def test_deliver_webhook_exhausted_attempts_dead_letters():
     # attempt_count=4 -> this is attempt 5 == max_attempts, so no further retry.
     delivery = _fake_delivery(attempt_count=4, max_attempts=5)
@@ -656,6 +661,7 @@ async def test_deliver_webhook_no_op_when_claim_fails():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("public_dns")  # deliver_webhook resolves the host: no real DNS
 async def test_deliver_webhook_delivered_but_record_failure_does_not_dead_letter():
     # If the HTTP POST is accepted (2xx) but recording success fails (DB blip),
     # the row must NOT be dead-lettered -- it stays pending for the sweeper to
