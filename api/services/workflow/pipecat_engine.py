@@ -584,6 +584,8 @@ class PipecatEngine:
                 f"{argument_names(function_call_params.arguments)}"
             )
 
+            # Bound before the try: the except reads it, and a payload that is not a mapping raises before it is set.
+            query = ""
             try:
                 query = function_call_params.arguments.get("query", "")
                 organization_id = await self._get_organization_id()
