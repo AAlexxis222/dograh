@@ -141,7 +141,7 @@ def url_origin(url: object) -> str:
         if parsed.port is not None:
             hostname = f"{hostname}:{parsed.port}"
         return urlunsplit((parsed.scheme, hostname, "", "", ""))
-    except (TypeError, ValueError):
+    except (AttributeError, TypeError, ValueError):
         return "[REDACTED]"
 
 

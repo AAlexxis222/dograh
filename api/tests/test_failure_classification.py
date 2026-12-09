@@ -19,6 +19,7 @@ from api.errors.failure import (
     mark_failure_reported,
     origins_only,
     redact_failure_message,
+    url_origin,
 )
 from api.services.configuration.registry import REGISTRY, ServiceType
 
@@ -520,6 +521,9 @@ def test_origins_only_cuts_every_url_to_its_origin():
         "after wss://voice.example.com:8443 and http://[::1]:9000"
     )
     assert origins_only("no url here") == "no url here"
+    # A log line must never raise, whatever it is given.
+    assert url_origin(5) == "[REDACTED]"
+    assert url_origin(object()) == "[REDACTED]"
     # What sticks to the URL stays (B15): the URL ends at ")", "," or ";" too.
     assert origins_only("url=https://h.example.com/KEY,status=500") == (
         "url=https://h.example.com,status=500"
