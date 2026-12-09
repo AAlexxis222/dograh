@@ -1152,7 +1152,7 @@ async def move_workflow_to_folder(
 async def update_workflow(
     workflow_id: int,
     request: UpdateWorkflowRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(get_user_with_selected_organization),
 ) -> WorkflowResponse:
     """
     Update an existing workflow.

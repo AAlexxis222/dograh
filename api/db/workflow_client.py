@@ -807,8 +807,16 @@ class WorkflowClient(BaseDBClient):
             The updated WorkflowModel
 
         Raises:
-            ValueError: If the workflow with the given ID is not found
+            ValueError: If the workflow with the given ID is not found, or if
+                neither organization_id nor user_id is given
         """
+        _require_scope(
+            "update",
+            "update_workflow",
+            "update",
+            organization_id=organization_id,
+            user_id=user_id,
+        )
         async with self.async_session() as session:
             query = (
                 select(WorkflowModel)
@@ -816,9 +824,9 @@ class WorkflowClient(BaseDBClient):
                 .where(WorkflowModel.id == workflow_id)
             )
 
-            if organization_id:
+            if organization_id is not None:
                 query = query.where(WorkflowModel.organization_id == organization_id)
-            elif user_id:
+            else:
                 query = query.where(WorkflowModel.user_id == user_id)
 
             result = await session.execute(query)
