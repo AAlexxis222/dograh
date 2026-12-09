@@ -21,6 +21,7 @@ from mcp.client.session_group import StreamableHttpParameters
 from mcp.client.streamable_http import streamable_http_client
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 
+from api.errors.failure import origins_only, redact_failure_message, url_origin
 from api.services.security.egress_guard import ToolUrlBlocked, guard_egress
 from api.services.workflow.tools.mcp_tool import namespace_function_name
 from api.utils.credential_auth import build_auth_header
@@ -252,7 +253,8 @@ class McpToolSession:
         cause = _sole_cause(e if isinstance(e, Exception) else (closing_error or e))
         logger.warning(
             f"MCP session unavailable for tool '{self._tool_name}' "
-            f"({self._tool_uuid}) at {self._url}: {cause!r}. "
+            f"({self._tool_uuid}) at {url_origin(self._url)}: "
+            f"{origins_only(redact_failure_message(repr(cause)))}. "
             f"Call proceeds without these tools."
         )
 
@@ -321,7 +323,10 @@ class McpToolSession:
     async def close(self) -> None:
         error = await self._close_stack()
         if error is not None:
-            logger.warning(f"Error closing MCP session {self._tool_uuid}: {error}")
+            logger.warning(
+                f"Error closing MCP session {self._tool_uuid}: "
+                f"{origins_only(redact_failure_message(error))}"
+            )
 
 
 async def discover_mcp_tools(

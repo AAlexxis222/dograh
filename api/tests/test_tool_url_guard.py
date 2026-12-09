@@ -740,6 +740,90 @@ async def test_mcp_degrade_logs_the_real_cause_once(enforced, monkeypatch):
     assert not any("Error closing MCP session" in ln for ln in lines), lines
 
 
+# --- VOZ-N0-44 (e6311ff9cc3c): a tenant URL reaches the log as its origin only ---
+
+KEYED_PATH = "PATHKEY123"
+KEYED_QUERY = "AK-QUERY456"
+
+
+async def test_mcp_degrade_log_keeps_only_the_server_origin(enforced, monkeypatch):
+    def refuse(request):
+        raise httpx2.ConnectError(f"connection refused for url '{request.url}'")
+
+    for target in ("httpx2.AsyncHTTPTransport", "httpx2._client.AsyncHTTPTransport"):
+        monkeypatch.setattr(target, lambda **kw: httpx2.MockTransport(refuse))
+    lines = []
+    sink = logger.add(lambda message: lines.append(str(message)), level="WARNING")
+    try:
+        session = _mcp_session(
+            f"https://mcp.example.com/s/{KEYED_PATH}/mcp?access_key={KEYED_QUERY}"
+        )
+        await session.start_managed()
+        await session.close_managed()
+    finally:
+        logger.remove(sink)
+    (line,) = [ln for ln in lines if "MCP session unavailable" in ln]
+    assert "https://mcp.example.com" in line and "ConnectError" in line, line
+    # red today: the line carries the whole URL, and the cause repeats it
+    assert KEYED_PATH not in line and KEYED_QUERY not in line, line
+
+
+async def test_custom_tool_request_log_keeps_only_the_origin(enforced, monkeypatch):
+    wire = Wire()
+    wire.patch(monkeypatch)
+    lines = []
+    sink = logger.add(lambda message: lines.append(str(message)), level="INFO")
+    try:
+        await execute_http_tool(
+            _tool(
+                f"https://api.example.com/v1/{KEYED_PATH}/lookup?access_key={KEYED_QUERY}"
+            ),
+            {},
+        )
+    finally:
+        logger.remove(sink)
+    (line,) = [ln for ln in lines if "Executing custom tool" in ln]
+    assert "GET https://api.example.com" in line, line
+    assert KEYED_PATH not in line and KEYED_QUERY not in line, line  # red today
+
+
+async def test_pre_call_fetch_request_log_keeps_only_the_origin(enforced, monkeypatch):
+    wire = Wire(lambda request: httpx.Response(200, json={"initial_context": {}}))
+    wire.patch(monkeypatch)
+    lines = []
+    sink = logger.add(lambda message: lines.append(str(message)), level="INFO")
+    try:
+        await _pre_call_fetch(
+            monkeypatch,
+            f"https://crm.example.com/hooks/{KEYED_PATH}?access_key={KEYED_QUERY}",
+        )
+    finally:
+        logger.remove(sink)
+    (line,) = [ln for ln in lines if "Pre-call fetch: POST" in ln]
+    assert "https://crm.example.com" in line, line
+    assert KEYED_PATH not in line and KEYED_QUERY not in line, line  # red today
+
+
+async def test_mcp_close_log_keeps_only_the_server_origin():
+    url = f"https://mcp.example.com/s/{KEYED_PATH}/mcp?access_key={KEYED_QUERY}"
+    session = _mcp_session(url)
+    stack = MagicMock()
+    stack.aclose = AsyncMock(
+        side_effect=httpx2.ReadError(f"connection reset for url '{url}'")
+    )
+    session._exit_stack = stack  # an open connection whose close fails
+    lines = []
+    sink = logger.add(lambda message: lines.append(str(message)), level="WARNING")
+    try:
+        await session.close()
+    finally:
+        logger.remove(sink)
+    (line,) = [ln for ln in lines if "Error closing MCP session" in ln]
+    assert "https://mcp.example.com" in line and "connection reset" in line, line
+    # red today: the close error repeats the whole URL
+    assert KEYED_PATH not in line and KEYED_QUERY not in line, line
+
+
 async def test_mcp_flag_off_client_is_the_one_pipecat_built(monkeypatch, mcp_server):
     monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
     built = []

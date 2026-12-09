@@ -2,6 +2,8 @@ import json
 import logging
 import re
 
+import httpx
+import httpx2
 import pytest
 from loguru import logger
 
@@ -292,7 +294,14 @@ def real_logging(monkeypatch):
     saved_root = (root.handlers[:], root.level)
     saved_named = {
         name: (lg.handlers[:], lg.level, lg.propagate)
-        for name in ("uvicorn", "uvicorn.error", "uvicorn.access", "mcp")
+        for name in (
+            "uvicorn",
+            "uvicorn.error",
+            "uvicorn.access",
+            "mcp",
+            "httpx",
+            "httpx2",
+        )
         for lg in [logging.getLogger(name)]
     }
 
@@ -383,6 +392,29 @@ def test_secret_set_is_computed_once_at_setup(capsys, monkeypatch, real_logging)
     assert "canary-secret-xyz" not in out
     assert out.count("<redacted:secret>") == 5
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("client", [httpx, httpx2])
+def test_http_client_request_lines_never_reach_the_log(
+    capsys, monkeypatch, real_logging, client
+):
+    """VOZ-N0-44 (e6311ff9cc3c): httpx logs every request at INFO with its whole URL, a key in the path included."""
+    monkeypatch.setattr(logging_config, "SERIALIZE_LOG_OUTPUT", False)
+    monkeypatch.setattr(logging_config, "LOG_LEVEL", "INFO")  # the cell's level
+    logging_config.setup_logging()
+    request_log = client._client.logger  # where the library writes "HTTP Request: ..."
+    # alembic's fileConfig (run by the DB fixtures) disables every logger that already exists.
+    monkeypatch.setattr(request_log, "disabled", False)
+    request_log.info(
+        'HTTP Request: GET https://api.example.com/v1/PATHKEY123/x "HTTP/1.1 200 OK"'
+    )
+    request_log.warning("http client warning still reaches the log")
+    logger.complete()
+
+    out = capsys.readouterr().out
+    assert "http client warning still reaches the log" in out, out
+    # red today: basicConfig(level=INFO) lets the request line through
+    assert "PATHKEY123" not in out, (request_log.name, out)
 
 
 def _token(monkeypatch, key_id="k1", plaintext=b"canary-plaintext"):

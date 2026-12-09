@@ -17,6 +17,7 @@ from api.errors.failure import (
     failure_metadata_for_processor,
     log_failure,
     mark_failure_reported,
+    origins_only,
     redact_failure_message,
 )
 from api.services.configuration.registry import REGISTRY, ServiceType
@@ -507,3 +508,22 @@ def test_marking_an_exception_that_rejects_attributes_is_survivable():
 
     # Losing the mark costs a duplicate line; it must never raise.
     assert failure_already_reported(exc) is False
+
+
+def test_origins_only_cuts_every_url_to_its_origin():
+    text = (
+        "connect failed for url 'https://mcp.example.com/s/PATHKEY1/mcp?access_key=AK1' "
+        "after wss://voice.example.com:8443/v1/PATHKEY2/stream and http://[::1]:9000/x"
+    )
+    assert origins_only(text) == (
+        "connect failed for url 'https://mcp.example.com' "
+        "after wss://voice.example.com:8443 and http://[::1]:9000"
+    )
+    assert origins_only("no url here") == "no url here"
+    # What sticks to the URL stays (B15): the URL ends at ")", "," or ";" too.
+    assert origins_only("url=https://h.example.com/KEY,status=500") == (
+        "url=https://h.example.com,status=500"
+    )
+    assert origins_only("(see https://h.example.com/KEY); retrying") == (
+        "(see https://h.example.com); retrying"
+    )

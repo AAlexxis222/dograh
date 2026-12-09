@@ -12,7 +12,7 @@ from api.db.models import (
     WorkflowModel,
     WorkflowRunModel,
 )
-from api.errors.failure import ErrorType
+from api.errors.failure import ErrorType, url_origin
 from api.services.workflow.dto import WebhookNodeData
 from api.tasks.run_integrations import (
     _build_render_context,
@@ -22,7 +22,6 @@ from api.tasks.run_integrations import (
 from api.tasks.webhook_delivery import (
     _log_webhook_request,
     _redact_webhook_value,
-    _safe_webhook_url,
     deliver_webhook,
 )
 
@@ -457,8 +456,8 @@ def test_webhook_request_log_redacts_url_values_regardless_of_field_name():
     }
 
 
-def test_safe_webhook_url_logs_only_origin():
-    safe = _safe_webhook_url(
+def test_url_origin_logs_only_origin():
+    safe = url_origin(
         "https://user:password@example.com:8443/credential-path-secret-ABC123"
         "?token=abc&source=crm#fragment"
     )

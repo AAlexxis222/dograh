@@ -15,7 +15,7 @@ from api.errors.failure import (
     classify_exception,
     classify_http_response,
     log_failure,
-    redact_failure_message,
+    url_origin,
 )
 from api.services.configuration.masking import mask_key
 from api.services.security.egress_guard import ToolUrlBlocked, guard_egress
@@ -506,7 +506,7 @@ async def execute_http_tool(
 
     logger.info(
         f"Executing custom tool '{tool.name}' ({tool.tool_uuid}): "
-        f"{method} {redact_failure_message(url)}"
+        f"{method} {url_origin(url)}"
     )
     if preset_arguments:
         logger.debug(

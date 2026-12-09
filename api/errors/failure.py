@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from loguru import logger
@@ -122,6 +123,31 @@ def redact_failure_message(message: object) -> str:
     if len(value) > _MAX_MESSAGE_LENGTH:
         value = f"{value[:_MAX_MESSAGE_LENGTH]}…"
     return value
+
+
+# A URL ends at whitespace, a quote, "<", ">", ")", "," or ";": what sticks to it in a message stays (B15).
+_URL_IN_TEXT_RE = re.compile(r"(?i)\b(?:https?|wss?)://[^\s'\"<>),;]+")
+
+
+def url_origin(url: object) -> str:
+    """Only scheme://host[:port] of url: a key in its path or query never reaches a log."""
+    try:
+        parsed = urlsplit(url)
+        hostname = parsed.hostname or ""
+        if not parsed.scheme or not hostname:
+            return "[REDACTED]"
+        if ":" in hostname:
+            hostname = f"[{hostname}]"
+        if parsed.port is not None:
+            hostname = f"{hostname}:{parsed.port}"
+        return urlunsplit((parsed.scheme, hostname, "", "", ""))
+    except (TypeError, ValueError):
+        return "[REDACTED]"
+
+
+def origins_only(text: str) -> str:
+    """text with every http(s)/ws(s) URL in it cut to its origin (an error message may repeat a tenant URL)."""
+    return _URL_IN_TEXT_RE.sub(lambda match: url_origin(match.group(0)), text)
 
 
 def _enum_value(value: object) -> str:

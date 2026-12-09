@@ -18,7 +18,7 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 import httpx
 from loguru import logger
@@ -34,6 +34,7 @@ from api.errors.failure import (
     classify_exception,
     classify_http_response,
     log_failure,
+    url_origin,
 )
 from api.services.security.egress_guard import EgressBlocked, RefusalKind, guard_egress
 from api.tasks.function_names import FunctionNames
@@ -105,22 +106,6 @@ def _redact_webhook_value(value: Any) -> Any:
     return value
 
 
-def _safe_webhook_url(url: str) -> str:
-    """Return only the URL origin so path-based credentials cannot reach logs."""
-    try:
-        parsed = urlsplit(url)
-        hostname = parsed.hostname or ""
-        if not parsed.scheme or not hostname:
-            return _REDACTED
-        if ":" in hostname:
-            hostname = f"[{hostname}]"
-        if parsed.port is not None:
-            hostname = f"{hostname}:{parsed.port}"
-        return urlunsplit((parsed.scheme, hostname, "", "", ""))
-    except (TypeError, ValueError):
-        return _REDACTED
-
-
 def _log_webhook_request(
     delivery: WebhookDeliveryModel,
     *,
@@ -145,7 +130,7 @@ def _log_webhook_request(
     }
     request_data = {
         "method": method,
-        "url": _safe_webhook_url(delivery.endpoint_url),
+        "url": url_origin(delivery.endpoint_url),
         "headers": safe_headers,
         "payload": (
             _redact_webhook_value(delivery.payload)

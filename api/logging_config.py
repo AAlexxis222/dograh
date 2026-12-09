@@ -176,7 +176,10 @@ def setup_logging():
         logging_logger.setLevel(logging.INFO)
         logging_logger.propagate = False
 
-    # MCP SDK logs a line per request lifecycle event; child loggers inherit.
-    logging.getLogger("mcp").setLevel(logging.WARNING)
+    # Library loggers kept at WARNING: the MCP SDK logs a line per request lifecycle event, and httpx/httpx2 log
+    # every request at INFO with its whole URL, a tenant key in the path included (VOZ-N0-44). Failures still
+    # reach the log through the callers' own lines. Child loggers inherit.
+    for library in ("mcp", "httpx", "httpx2"):
+        logging.getLogger(library).setLevel(logging.WARNING)
 
     _logging_initialized = True
