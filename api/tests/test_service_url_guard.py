@@ -1134,6 +1134,57 @@ async def test_azure_realtime_connects_to_the_checked_address(enforced, monkeypa
     assert connect.call_args.kwargs.get("proxy", "unset") is None
 
 
+# review r1 c6607b56b01c: the rest of the pinned copy of pipecat's connect body
+
+
+async def _pinned_azure_realtime(monkeypatch, connect):
+    monkeypatch.setattr(
+        "pipecat.services.azure.realtime.llm.websocket_connect", connect
+    )
+    return await build_resolving_service_hosts(
+        create_realtime_llm_service, REALTIME_CASES["realtime.azure_realtime"], AUDIO
+    )
+
+
+async def test_the_pinned_azure_connect_starts_the_receive_task(enforced, monkeypatch):
+    service = await _pinned_azure_realtime(monkeypatch, AsyncMock())
+    receiving = object()
+    service._receive_task_handler = MagicMock(return_value=receiving)
+    service.create_task = MagicMock()
+    await service._connect()
+    service.create_task.assert_called_once_with(receiving)
+    assert service._receive_task is service.create_task.return_value
+
+
+@pytest.mark.parametrize(
+    "token, headers",
+    [(None, {"api-key": "test-key"}), ("tok", {"Authorization": "Bearer tok"})],
+    ids=["api-key", "token-provider"],
+)
+async def test_the_pinned_azure_connect_authenticates_as_pipecat_does(
+    enforced, monkeypatch, token, headers
+):
+    connect = AsyncMock()
+    service = await _pinned_azure_realtime(monkeypatch, connect)
+    service._token_provider = AsyncMock(return_value=token) if token else None
+    service.create_task = MagicMock(side_effect=lambda coroutine: coroutine.close())
+    await service._connect()
+    assert connect.call_args.kwargs["additional_headers"] == headers
+
+
+async def test_a_failed_pinned_azure_connect_is_reported_and_leaves_no_socket(
+    enforced, monkeypatch
+):
+    refused = OSError("connection refused")
+    service = await _pinned_azure_realtime(monkeypatch, AsyncMock(side_effect=refused))
+    service.push_error = AsyncMock()
+    await service._connect()
+    service.push_error.assert_awaited_once_with(
+        error_msg=f"initialization error: {refused}", exception=refused
+    )
+    assert service._websocket is None
+
+
 # sha256 of pipecat's AzureRealtimeLLMService._connect at the pinned pipecat: the pinned branch of
 # DograhAzureRealtimeLLMService._connect is a copy of that body.
 _PIPECAT_AZURE_CONNECT_SHA256 = (
