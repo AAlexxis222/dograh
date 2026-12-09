@@ -19,6 +19,7 @@ from api.services.configuration.client_urls import (
     SERVICE_URL_FIELDS,
     deepgram_client_url,
     service_client_url,
+    validate_deepgram_nova_url,
 )
 from api.services.configuration.options import DEEPGRAM_FLUX_MODELS
 from api.services.configuration.registry import (
@@ -27,7 +28,6 @@ from api.services.configuration.registry import (
     ServiceProviders,
 )
 from api.services.mps_service_key_client import mps_service_key_client
-from api.services.pipecat.service_urls import validate_deepgram_nova_url
 from api.services.security.egress_guard import EgressTarget, check_service_url
 
 AuthContext = TypedDict(

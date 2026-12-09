@@ -2,13 +2,18 @@
 
 Only the Deepgram and ElevenLabs clients normalise what they are given; every other provider hands the stored value
 to its SDK as is. The service URL guard judges the exact string the client uses, so the factory and the
-configuration validator both pass these functions' output to it (``service_client_url``).
+configuration validator both pass these functions' output to it (``service_client_url``). The Deepgram Nova host rule lives here for the same reason: both apply it.
 """
 
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urlparse, urlsplit, urlunparse
 
-from api.services.configuration.options import DEEPGRAM_DEFAULT_BASE_URL
+from api.services.configuration.options import (
+    DEEPGRAM_BASE_URLS,
+    DEEPGRAM_DEFAULT_BASE_URL,
+)
 from api.services.configuration.registry import ServiceProviders
+from api.services.security.egress_flag import url_guard_enforced
+from api.services.security.egress_guard import EgressBlocked
 
 # The fields of a service config section that hold a URL the tenant set.
 SERVICE_URL_FIELDS = ("base_url", "endpoint")
@@ -26,6 +31,41 @@ def deepgram_client_url(base_url: str) -> str:
     if "://" not in base_url:
         base_url = f"https://{base_url}"
     return base_url.rstrip("/")
+
+
+DEEPGRAM_NOVA_HOST_REFUSAL = (
+    "a Deepgram Nova model cannot be pinned to the checked address, so in a cell it connects only to "
+    "Deepgram's own hosts over https on the default port"
+)
+_DEEPGRAM_NOVA_HINT = (
+    f"leave base_url blank or use one of {', '.join(DEEPGRAM_BASE_URLS)}; "
+    "a proxy or another host works only with a Flux model"
+)
+_DEEPGRAM_HOSTS = frozenset(urlsplit(url).hostname for url in DEEPGRAM_BASE_URLS)
+
+
+def validate_deepgram_nova_url(base_url: str) -> None:
+    """In a cell, a Nova model's ``base_url`` may only be one of Deepgram's own hosts (https, default port).
+
+    pipecat builds the Deepgram SDK client without a place to inject a transport, so the connection cannot be pinned
+    to the address the guard checked; limiting the host is what is left. Expects the normalised URL of
+    :func:`deepgram_client_url`. Looks nothing up. With the guard off it does nothing.
+    """
+    if not url_guard_enforced():
+        return
+    parts = urlsplit(base_url)
+    if (
+        parts.scheme == "https"
+        and parts.hostname in _DEEPGRAM_HOSTS
+        and parts.port in (None, 443)
+    ):
+        return
+    raise EgressBlocked(
+        parts.hostname or "(none)",
+        DEEPGRAM_NOVA_HOST_REFUSAL,
+        field="base_url",
+        hint=_DEEPGRAM_NOVA_HINT,
+    )
 
 
 def elevenlabs_websocket_url(base_url: str) -> str:

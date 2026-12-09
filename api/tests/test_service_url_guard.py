@@ -22,6 +22,7 @@ from pipecat.services.huggingface.llm import HuggingFaceLLMService
 from pipecat.utils.run_context import run_id_var
 
 from api.services.configuration.check_validity import UserConfigurationValidator
+from api.services.configuration.client_urls import DEEPGRAM_NOVA_HOST_REFUSAL
 from api.services.configuration.options import DEEPGRAM_BASE_URLS
 from api.services.configuration.registry import (
     DeepgramSTTConfiguration,
@@ -46,7 +47,6 @@ from api.services.pipecat.service_factory import (
     create_stt_service,
     create_tts_service,
 )
-from api.services.pipecat.service_urls import DEEPGRAM_NOVA_HOST_REFUSAL
 from api.services.security import egress_clients, egress_guard
 from api.services.security.egress_guard import (
     EgressBlocked,
