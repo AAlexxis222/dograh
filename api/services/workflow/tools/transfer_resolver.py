@@ -69,45 +69,6 @@ def _base_timeout(config: dict[str, Any]) -> int:
     return min(max(timeout_int, 5), 120)
 
 
-_SENSITIVE_LOG_KEY_PARTS = (
-    "authorization",
-    "auth",
-    "card",
-    "destination",
-    "email",
-    "password",
-    "phone",
-    "secret",
-    "ssn",
-    "token",
-)
-
-
-def _safe_log_value(key: str, value: Any) -> Any:
-    key_lower = key.lower()
-    if any(part in key_lower for part in _SENSITIVE_LOG_KEY_PARTS):
-        return "<redacted>"
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    if isinstance(value, str):
-        stripped = value.strip()
-        if len(stripped) > 80:
-            return f"{stripped[:77]}..."
-        return stripped
-    if isinstance(value, list):
-        return f"<array:{len(value)}>"
-    if isinstance(value, dict):
-        return f"<object:{len(value)}>"
-    return f"<{type(value).__name__}>"
-
-
-def _safe_log_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    return {
-        str(key): _safe_log_value(str(key), value)
-        for key, value in (data or {}).items()
-    }
-
-
 def _resolve_static_transfer(
     config: dict[str, Any],
     call_context_vars: Optional[Dict[str, Any]],
@@ -321,11 +282,11 @@ async def _execute_http_resolver(
     body = resolved_arguments
 
     timeout_seconds = float(resolver.get("timeout_ms", 3000)) / 1000.0
+    # Names only, at every level: the values come from the caller and the call context (RUL-r1-2).
     logger.debug(
         "Transfer resolver request prepared "
         f"resolution_id={resolution_id} method={method} "
-        f"argument_keys={list(resolved_arguments.keys())} "
-        f"arguments={_safe_log_dict(resolved_arguments)}"
+        f"argument_keys={list(resolved_arguments.keys())}"
     )
 
     try:
