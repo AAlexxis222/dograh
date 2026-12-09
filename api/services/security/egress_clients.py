@@ -60,7 +60,7 @@ _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 async def _refuse_redirects(
     request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType
 ) -> aiohttp.ClientResponse:
-    """Session middleware of every PBX session: a redirect goes to a URL the guard has not checked, so it is an error.
+    """Session middleware of every checked session: a redirect goes to a URL the guard has not checked, so it is an error.
 
     A resolver alone does not stop it (an IP literal bypasses the resolver, and the same host on another port passes
     it), and aiohttp has no per-session switch to turn redirects off.

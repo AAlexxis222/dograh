@@ -1154,7 +1154,10 @@ async def test_minimax_tts_session_is_pinned(enforced):
     await _assert_session_pinned(service._session, "api.minimax.io")
 
 
-async def test_minimax_tts_session_is_todays_plain_session_with_the_guard_off():
+async def test_minimax_tts_session_is_todays_plain_session_with_the_guard_off(
+    monkeypatch,
+):
+    monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
     build, args, kwargs = FACTORY_CASES["tts.minimax/default"]
     service = build(*args, **kwargs)
     try:
