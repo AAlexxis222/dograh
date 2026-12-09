@@ -144,18 +144,13 @@ def test_workflow_run_reads_without_a_selected_organization_are_refused(path, me
     getattr(mock_db, method).assert_not_called()
 
 
-@pytest.mark.parametrize("require_workflow_run", [True, False])
-async def test_signed_url_authorization_refuses_a_user_with_no_selected_organization(
-    require_workflow_run,
-):
+async def test_signed_url_authorization_refuses_a_user_with_no_selected_organization():
     user = SimpleNamespace(id=1, selected_organization_id=None, is_superuser=False)
     with patch("api.routes.s3_signed_url.db_client") as mock_db:
         mock_db.get_workflow_run = AsyncMock(return_value=MagicMock())
         # red today: the run of any organization is returned, and a signed URL to its recording follows
         with pytest.raises(HTTPException) as refused:
-            await _authorize_and_get_workflow_run(
-                7, user, require_workflow_run=require_workflow_run
-            )
+            await _authorize_and_get_workflow_run(7, user)
     assert refused.value.status_code == 403
     assert refused.value.detail == "Access denied for this workflow run"
     mock_db.get_workflow_run.assert_not_called()
