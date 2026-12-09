@@ -164,3 +164,24 @@ async def test_knowledge_base_retrieval_logs_the_query_length_not_its_text():
     # the success line: the error path would log neither the query nor its length
     assert f"query_chars={len(query)}" in text, text
     assert "Ada Lovelace" not in text, text  # red today: query='refund policy ...'
+
+
+async def test_end_call_logs_that_a_reason_was_given_not_its_text():
+    """bff662a714e1: the LLM-written end-call reason went to INFO verbatim."""
+    reason = "caller Ada Lovelace (ada@example.com) asked to cancel"
+    engine = MagicMock()
+    engine._gathered_context = {}
+    engine.end_call_with_reason = AsyncMock()
+    tool = SimpleNamespace(definition={"config": {"endCallReason": True}})
+    handler = CustomToolManager(engine)._create_end_call_handler(tool, "end_call")
+
+    text = await _logged_by(
+        handler(
+            SimpleNamespace(arguments={"reason": reason}, result_callback=AsyncMock())
+        )
+    )
+
+    engine.set_call_disposition.assert_called_once_with(reason)
+    assert f"reason_chars={len(reason)}" in text, text
+    # red today: "End call reason: caller Ada Lovelace (ada@example.com) ..."
+    assert "Ada Lovelace" not in text and "ada@example.com" not in text, text
