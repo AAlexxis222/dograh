@@ -66,9 +66,7 @@ class OpenAIEmbeddingService(BaseEmbeddingService):
                 client_kwargs["base_url"] = base_url
             if default_headers:
                 client_kwargs["default_headers"] = default_headers
-            self.client = AsyncOpenAI(**client_kwargs)
-            if target.address:
-                self.client = self.client.copy(http_client=target.httpx2_client())
+            self.client = target.pin_openai_sdk(AsyncOpenAI(**client_kwargs))
             logger.info(f"OpenAI embedding service initialized with model: {model_id}")
         else:
             self.client = None

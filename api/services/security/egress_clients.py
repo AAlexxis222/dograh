@@ -182,6 +182,15 @@ class EgressTarget:
             **kwargs,
         )
 
+    def pin_openai_sdk(
+        self, client: Any, *, limits: httpx2.Limits | None = None
+    ) -> Any:
+        """An OpenAI SDK client on the checked address: guard off, the same client; pinned, a copy on the pinned
+        httpx2 client (``limits`` as in :meth:`httpx2_client`)."""
+        if self.address is None:
+            return client
+        return client.copy(http_client=self.httpx2_client(limits=limits))
+
     def aiohttp_session(self, **kwargs: Any) -> aiohttp.ClientSession:
         """An aiohttp session to a checked endpoint (a PBX, a service provider) that follows no redirect. Guard off:
         the caller's arguments plus that refusal. Pinned: also connects to the checked address (the name stays in
