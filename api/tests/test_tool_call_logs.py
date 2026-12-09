@@ -16,6 +16,7 @@ import httpx
 import pytest
 from loguru import logger
 
+from api.services.workflow.pipecat_engine import PipecatEngine
 from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
 from api.services.workflow.tools import knowledge_base, transfer_resolver
 
@@ -214,3 +215,23 @@ async def test_transfer_resolver_logs_argument_names_not_values_even_at_debug():
     assert "caller_name" in text and "customer_number" in text, text
     # red today: arguments={'caller_name': 'Ada Lovelace', 'customer_number': 'ORDER-4471-XYZ'}
     assert "Ada Lovelace" not in text and "ORDER-4471-XYZ" not in text, text
+
+
+async def test_knowledge_base_call_with_a_payload_that_is_not_a_mapping_still_answers():
+    """d9cc77277cc4: the except handler read a name bound only inside the try."""
+    agent = MagicMock()
+    agent.bind_tool = lambda engine, function: function
+    await PipecatEngine._register_knowledge_base_function(
+        MagicMock(), ["doc-1"], agent=agent
+    )
+    handler = agent.llm.register_function.call_args.args[1]
+    result_callback = AsyncMock()
+
+    # red today: UnboundLocalError escapes and result_callback is never called
+    await handler(
+        SimpleNamespace(arguments=["Ada Lovelace"], result_callback=result_callback)
+    )
+
+    (result,) = result_callback.await_args.args
+    assert (result["chunks"], result["query"], result["total_results"]) == ([], "", 0)
+    assert "error" in result
