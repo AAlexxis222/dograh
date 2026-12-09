@@ -3,6 +3,7 @@
 import asyncio
 import concurrent.futures
 import contextlib
+import hashlib
 import inspect
 import socket
 import threading
@@ -18,6 +19,7 @@ import openai
 import pytest
 import websockets.asyncio.client
 from fastapi import HTTPException
+from pipecat.services.azure.realtime.llm import AzureRealtimeLLMService
 from pipecat.services.huggingface.llm import HuggingFaceLLMService
 from pipecat.utils.run_context import run_id_var
 
@@ -1114,6 +1116,22 @@ async def test_azure_realtime_connects_to_the_checked_address(enforced, monkeypa
     await service._connect()
     assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
     assert connect.call_args.kwargs.get("proxy", "unset") is None
+
+
+# sha256 of pipecat's AzureRealtimeLLMService._connect at the pinned pipecat: the pinned branch of
+# DograhAzureRealtimeLLMService._connect is a copy of that body.
+_PIPECAT_AZURE_CONNECT_SHA256 = (
+    "6fd9337cf8e488d06a18384323e90856cc1faab001e5f2a422d692405af5b5c5"
+)
+
+
+def test_the_pinned_azure_connect_copies_the_current_pipecat_body():
+    source = inspect.getsource(AzureRealtimeLLMService._connect)
+    digest = hashlib.sha256(source.encode()).hexdigest()
+    assert digest == _PIPECAT_AZURE_CONNECT_SHA256, (
+        "pipecat's AzureRealtimeLLMService._connect changed: re-sync the pinned copy in "
+        "api/services/pipecat/realtime/azure_realtime.py, then update _PIPECAT_AZURE_CONNECT_SHA256"
+    )
 
 
 def _flux_service(*, with_ctor_url: bool):
