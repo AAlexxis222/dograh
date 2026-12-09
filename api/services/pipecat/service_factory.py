@@ -53,7 +53,7 @@ from api.services.pipecat.openai_llm import (
     build_openai_llm,
     openai_chat_inputs,
 )
-from api.services.pipecat.pinned_clients import pin_openai_client
+from api.services.pipecat.pinned_clients import pin_openai_client, pin_websocket
 from api.services.pipecat.realtime.azure_realtime import DograhAzureRealtimeLLMService
 from api.services.pipecat.realtime.gemini_live import DograhGeminiLiveLLMService
 from api.services.pipecat.realtime.gemini_live_vertex import (
@@ -532,7 +532,9 @@ def create_stt_service(
     # has that the configured region was the one actually used - but it is one
     # fact about one service, so it belongs on one line.
     is_deepgram = user_config.stt.provider == ServiceProviders.DEEPGRAM.value
-    dg_base_url = deepgram_base_url(user_config.stt) if is_deepgram else None
+    dg_base_url, dg_target = (
+        deepgram_base_url(user_config.stt) if is_deepgram else (None, EgressTarget())
+    )
     endpoint = dg_base_url
     if is_deepgram:
         plan = tuning_for(tuning, "stt", ServiceProviders.DEEPGRAM.value)
@@ -540,7 +542,10 @@ def create_stt_service(
             # Flux connects to a tuned ctor.url instead of the regional host.
             endpoint = plan.ctor.get("url", dg_base_url)
             if "url" in plan.ctor:
-                validate_deepgram_url(plan.ctor["url"], "stt.deepgram.ctor.url")
+                # The socket opens on the tuned URL, so that is the host to pin to.
+                dg_target = validate_deepgram_url(
+                    plan.ctor["url"], "stt.deepgram.ctor.url"
+                )
 
     logger.info(
         f"Creating STT service: provider={user_config.stt.provider}, "
@@ -586,19 +591,22 @@ def create_stt_service(
                 settings.language_hints = [
                     _as_language(h) for h in settings.language_hints
                 ]
-            return DeepgramFluxSTTService(
-                api_key=user_config.stt.api_key,
-                settings=settings,
-                should_interrupt=False,  # Let UserAggregator take care of sending InterruptionFrame
-                sample_rate=audio_config.transport_in_sample_rate,
-                # Flux takes a fully-qualified socket URL, not a host. A tuned
-                # ctor.url (validated above) overrides the regional default.
-                **_with_deepgram_privacy(
-                    {
-                        "url": deepgram_websocket_url(dg_base_url, "/v2/listen"),
-                        **plan.ctor,
-                    }
+            return pin_websocket(
+                DeepgramFluxSTTService(
+                    api_key=user_config.stt.api_key,
+                    settings=settings,
+                    should_interrupt=False,  # Let UserAggregator take care of sending InterruptionFrame
+                    sample_rate=audio_config.transport_in_sample_rate,
+                    # Flux takes a fully-qualified socket URL, not a host. A tuned
+                    # ctor.url (validated above) overrides the regional default.
+                    **_with_deepgram_privacy(
+                        {
+                            "url": deepgram_websocket_url(dg_base_url, "/v2/listen"),
+                            **plan.ctor,
+                        }
+                    ),
                 ),
+                dg_target,
             )
 
         # Other models than flux
@@ -644,6 +652,7 @@ def create_stt_service(
     elif user_config.stt.provider == ServiceProviders.OPENAI.value:
         plan = tuning_for(tuning, "stt", ServiceProviders.OPENAI.value)
         kwargs = {}
+        target = EgressTarget()
         base_url = getattr(user_config.stt, "base_url", None)
         settings_kwargs = {"model": user_config.stt.model}
         # Both OpenAI STT services seed English (openai/stt.py:120,313), so
@@ -664,17 +673,19 @@ def create_stt_service(
             # local VAD, and who owns the turn is the turn PR's subject.
             if base_url:
                 kwargs["base_url"] = _openai_realtime_stt_base_url(base_url)
-                validate_runtime_service_url(kwargs["base_url"], "base_url")
-            return OpenAIRealtimeSTTService(
-                api_key=user_config.stt.api_key,
-                settings=build_settings(
-                    OpenAIRealtimeSTTSettings, settings_kwargs, plan
+                target = validate_runtime_service_url(kwargs["base_url"], "base_url")
+            return pin_websocket(
+                OpenAIRealtimeSTTService(
+                    api_key=user_config.stt.api_key,
+                    settings=build_settings(
+                        OpenAIRealtimeSTTSettings, settings_kwargs, plan
+                    ),
+                    turn_detection=False,
+                    should_interrupt=False,
+                    **kwargs,
                 ),
-                turn_detection=False,
-                should_interrupt=False,
-                **kwargs,
+                target,
             )
-        target = EgressTarget()
         if base_url:
             target = validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
@@ -1031,7 +1042,7 @@ def create_stt_service(
 
         elevenlabs_host = elevenlabs_realtime_stt_host(user_config.stt.base_url)
         # The client connects to wss://{host}: that is the URL the guard judges.
-        validate_runtime_service_url(
+        target = validate_runtime_service_url(
             service_client_url(
                 user_config.stt.provider, "stt", user_config.stt.base_url
             ),
@@ -1053,14 +1064,17 @@ def create_stt_service(
             plan,
         )
 
-        return ElevenLabsRealtimeSTTService(
-            api_key=user_config.stt.api_key,
-            base_url=elevenlabs_host,
-            commit_strategy=commit_strategy,
-            settings=settings,
-            should_interrupt=False,
-            sample_rate=audio_config.transport_in_sample_rate,
-            **ctor,
+        return pin_websocket(
+            ElevenLabsRealtimeSTTService(
+                api_key=user_config.stt.api_key,
+                base_url=elevenlabs_host,
+                commit_strategy=commit_strategy,
+                settings=settings,
+                should_interrupt=False,
+                sample_rate=audio_config.transport_in_sample_rate,
+                **ctor,
+            ),
+            target,
         )
     else:
         raise HTTPException(
@@ -1093,7 +1107,9 @@ def create_tts_service(
     # sent for speaking is drawn from the conversation - so the endpoint is
     # resolved up front and reported on the creation line.
     is_deepgram = user_config.tts.provider == ServiceProviders.DEEPGRAM.value
-    dg_base_url = deepgram_base_url(user_config.tts) if is_deepgram else None
+    dg_base_url, dg_target = (
+        deepgram_base_url(user_config.tts) if is_deepgram else (None, EgressTarget())
+    )
 
     logger.info(
         f"Creating TTS service: provider={user_config.tts.provider}, "
@@ -1119,16 +1135,19 @@ def create_tts_service(
     }
     if is_deepgram:
         plan = tuning_for(tuning, "tts", ServiceProviders.DEEPGRAM.value)
-        return DeepgramTTSService(
-            api_key=user_config.tts.api_key,
-            # Wants wss://host with no path; it appends /v1/speak itself.
-            base_url=deepgram_websocket_url(dg_base_url),
-            settings=build_settings(
-                DeepgramTTSSettings, {"voice": user_config.tts.voice}, plan
+        return pin_websocket(
+            DeepgramTTSService(
+                api_key=user_config.tts.api_key,
+                # Wants wss://host with no path; it appends /v1/speak itself.
+                base_url=deepgram_websocket_url(dg_base_url),
+                settings=build_settings(
+                    DeepgramTTSSettings, {"voice": user_config.tts.voice}, plan
+                ),
+                text_filters=[xml_function_tag_filter],
+                skip_aggregator_types=["recording_router", "recording"],
+                **_with_deepgram_privacy(silence),
             ),
-            text_filters=[xml_function_tag_filter],
-            skip_aggregator_types=["recording_router", "recording"],
-            **_with_deepgram_privacy(silence),
+            dg_target,
         )
     elif user_config.tts.provider == ServiceProviders.OPENAI.value:
         kwargs = {}
@@ -1192,7 +1211,7 @@ def create_tts_service(
         # STT uses the same normalization before adapting it to Pipecat's
         # scheme-less base_url contract.
         elevenlabs_url = elevenlabs_websocket_url(user_config.tts.base_url)
-        validate_runtime_service_url(elevenlabs_url, "base_url")
+        target = validate_runtime_service_url(elevenlabs_url, "base_url")
         plan = tuning_for(tuning, "tts", ServiceProviders.ELEVENLABS.value)
         settings = build_settings(
             ElevenLabsTTSSettings,
@@ -1210,14 +1229,17 @@ def create_tts_service(
             ctor["auto_mode"] = plan.ctor["auto_mode"]
         if "enable_ssml_parsing" in plan.ctor:
             ctor["enable_ssml_parsing"] = plan.ctor["enable_ssml_parsing"]
-        return ElevenLabsTTSService(
-            api_key=user_config.tts.api_key,
-            url=elevenlabs_url,
-            settings=settings,
-            text_filters=[xml_function_tag_filter],
-            skip_aggregator_types=["recording_router", "recording"],
-            **silence,
-            **ctor,
+        return pin_websocket(
+            ElevenLabsTTSService(
+                api_key=user_config.tts.api_key,
+                url=elevenlabs_url,
+                settings=settings,
+                text_filters=[xml_function_tag_filter],
+                skip_aggregator_types=["recording_router", "recording"],
+                **silence,
+                **ctor,
+            ),
+            target,
         )
     elif user_config.tts.provider == ServiceProviders.CARTESIA.value:
         speed = getattr(user_config.tts, "speed", None)
@@ -2104,7 +2126,7 @@ def create_realtime_llm_service(
                 status_code=400,
                 detail="Azure Realtime requires an endpoint.",
             )
-        validate_runtime_service_url(endpoint, "endpoint")
+        target = validate_runtime_service_url(endpoint, "endpoint")
         api_version = getattr(realtime_config, "api_version", None) or "v1"
         parsed_endpoint = urlparse(endpoint)
         if api_version == "v1":
@@ -2140,7 +2162,7 @@ def create_realtime_llm_service(
         _apply_realtime_fields(
             session_properties, provider, plan, _OPENAI_REALTIME_WRAPPERS
         )
-        return DograhAzureRealtimeLLMService(
+        service = DograhAzureRealtimeLLMService(
             api_key=api_key,
             base_url=wss_url,
             settings=AzureRealtimeLLMSettings(
@@ -2148,6 +2170,9 @@ def create_realtime_llm_service(
                 session_properties=session_properties,
             ),
         )
+        if target.address:
+            service._egress_target = target
+        return service
     else:
         raise HTTPException(
             status_code=400, detail=f"Invalid realtime LLM provider {provider}"

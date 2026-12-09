@@ -13,24 +13,27 @@ def validate_runtime_service_url(url: str, field_name: str) -> EgressTarget:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
 
-def validate_deepgram_url(url: str, field_name: str) -> None:
-    """The runtime URL check, and the URL may not carry its own ``mip_opt_out``.
+def validate_deepgram_url(url: str, field_name: str) -> EgressTarget:
+    """The runtime URL check (its target is returned), and the URL may not carry its own ``mip_opt_out``.
 
     pipecat appends its query after the given URL (deepgram/flux/stt.py:299),
     so a ``mip_opt_out`` already in it goes on the wire before the fixed
     ``true``. Other query parameters stay: a proxy URL may carry its own token.
     """
-    validate_runtime_service_url(url, field_name)
+    target = validate_runtime_service_url(url, field_name)
     query = parse_qsl(urlsplit(url).query, keep_blank_values=True)
     if any(name.lower() == "mip_opt_out" for name, _ in query):
         raise HTTPException(
             status_code=400,
             detail=f"{field_name} may not set mip_opt_out; the opt-out is fixed",
         )
+    return target
 
 
-def deepgram_base_url(service_config) -> str:
-    """Resolve the Deepgram endpoint for an STT or TTS config section.
+def deepgram_base_url(service_config) -> tuple[str, EgressTarget]:
+    """Resolve the Deepgram endpoint for an STT or TTS config section, with the target the guard checked.
+
+    The default host is not checked, so its target is empty (nothing to pin).
 
     Deepgram's regional hosts are the only thing that decides which
     jurisdiction processes the audio, so this is the single place the value is
@@ -40,9 +43,8 @@ def deepgram_base_url(service_config) -> str:
     # Blank is the default host, a bare host gets https (deepgram_client_url); the check judges that URL.
     base_url = deepgram_client_url(stored)
     if not stored.strip():
-        return base_url  # the default host: nobody configured it, nothing to check
-    validate_deepgram_url(base_url, "base_url")
-    return base_url
+        return base_url, EgressTarget()  # the default host: nobody configured it, nothing to check
+    return base_url, validate_deepgram_url(base_url, "base_url")
 
 
 def deepgram_websocket_url(base_url: str, path: str = "") -> str:

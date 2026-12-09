@@ -3,17 +3,19 @@
 import asyncio
 import concurrent.futures
 import contextlib
+import inspect
 import socket
 import threading
 import time
 from secrets import token_hex
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import httpx2
 import openai
 import pytest
+import websockets.asyncio.client
 from fastapi import HTTPException
 from pipecat.services.huggingface.llm import HuggingFaceLLMService
 from pipecat.utils.run_context import run_id_var
@@ -34,8 +36,10 @@ from api.services.gen_ai.embedding.azure_openai_service import (
 )
 from api.services.gen_ai.embedding.openai_service import OpenAIEmbeddingService
 from api.services.pipecat.audio_config import AudioConfig
+from api.services.pipecat.pinned_clients import WEBSOCKET_HOST_REFUSAL
 from api.services.pipecat.service_factory import (
     create_llm_service_from_provider,
+    create_realtime_llm_service,
     create_stt_service,
     create_tts_service,
 )
@@ -49,6 +53,8 @@ from api.services.security.egress_guard import (
     check_service_url,
     check_tool_url,
 )
+from api.tests.service_tuning._golden import REALTIME_CASES
+from api.tests.test_service_builds_resolve_off_the_loop import FACTORY_CASES
 
 PUBLIC_IP = "93.184.216.34"  # what conftest's public_dns resolves every name to
 IMDS = "http://169.254.169.254/latest/meta-data/"
@@ -994,3 +1000,112 @@ def test_pinned_transport_keeps_the_connection_limits(enforced, monkeypatch):
     assert [kwargs for kwargs in built if kwargs.get("limits") is _PIPECAT_LIMITS] == [
         {"trust_env": False, "limits": _PIPECAT_LIMITS}
     ]
+
+
+# --- part B: the websocket services, Flux and Azure realtime connect to the address the guard checked ---
+
+
+def _elevenlabs_tts_config():
+    return SimpleNamespace(
+        tts=SimpleNamespace(
+            provider=ServiceProviders.ELEVENLABS.value,
+            api_key=KEY,
+            model="eleven_flash_v2_5",
+            voice="voice-id",
+            speed=1.0,
+            base_url="https://el.example.com",
+        )
+    )
+
+
+async def test_websocket_service_connects_to_the_checked_address(enforced, monkeypatch):
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
+    # On the loop a cold host raises ServiceHostUnresolved: build the way the async callers do.
+    tts = await build_resolving_service_hosts(
+        create_tts_service, _elevenlabs_tts_config(), AUDIO
+    )
+    await tts._websocket_connect("wss://el.example.com/v1/text-to-speech/x/stream-input")
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
+    assert connect.call_args.kwargs.get("proxy", "unset") is None
+
+
+@pytest.mark.parametrize(
+    "case, uri",
+    [
+        ("stt.deepgram/flux-ctor-url", "wss://flux.example.com/v2/listen"),
+        ("tts.deepgram/base_url", "wss://api.eu.deepgram.com/v1/speak"),
+        ("stt.elevenlabs", "wss://api.elevenlabs.io/v1/speech-to-text/realtime"),
+        ("stt.openai/realtime", "wss://stt.example.com/v1/realtime"),
+    ],
+)
+async def test_websocket_services_connect_to_the_checked_address(
+    enforced, monkeypatch, case, uri
+):
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
+    build, args, kwargs = FACTORY_CASES[case]
+    service = await build_resolving_service_hosts(build, *args, **kwargs)
+    # OpenAI realtime STT hands the URI over as a keyword (openai/stt.py:566-567).
+    await service._websocket_connect(uri=uri)
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
+    assert connect.call_args.kwargs.get("proxy", "unset") is None
+    assert connect.call_args.args == (uri,)
+
+
+async def test_pinned_websocket_refuses_another_host(enforced, monkeypatch):
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
+    tts = await build_resolving_service_hosts(
+        create_tts_service, _elevenlabs_tts_config(), AUDIO
+    )
+    with pytest.raises(egress_guard.ToolUrlBlocked) as e:
+        await tts._websocket_connect("wss://other.example.com/x")
+    assert e.value.reason == WEBSOCKET_HOST_REFUSAL
+    assert e.value.where == "url host 'other.example.com'"
+    assert connect.await_count == 0
+
+
+async def test_azure_realtime_connects_to_the_checked_address(enforced, monkeypatch):
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.azure.realtime.llm.websocket_connect", connect)
+    service = await build_resolving_service_hosts(
+        create_realtime_llm_service, REALTIME_CASES["realtime.azure_realtime"], AUDIO
+    )
+    service.create_task = MagicMock(side_effect=lambda coroutine: coroutine.close())
+    await service._connect()
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
+    assert connect.call_args.kwargs.get("proxy", "unset") is None
+
+
+def _flux_service(*, with_ctor_url: bool):
+    build, args, kwargs = FACTORY_CASES["stt.deepgram/flux-ctor-url"]
+    if not with_ctor_url:
+        kwargs = {**kwargs, "tuning": None}
+    return build_resolving_service_hosts(build, *args, **kwargs)
+
+
+async def test_flux_is_pinned_to_the_tuned_ctor_url(enforced, monkeypatch):
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
+    flux = await _flux_service(with_ctor_url=True)
+    await flux._websocket_connect("wss://flux.example.com/v2/listen")
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
+    # the base URL's host is not the one the service was pinned to
+    with pytest.raises(egress_guard.ToolUrlBlocked):
+        await flux._websocket_connect("wss://api.eu.deepgram.com/v2/listen")
+
+
+async def test_flux_is_pinned_to_the_base_url_without_ctor_url(enforced, monkeypatch):
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
+    flux = await _flux_service(with_ctor_url=False)
+    await flux._websocket_connect("wss://api.eu.deepgram.com/v2/listen")
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
+    with pytest.raises(egress_guard.ToolUrlBlocked):
+        await flux._websocket_connect("wss://flux.example.com/v2/listen")
+
+
+def test_websockets_connect_takes_a_proxy_argument():
+    # pin_websocket passes proxy=None so an environment proxy cannot take the forced host
+    assert "proxy" in inspect.signature(websockets.asyncio.client.connect).parameters

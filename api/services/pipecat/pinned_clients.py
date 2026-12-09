@@ -5,9 +5,10 @@ connection it will use with one pinned to that address. The helpers run after th
 nothing up. With no address (the guard is off) the service is returned as built.
 """
 
+import httpx
 import httpx2
 
-from api.services.security.egress_guard import EgressTarget
+from api.services.security.egress_guard import EgressTarget, ToolUrlBlocked
 
 # Pipecat's own limits for the OpenAI SDK client (pipecat/services/openai/base_llm.py): a pinned client keeps them,
 # or a turn of the LLM would open a new connection after the library's 5 s idle expiry.
@@ -23,4 +24,31 @@ def pin_openai_client(service, target: EgressTarget):
     service._client = service._client.copy(
         http_client=target.httpx2_client(limits=_PIPECAT_LIMITS)
     )
+    return service
+
+WEBSOCKET_HOST_REFUSAL = "the socket URL's host is not the host the guard checked for this service"
+_WEBSOCKET_HOST_HINT = "the service opens sockets only on the host of its checked base_url or ctor.url; set the endpoint there"
+
+
+def pin_websocket(service, target: EgressTarget):
+    """Make the service's websocket connections go to the checked address; returns the service.
+
+    The service keeps its own connect method (close timeout, connection class), so the wrapper hands that method the
+    address as ``host=``: the URI keeps the name for Host, SNI and the certificate check. A URI on another host than
+    the checked one is refused before anything is called. ``proxy=None`` because an environment proxy would take the
+    forced host.
+    """
+    if target.address is None:
+        return service
+    original = service._websocket_connect
+
+    async def connect(uri, **kwargs):
+        host = httpx.URL(uri).raw_host.decode("ascii").rstrip(".")
+        if host != target.host:
+            raise ToolUrlBlocked(
+                host, WEBSOCKET_HOST_REFUSAL, field="url", hint=_WEBSOCKET_HOST_HINT
+            )
+        return await original(uri, host=target.address, proxy=None, **kwargs)
+
+    service._websocket_connect = connect
     return service
