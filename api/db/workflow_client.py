@@ -11,6 +11,24 @@ from api.db.credentials_at_rest import seal, unseal
 from api.db.models import WorkflowDefinitionModel, WorkflowModel, WorkflowRunModel
 
 
+def _require_scope(kind: str, method: str, action: str, **scope: int | None) -> None:
+    """Refuse a query with no tenant scope: every value of ``scope`` is None.
+
+    The one wording of the refusal (code=workflow_<kind>_unscoped), so the runbook
+    greps one shape; ``scope`` names the accepted filters, e.g. ``organization_id``
+    alone, or ``organization_id`` and ``user_id`` where either is enough.
+    """
+    if any(value is not None for value in scope.values()):
+        return
+    names = " and ".join(scope)
+    verb = "is" if len(scope) == 1 else "are"
+    raise ValueError(
+        f"code=workflow_{kind}_unscoped where=workflow_client.{method} "
+        f"reason={names} {verb} None, which would {action} every organization's workflows "
+        "hint=pass the caller's selected organization (routes: get_user_with_selected_organization)"
+    )
+
+
 class WorkflowClient(BaseDBClient):
     async def get_workflow_definition(
         self, workflow_id: int, definition_id: int, organization_id: int
@@ -600,12 +618,12 @@ class WorkflowClient(BaseDBClient):
         Returns:
             List of WorkflowModel with only id, name, status, created_at loaded
         """
-        if organization_id is None:
-            raise ValueError(
-                "code=workflow_listing_unscoped where=workflow_client.get_all_workflows_for_listing "
-                "reason=organization_id is None, which would list every organization's workflows "
-                "hint=pass the caller's selected organization (routes: get_user_with_selected_organization)"
-            )
+        _require_scope(
+            "listing",
+            "get_all_workflows_for_listing",
+            "list",
+            organization_id=organization_id,
+        )
         async with self.async_session() as session:
             query = select(WorkflowModel).options(
                 load_only(
@@ -635,12 +653,9 @@ class WorkflowClient(BaseDBClient):
         Returns:
             Dict with 'total', 'active', 'archived' counts
         """
-        if organization_id is None:
-            raise ValueError(
-                "code=workflow_counts_unscoped where=workflow_client.get_workflow_counts "
-                "reason=organization_id is None, which would count every organization's workflows "
-                "hint=pass the caller's selected organization (routes: get_user_with_selected_organization)"
-            )
+        _require_scope(
+            "counts", "get_workflow_counts", "count", organization_id=organization_id
+        )
         async with self.async_session() as session:
             query = select(
                 WorkflowModel.status,
