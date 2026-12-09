@@ -241,7 +241,8 @@ def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
 
 def scrub_sentry_event(event: dict, hint: dict) -> dict:
     """Sentry ``before_send``: the exception values and the message of an event go
-    through the log redaction and keep only the origin of each URL.
+    through the log redaction and keep only the origin of each URL, and the
+    inbound request loses its query string.
 
     Our own log lines are redacted by the loguru patcher before Sentry sees them;
     an unhandled exception and a library's log record are not. A logging event
@@ -259,4 +260,11 @@ def scrub_sentry_event(event: dict, hint: dict) -> dict:
                 logentry[key] = _scrub(logentry[key])
         if logentry.get("params"):
             logentry["params"] = [_scrub(str(param)) for param in logentry["params"]]
+    request = event.get("request")
+    if isinstance(request, dict):
+        # The ASGI integration attaches the raw query string of every request: a
+        # socket's ?token= or ?api_key=, the caller's numbers on the Vonage answer
+        # URL. Removed, not redacted: the log redaction's query pattern needs the
+        # leading "?" or "&" that a bare query string does not have.
+        request.pop("query_string", None)
     return event

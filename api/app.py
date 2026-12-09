@@ -29,7 +29,8 @@ if SENTRY_DSN and (
         # credentials, under header names Sentry's denylist does not know.
         max_request_body_size="never",
         # Exception values and messages go through the log redaction: an
-        # unhandled exception reaches Sentry as raised.
+        # unhandled exception reaches Sentry as raised. The inbound request's
+        # query string is dropped: a socket's ?token= rides in it.
         before_send=scrub_sentry_event,
         # An outgoing request's breadcrumb keeps only the origin of its URL: the
         # HTTP client integrations record its path, query and fragment. A
