@@ -1010,10 +1010,13 @@ class TestExecuteHttpTool:
             call_kwargs = mock_client.request.call_args.kwargs
             assert call_kwargs["headers"]["X-API-Key"] == "secret-key"
             assert call_kwargs["headers"]["X-Custom-Header"] == "custom-value"
+            # The static headers are a registered secret surface: masked like every
+            # other tool response (VOZ-N0-44, 2620060ca677).
             assert result["request_headers"] == {
-                "X-API-Key": "secret-key",
-                "X-Custom-Header": "custom-value",
+                "X-API-Key": mask_key("secret-key"),
+                "X-Custom-Header": mask_key("custom-value"),
             }
+            assert "secret-key" not in str(result["request_headers"])
 
     @pytest.mark.asyncio
     async def test_request_includes_auth_header_from_credential(self):
