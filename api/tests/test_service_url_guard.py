@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import httpx
 import httpx2
+import openai
 import pytest
 from fastapi import HTTPException
 from pipecat.services.huggingface.llm import HuggingFaceLLMService
@@ -38,7 +39,7 @@ from api.services.pipecat.service_factory import (
     create_stt_service,
     create_tts_service,
 )
-from api.services.security import egress_guard
+from api.services.security import egress_clients, egress_guard
 from api.services.security.egress_guard import (
     EgressBlocked,
     EgressTarget,
@@ -797,3 +798,199 @@ async def test_with_the_guard_off_the_wrapper_builds_once_and_looks_nothing_up(
         == EgressTarget()
     )
     assert len(runs) == 1 and dns.lookups == 0
+
+
+# --- part B: the OpenAI SDK clients connect to the address the guard checked ---
+
+
+def _assert_pinned_httpx2(http):
+    assert isinstance(http, httpx2.AsyncClient)  # the SDK's own family
+    assert getattr(http._transport, "_address", None) == PUBLIC_IP  # red today: the SDK's default client
+    assert http.follow_redirects is False
+
+
+def test_openai_llm_client_is_pinned_to_the_checked_address(enforced):
+    llm = create_llm_service_from_provider(
+        provider=ServiceProviders.OPENAI.value,
+        model="gpt-4.1",
+        api_key=KEY,
+        base_url="https://proxy.example.com/v1",
+    )
+    _assert_pinned_httpx2(llm._client._client)  # AsyncOpenAI -> its http client
+
+
+async def test_a_timeout_through_the_pinned_client_is_the_sdk_timeout(
+    enforced, monkeypatch
+):
+    AsyncWire(200, {}).patch(monkeypatch)  # nothing leaves the test, red or green (before the build)
+    llm = await build_resolving_service_hosts(
+        create_llm_service_from_provider,
+        provider=ServiceProviders.OPENAI.value,
+        model="gpt-4.1",
+        api_key=KEY,
+        base_url="https://proxy.example.com/v1",
+    )
+
+    async def time_out(transport, request):
+        raise httpx2.ReadTimeout("timed out", request=request)
+
+    monkeypatch.setattr(
+        egress_clients._PinnedHttpx2Transport, "handle_async_request", time_out
+    )
+    with pytest.raises(
+        openai.APITimeoutError
+    ):  # red today: the call never reaches the pinned transport
+        await llm._client.with_options(max_retries=0).chat.completions.create(
+            model="gpt-4.1", messages=[{"role": "user", "content": "hi"}]
+        )
+
+
+def test_responses_llm_client_is_pinned_to_the_checked_address(enforced):
+    llm = create_llm_service_from_provider(
+        provider=ServiceProviders.OPENAI.value,
+        model="gpt-4.1",
+        api_key=KEY,
+        base_url="https://proxy.example.com/v1",
+        tuning={"llm": {"openai": {"options": {"api": "responses"}}}},
+    )
+    _assert_pinned_httpx2(llm._client._client)
+
+
+@pytest.mark.parametrize(
+    "endpoint, client_class",
+    [
+        ("https://x.openai.azure.com/openai/v1", openai.AsyncOpenAI),
+        ("https://x.openai.azure.com", openai.AsyncAzureOpenAI),
+    ],
+    ids=["v1", "classic"],
+)
+def test_azure_llm_client_is_pinned_on_both_api_surfaces(
+    enforced, monkeypatch, endpoint, client_class
+):
+    def build():
+        return create_llm_service_from_provider(
+            provider=ServiceProviders.AZURE.value,
+            model="gpt-4.1",
+            api_key=KEY,
+            endpoint=endpoint,
+        )._client
+
+    client = build()
+    monkeypatch.delenv("URL_GUARD_ENFORCE")  # the same build, not pinned: what copy() must keep
+    unpinned = build()
+    assert type(client) is client_class
+    assert client.base_url == unpinned.base_url
+    _assert_pinned_httpx2(client._client)
+
+
+@pytest.mark.parametrize(
+    "role, config",
+    [
+        (
+            "tts",
+            SimpleNamespace(
+                tts=SimpleNamespace(
+                    provider=ServiceProviders.OPENAI.value,
+                    api_key=KEY,
+                    model="gpt-4o-mini-tts",
+                    voice="alloy",
+                    speed=1.0,
+                    base_url="https://tts.example.com/v1",
+                )
+            ),
+        ),
+        (
+            "stt",
+            SimpleNamespace(
+                stt=SimpleNamespace(
+                    provider=ServiceProviders.OPENAI.value,
+                    api_key=KEY,
+                    model="gpt-4o-transcribe",
+                    language=None,
+                    base_url="https://stt.example.com/v1",
+                )
+            ),
+        ),
+        (
+            "stt",
+            SimpleNamespace(
+                stt=SpeachesSTTConfiguration(
+                    base_url="https://speaches.example.com/v1", model="whisper-1"
+                )
+            ),
+        ),
+        (
+            "tts",
+            SimpleNamespace(
+                tts=SpeachesTTSConfiguration(
+                    base_url="https://speaches.example.com/v1",
+                    model="kokoro",
+                    voice="fettah",
+                )
+            ),
+        ),
+    ],
+    ids=["openai-tts", "openai-stt", "speaches-stt", "speaches-tts"],
+)
+def test_openai_tts_and_stt_clients_are_pinned(enforced, role, config):
+    create = create_tts_service if role == "tts" else create_stt_service
+    service = create(config, AUDIO)
+    _assert_pinned_httpx2(service._client._client)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: OpenAIEmbeddingService(
+            db_client=SimpleNamespace(),
+            api_key=KEY,
+            base_url="https://emb.example.com/v1",
+        ),
+        lambda: AzureOpenAIEmbeddingService(
+            db_client=SimpleNamespace(),
+            api_key=KEY,
+            endpoint="https://x.openai.azure.com",
+        ),
+    ],
+    ids=["openai", "azure"],
+)
+def test_embedding_clients_are_pinned(enforced, build):
+    _assert_pinned_httpx2(build().client._client)
+
+
+def test_dograh_embeddings_are_not_pinned(enforced, monkeypatch):
+    # The MPS URL is the operator's: no check, so no address to pin to.
+    def never_checked(*args, **kwargs):
+        raise AssertionError("the operator's MPS URL is not a tenant URL")
+
+    monkeypatch.setattr(
+        "api.services.gen_ai.embedding.openai_service.check_service_url",
+        never_checked,
+    )
+    from api.services.gen_ai.embedding.dograh_service import DograhEmbeddingService
+
+    service = DograhEmbeddingService(db_client=SimpleNamespace(), api_key=KEY)
+    assert getattr(service.client._client._transport, "_address", None) is None
+
+
+def test_pinned_transport_keeps_the_connection_limits(enforced, monkeypatch):
+    from api.services.pipecat.pinned_clients import _PIPECAT_LIMITS
+
+    built = []
+    real_transport = httpx2.AsyncHTTPTransport
+
+    def recording_transport(**kwargs):
+        built.append(kwargs)
+        return real_transport(**kwargs)
+
+    monkeypatch.setattr(httpx2, "AsyncHTTPTransport", recording_transport)
+    create_llm_service_from_provider(
+        provider=ServiceProviders.OPENAI.value,
+        model="gpt-4.1",
+        api_key=KEY,
+        base_url="https://proxy.example.com/v1",
+    )
+    # red today: the pinned transport of the SDK's client does not exist, so none is built with these limits
+    assert [kwargs for kwargs in built if kwargs.get("limits") is _PIPECAT_LIMITS] == [
+        {"trust_env": False, "limits": _PIPECAT_LIMITS}
+    ]

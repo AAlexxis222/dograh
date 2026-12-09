@@ -123,9 +123,12 @@ class _Pinning:
 class _PinnedTransportBase(_Pinning):
     """The async transport of a guarded client (see ``_Pinning``)."""
 
-    def __init__(self, host: str, address: str):
+    def __init__(self, host: str, address: str, limits: Any = None):
         super().__init__(host, address)
-        self._inner = self._http.AsyncHTTPTransport(trust_env=False)
+        # The library's own limits unless the caller gives some (they reach the inner transport only when given).
+        self._inner = self._http.AsyncHTTPTransport(
+            trust_env=False, **({} if limits is None else {"limits": limits})
+        )
 
     async def handle_async_request(self, request: Any) -> Any:
         return await self._inner.handle_async_request(self._pin(request))
@@ -163,15 +166,19 @@ class EgressTarget:
             **kwargs,
         )
 
-    def httpx2_client(self, **kwargs: Any) -> httpx2.AsyncClient:
-        """An httpx2 client for the MCP SDK. Guard off: follow_redirects=True, the client Pipecat's MCPClient built
-        (the SDK follows same-origin redirects itself and does not consult it)."""
+    def httpx2_client(
+        self, *, limits: httpx2.Limits | None = None, **kwargs: Any
+    ) -> httpx2.AsyncClient:
+        """An httpx2 client for the MCP SDK and the OpenAI SDK. Guard off: follow_redirects=True, the client
+        Pipecat's MCPClient built (the SDK follows same-origin redirects itself and does not consult it); ``limits``
+        is for the pinned client only. Pinned: ``limits`` goes to the transport, since a client given a transport
+        ignores its own ``limits``."""
         if self.address is None:
             return httpx2.AsyncClient(follow_redirects=True, **kwargs)
         return httpx2.AsyncClient(
             follow_redirects=False,
             trust_env=False,
-            transport=_PinnedHttpx2Transport(self.host, self.address),
+            transport=_PinnedHttpx2Transport(self.host, self.address, limits),
             **kwargs,
         )
 

@@ -53,6 +53,7 @@ from api.services.pipecat.openai_llm import (
     build_openai_llm,
     openai_chat_inputs,
 )
+from api.services.pipecat.pinned_clients import pin_openai_client
 from api.services.pipecat.realtime.azure_realtime import DograhAzureRealtimeLLMService
 from api.services.pipecat.realtime.gemini_live import DograhGeminiLiveLLMService
 from api.services.pipecat.realtime.gemini_live_vertex import (
@@ -88,7 +89,7 @@ from api.services.pipecat.service_urls import (
     validate_runtime_service_url,
 )
 from api.services.pipecat.tts_cache.runtime import get_speech_cache
-from api.services.security.egress_guard import ServiceHostUnresolved
+from api.services.security.egress_guard import EgressTarget, ServiceHostUnresolved
 from pipecat.services.assemblyai.stt import AssemblyAISTTService, AssemblyAISTTSettings
 from pipecat.services.aws.llm import AWSBedrockLLMService, AWSBedrockLLMSettings
 from pipecat.services.azure.llm import AzureLLMService, AzureLLMSettings
@@ -673,14 +674,18 @@ def create_stt_service(
                 should_interrupt=False,
                 **kwargs,
             )
+        target = EgressTarget()
         if base_url:
-            validate_runtime_service_url(base_url, "base_url")
+            target = validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
-        return OpenAISTTService(
-            api_key=user_config.stt.api_key,
-            settings=build_settings(OpenAISTTSettings, settings_kwargs, plan),
-            should_interrupt=False,  # Let UserAggregator own interruption confirmation.
-            **kwargs,
+        return pin_openai_client(
+            OpenAISTTService(
+                api_key=user_config.stt.api_key,
+                settings=build_settings(OpenAISTTSettings, settings_kwargs, plan),
+                should_interrupt=False,  # Let UserAggregator own interruption confirmation.
+                **kwargs,
+            ),
+            target,
         )
     elif user_config.stt.provider == ServiceProviders.GOOGLE.value:
         plan = tuning_for(tuning, "stt", ServiceProviders.GOOGLE.value)
@@ -838,16 +843,19 @@ def create_stt_service(
     elif user_config.stt.provider == ServiceProviders.SPEACHES.value:
         plan = tuning_for(tuning, "stt", ServiceProviders.SPEACHES.value)
         language = getattr(user_config.stt, "language", None)
-        validate_runtime_service_url(user_config.stt.base_url, "base_url")
-        return SpeachesSTTService(
-            base_url=user_config.stt.base_url,
-            api_key=user_config.stt.api_key or "none",
-            settings=build_settings(
-                SpeachesSTTSettings,
-                {"model": user_config.stt.model, "language": language},
-                plan,
+        target = validate_runtime_service_url(user_config.stt.base_url, "base_url")
+        return pin_openai_client(
+            SpeachesSTTService(
+                base_url=user_config.stt.base_url,
+                api_key=user_config.stt.api_key or "none",
+                settings=build_settings(
+                    SpeachesSTTSettings,
+                    {"model": user_config.stt.model, "language": language},
+                    plan,
+                ),
+                sample_rate=audio_config.transport_in_sample_rate,
             ),
-            sample_rate=audio_config.transport_in_sample_rate,
+            target,
         )
     elif user_config.stt.provider == ServiceProviders.HUGGINGFACE.value:
         plan = tuning_for(tuning, "stt", ServiceProviders.HUGGINGFACE.value)
@@ -1124,9 +1132,10 @@ def create_tts_service(
         )
     elif user_config.tts.provider == ServiceProviders.OPENAI.value:
         kwargs = {}
+        target = EgressTarget()
         base_url = getattr(user_config.tts, "base_url", None)
         if base_url:
-            validate_runtime_service_url(base_url, "base_url")
+            target = validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
         plan = tuning_for(tuning, "tts", ServiceProviders.OPENAI.value)
         settings = build_settings(
@@ -1134,14 +1143,17 @@ def create_tts_service(
             {"model": user_config.tts.model, "voice": user_config.tts.voice},
             plan,
         )
-        return OpenAITTSService(
-            api_key=user_config.tts.api_key,
-            sample_rate=OPENAI_SAMPLE_RATE,
-            settings=settings,
-            text_filters=[xml_function_tag_filter],
-            skip_aggregator_types=["recording_router", "recording"],
-            **silence,
-            **kwargs,
+        return pin_openai_client(
+            OpenAITTSService(
+                api_key=user_config.tts.api_key,
+                sample_rate=OPENAI_SAMPLE_RATE,
+                settings=settings,
+                text_filters=[xml_function_tag_filter],
+                skip_aggregator_types=["recording_router", "recording"],
+                **silence,
+                **kwargs,
+            ),
+            target,
         )
     elif user_config.tts.provider == ServiceProviders.GOOGLE.value:
         model = getattr(user_config.tts, "model", None) or "chirp_3_hd"
@@ -1310,23 +1322,26 @@ def create_tts_service(
         tts._settings.language = language
         return tts
     elif user_config.tts.provider == ServiceProviders.SPEACHES.value:
-        validate_runtime_service_url(user_config.tts.base_url, "base_url")
+        target = validate_runtime_service_url(user_config.tts.base_url, "base_url")
         plan = tuning_for(tuning, "tts", ServiceProviders.SPEACHES.value)
-        return SpeachesTTSService(
-            base_url=user_config.tts.base_url,
-            api_key=user_config.tts.api_key or "none",
-            settings=build_settings(
-                SpeachesTTSSettings,
-                {
-                    "model": user_config.tts.model,
-                    "voice": user_config.tts.voice,
-                    "speed": user_config.tts.speed,
-                },
-                plan,
+        return pin_openai_client(
+            SpeachesTTSService(
+                base_url=user_config.tts.base_url,
+                api_key=user_config.tts.api_key or "none",
+                settings=build_settings(
+                    SpeachesTTSSettings,
+                    {
+                        "model": user_config.tts.model,
+                        "voice": user_config.tts.voice,
+                        "speed": user_config.tts.speed,
+                    },
+                    plan,
+                ),
+                text_filters=[xml_function_tag_filter],
+                skip_aggregator_types=["recording_router", "recording"],
+                **silence,
             ),
-            text_filters=[xml_function_tag_filter],
-            skip_aggregator_types=["recording_router", "recording"],
-            **silence,
+            target,
         )
     elif user_config.tts.provider == ServiceProviders.RIME.value:
         speed = getattr(user_config.tts, "speed", None)
@@ -1638,10 +1653,13 @@ def create_llm_service_from_provider(
         if provider == ServiceProviders.ATLASCLOUD.value and not base_url:
             base_url = ATLASCLOUD_API_BASE_URL
         kwargs = {}
+        target = EgressTarget()
         if base_url:
-            validate_runtime_service_url(base_url, "base_url")
+            target = validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
-        return build_openai_llm(provider, model, api_key, plan, kwargs)
+        return pin_openai_client(
+            build_openai_llm(provider, model, api_key, plan, kwargs), target
+        )
     elif provider == ServiceProviders.GROQ.value:
         return GroqLLMService(
             api_key=api_key,
@@ -1657,18 +1675,22 @@ def create_llm_service_from_provider(
         )
     elif provider == ServiceProviders.OPENROUTER.value:
         kwargs = {}
+        target = EgressTarget()
         if base_url:
-            validate_runtime_service_url(base_url, "base_url")
+            target = validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
         settings = build_settings(OpenRouterLLMSettings, chat_base, plan)
         if provider_order:
             # OpenRouter's provider preferences are a request-body field the
             # OpenAI client does not know, so they travel in extra_body.
             settings.extra["extra_body"] = {"provider": {"order": provider_order}}
-        return OpenRouterLLMService(
-            api_key=api_key,
-            settings=settings,
-            **kwargs,
+        return pin_openai_client(
+            OpenRouterLLMService(
+                api_key=api_key,
+                settings=settings,
+                **kwargs,
+            ),
+            target,
         )
     elif provider == ServiceProviders.GOOGLE.value:
         model = _migrate_deprecated_google_model(model)
@@ -1690,12 +1712,16 @@ def create_llm_service_from_provider(
             settings=settings,
         )
     elif provider == ServiceProviders.AZURE.value:
+        target = EgressTarget()
         if endpoint:
-            validate_runtime_service_url(endpoint, "endpoint")
-        return AzureLLMService(
-            api_key=api_key,
-            endpoint=endpoint,
-            settings=build_settings(AzureLLMSettings, chat_base, plan),
+            target = validate_runtime_service_url(endpoint, "endpoint")
+        return pin_openai_client(
+            AzureLLMService(
+                api_key=api_key,
+                endpoint=endpoint,
+                settings=build_settings(AzureLLMSettings, chat_base, plan),
+            ),
+            target,
         )
     elif provider == ServiceProviders.DOGRAH.value:
         return DograhLLMService(
@@ -1714,52 +1740,64 @@ def create_llm_service_from_provider(
         )
     elif provider == ServiceProviders.SPEACHES.value:
         base_url = base_url or "http://localhost:11434/v1"
-        validate_runtime_service_url(base_url, "base_url")
-        return SpeachesLLMService(
-            base_url=base_url,
-            api_key=api_key or "none",
-            settings=build_settings(SpeachesLLMSettings, {"model": model}, plan),
+        target = validate_runtime_service_url(base_url, "base_url")
+        return pin_openai_client(
+            SpeachesLLMService(
+                base_url=base_url,
+                api_key=api_key or "none",
+                settings=build_settings(SpeachesLLMSettings, {"model": model}, plan),
+            ),
+            target,
         )
     elif provider == ServiceProviders.HUGGINGFACE.value:
         base_url = base_url or "https://router.huggingface.co/v1"
-        validate_runtime_service_url(base_url, "base_url")
-        return HuggingFaceLLMService(
-            api_key=api_key,
-            base_url=base_url,
-            bill_to=bill_to,
-            settings=build_settings(
-                HuggingFaceLLMSettings, {"model": model, "temperature": 0.1}, plan
+        target = validate_runtime_service_url(base_url, "base_url")
+        return pin_openai_client(
+            HuggingFaceLLMService(
+                api_key=api_key,
+                base_url=base_url,
+                bill_to=bill_to,
+                settings=build_settings(
+                    HuggingFaceLLMSettings, {"model": model, "temperature": 0.1}, plan
+                ),
             ),
+            target,
         )
     elif provider == ServiceProviders.MINIMAX.value:
         base_url = base_url or "https://api.minimax.io/v1"
-        validate_runtime_service_url(base_url, "base_url")
-        return MiniMaxLLMService(
-            api_key=api_key,
-            base_url=base_url,
-            settings=build_settings(
-                MiniMaxLLMService.Settings,
-                {
-                    "model": model,
-                    "temperature": temperature if temperature is not None else 1.0,
-                },
-                plan,
+        target = validate_runtime_service_url(base_url, "base_url")
+        return pin_openai_client(
+            MiniMaxLLMService(
+                api_key=api_key,
+                base_url=base_url,
+                settings=build_settings(
+                    MiniMaxLLMService.Settings,
+                    {
+                        "model": model,
+                        "temperature": temperature if temperature is not None else 1.0,
+                    },
+                    plan,
+                ),
             ),
+            target,
         )
     elif provider == ServiceProviders.SARVAM.value:
         base_url = base_url or "https://api.sarvam.ai/v1"
-        validate_runtime_service_url(base_url, "base_url")
-        return SarvamLLMService(
-            api_key=api_key,
-            base_url=base_url,
-            settings=build_settings(
-                SarvamLLMSettings,
-                {
-                    "model": model,
-                    "temperature": temperature if temperature is not None else 0.5,
-                },
-                plan,
+        target = validate_runtime_service_url(base_url, "base_url")
+        return pin_openai_client(
+            SarvamLLMService(
+                api_key=api_key,
+                base_url=base_url,
+                settings=build_settings(
+                    SarvamLLMSettings,
+                    {
+                        "model": model,
+                        "temperature": temperature if temperature is not None else 0.5,
+                    },
+                    plan,
+                ),
             ),
+            target,
         )
     else:
         raise HTTPException(status_code=400, detail=f"Invalid LLM provider {provider}")
