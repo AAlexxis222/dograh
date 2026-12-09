@@ -207,17 +207,22 @@ def redact_log_record(record: dict, secrets: Iterable[str] | None = None) -> Non
     record["message"] = message
 
 
+def _scrub(text: str) -> str:
+    return origins_only(redact(text))
+
+
 # Fields of an http breadcrumb that hold the query and the fragment of the request URL.
 _BREADCRUMB_URL_PARTS = ("http.query", "http.fragment")
 
 
 def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
-    """Sentry ``before_breadcrumb``: a breadcrumb keeps only the origin of a URL.
+    """Sentry ``before_breadcrumb``: the message is redacted like a log line and a URL keeps only its origin.
 
     The HTTP client integrations record each outgoing request with its whole URL,
-    query and fragment (a tenant key among them), and a library log breadcrumb's
-    message can carry the same URL. ``data`` is copied, not edited: the HTTP
-    integrations hand over their span's own dict.
+    query and fragment (a tenant key among them). A library log breadcrumb's
+    message is the stdlib record as logged, before any log sink's redaction runs
+    (uvicorn's WebSocket accept line carries the socket's ``?token=``). ``data``
+    is copied, not edited: the HTTP integrations hand over their span's own dict.
     """
     data = crumb.get("data")
     if isinstance(data, Mapping):
@@ -230,12 +235,8 @@ def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
             data["url"] = url_origin(data["url"])
         crumb["data"] = data
     if isinstance(crumb.get("message"), str):
-        crumb["message"] = origins_only(crumb["message"])
+        crumb["message"] = _scrub(crumb["message"])
     return crumb
-
-
-def _scrub(text: str) -> str:
-    return origins_only(redact(text))
 
 
 def scrub_sentry_event(event: dict, hint: dict) -> dict:

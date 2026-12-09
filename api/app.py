@@ -32,7 +32,9 @@ if SENTRY_DSN and (
         # unhandled exception reaches Sentry as raised.
         before_send=scrub_sentry_event,
         # An outgoing request's breadcrumb keeps only the origin of its URL: the
-        # HTTP client integrations record its path, query and fragment.
+        # HTTP client integrations record its path, query and fragment. A
+        # breadcrumb's message is redacted like a log line: a library's log
+        # record reaches it before any log redaction runs.
         before_breadcrumb=scrub_sentry_breadcrumb,
         environment=ENVIRONMENT,
     )
