@@ -12,11 +12,10 @@ from loguru import logger
 
 from api.db import db_client
 from api.services.security.egress_guard import ToolUrlBlocked, guard_egress
-from api.services.security.redaction import mask_phone
+from api.services.security.redaction import argument_names, mask_phone
 from api.services.workflow.tools.custom_tool import _resolve_preset_parameters
 from api.utils.credential_auth import build_auth_header
 from api.utils.template_renderer import render_template
-
 
 _RESOLVER_URL_HINT = (
     "point the transfer resolver at a public http(s) endpoint: private, loopback, link-local and "
@@ -286,7 +285,7 @@ async def _execute_http_resolver(
     logger.debug(
         "Transfer resolver request prepared "
         f"resolution_id={resolution_id} method={method} "
-        f"argument_keys={list(resolved_arguments.keys())}"
+        f"{argument_names(resolved_arguments)}"
     )
 
     try:
