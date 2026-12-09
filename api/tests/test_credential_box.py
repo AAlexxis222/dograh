@@ -5,11 +5,14 @@ import base64
 import os
 from pathlib import Path
 
+import httpx
 import pytest
 import sentry_sdk
+from sentry_sdk.integrations.httpx import HttpxIntegration
 from sentry_sdk.transport import Transport
 
 from api.services.security import credential_box as cb
+from api.services.security import redaction
 
 KEY = base64.b64encode(os.urandom(32)).decode()
 OTHER_KEY = base64.b64encode(os.urandom(32)).decode()
@@ -487,11 +490,7 @@ def test_key_configured_and_is_token(monkeypatch):
 APP_PY = Path(__file__).resolve().parents[1] / "app.py"
 
 
-def _app_sentry_options() -> dict:
-    """The literal options app.py passes to sentry_sdk.init.
-
-    dsn and environment are names, not literals, so they are left out.
-    """
+def _app_sentry_init_keywords() -> list[ast.keyword]:
     tree = ast.parse(APP_PY.read_text(encoding="utf-8"))
     (call,) = [
         node
@@ -501,10 +500,27 @@ def _app_sentry_options() -> dict:
         and node.func.attr == "init"
         and getattr(node.func.value, "id", None) == "sentry_sdk"
     ]
+    return call.keywords
+
+
+def _app_sentry_options() -> dict:
+    """The literal options app.py passes to sentry_sdk.init.
+
+    dsn and environment are names, not literals, so they are left out.
+    """
     return {
         kw.arg: kw.value.value
-        for kw in call.keywords
+        for kw in _app_sentry_init_keywords()
         if isinstance(kw.value, ast.Constant)
+    }
+
+
+def _app_sentry_hooks() -> dict:
+    """The before_* functions app.py passes to sentry_sdk.init, taken from where they live (redaction)."""
+    return {
+        kw.arg: getattr(redaction, kw.value.id)
+        for kw in _app_sentry_init_keywords()
+        if kw.arg.startswith("before_")
     }
 
 
@@ -519,7 +535,8 @@ class _CapturedEvents(Transport):
             self.events.append(event)
 
 
-def _frames_of_a_captured_decrypt_failure(**options) -> list[dict]:
+def _sentry_events(action, **options) -> list[dict]:
+    """The events Sentry would send while action() runs, with no default integration."""
     transport = _CapturedEvents()
     sentry_sdk.init(
         dsn="https://public@sentry.invalid/1",
@@ -529,18 +546,28 @@ def _frames_of_a_captured_decrypt_failure(**options) -> list[dict]:
         **options,
     )
     try:
-        token = cb.encrypt(b"sk-secret", aad=b"organization_configurations:7:value:$.k")
-        try:
-            cb.decrypt(token, aad=b"organization_configurations:8:value:$.k")
-        except cb.CredentialUnreadable:
-            sentry_sdk.capture_exception()
+        with (
+            sentry_sdk.isolation_scope()
+        ):  # no breadcrumb leaks in from, or out to, another test
+            action()
         sentry_sdk.flush()
     finally:
         # Close before dropping it: a live client may keep threads (session
         # tracking, monitor) for the rest of the pytest session.
         sentry_sdk.get_client().close()
         sentry_sdk.get_global_scope().set_client(None)
-    (event,) = transport.events
+    return transport.events
+
+
+def _frames_of_a_captured_decrypt_failure(**options) -> list[dict]:
+    def decrypt_failure():
+        token = cb.encrypt(b"sk-secret", aad=b"organization_configurations:7:value:$.k")
+        try:
+            cb.decrypt(token, aad=b"organization_configurations:8:value:$.k")
+        except cb.CredentialUnreadable:
+            sentry_sdk.capture_exception()
+
+    (event,) = _sentry_events(decrypt_failure, **options)
     return [
         frame
         for value in event["exception"]["values"]
@@ -561,3 +588,29 @@ def test_sentry_with_frame_locals_would_carry_the_master_key():
     frames = _frames_of_a_captured_decrypt_failure(include_local_variables=True)
     (decrypt,) = [frame for frame in frames if frame["function"] == "decrypt"]
     assert "key" in decrypt["vars"]
+
+
+def test_sentry_events_from_app_settings_carry_no_url_path_or_query_of_an_outgoing_request():
+    """f39437edb1a7: the httpx integration records each request as an http breadcrumb, path and query in clear."""
+
+    def failed_tool_request():
+        backend = httpx.MockTransport(lambda request: httpx.Response(500))
+        with httpx.Client(transport=backend) as client:
+            client.post(
+                "https://hooks.example.com/T01/B02/SECRETPATHKEY?token=SECRETQUERY#SECRETFRAGMENT"
+            )
+        sentry_sdk.capture_message("tool call failed")
+
+    (event,) = _sentry_events(
+        failed_tool_request,
+        integrations=[HttpxIntegration()],
+        **_app_sentry_options(),
+        **_app_sentry_hooks(),
+    )
+
+    (crumb,) = event["breadcrumbs"]["values"]
+    # red today: {'url': 'https://hooks.example.com/T01/B02/SECRETPATHKEY', 'http.query': 'token=SECRETQUERY', ...}
+    assert crumb["data"]["url"] == "https://hooks.example.com", crumb
+    assert "http.query" not in crumb["data"] and "http.fragment" not in crumb["data"]
+    assert "SECRET" not in repr(crumb), crumb
+    assert crumb["data"]["http.method"] == "POST"
