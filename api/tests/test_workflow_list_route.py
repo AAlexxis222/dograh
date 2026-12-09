@@ -181,6 +181,36 @@ def test_workflow_listing_without_a_selected_organization_is_refused(path: str):
     mock_db.get_workflow_counts.assert_not_called()
 
 
+async def test_workflow_listing_and_counts_return_only_the_callers_organization(
+    db_session,
+):
+    """5e5c5555cede: the organization filter of both queries, on the migrated test database."""
+    organizations = {}
+    for slug, count in (("listing_mine", 2), ("listing_theirs", 1)):
+        user, _ = await db_session.get_or_create_user_by_provider_id(f"{slug}_user")
+        org, _ = await db_session.get_or_create_organization_by_provider_id(
+            f"{slug}_org", user.id
+        )
+        for i in range(count):
+            await db_session.create_workflow(
+                f"{slug} {i}", {"nodes": [], "edges": []}, user.id, org.id
+            )
+        organizations[slug] = org.id
+
+    listed = await db_session.get_all_workflows_for_listing(
+        organization_id=organizations["listing_mine"]
+    )
+    counts = await db_session.get_workflow_counts(
+        organization_id=organizations["listing_mine"]
+    )
+
+    assert sorted(workflow.name for workflow in listed) == [
+        "listing_mine 0",
+        "listing_mine 1",
+    ]
+    assert counts["total"] == 2
+
+
 @pytest.mark.parametrize(
     "method, code",
     [
