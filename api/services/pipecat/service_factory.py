@@ -55,7 +55,6 @@ from api.services.pipecat.openai_llm import (
 )
 from api.services.pipecat.pinned_clients import (
     pin_aiohttp_session,
-    pin_azure_realtime,
     pin_openai_client,
     pin_websocket,
 )
@@ -2169,17 +2168,14 @@ def create_realtime_llm_service(
         _apply_realtime_fields(
             session_properties, provider, plan, _OPENAI_REALTIME_WRAPPERS
         )
-        return pin_azure_realtime(
-            DograhAzureRealtimeLLMService(
-                api_key=api_key,
-                base_url=wss_url,
-                settings=AzureRealtimeLLMSettings(
-                    model=model,
-                    session_properties=session_properties,
-                ),
+        return DograhAzureRealtimeLLMService(
+            api_key=api_key,
+            base_url=wss_url,
+            settings=AzureRealtimeLLMSettings(
+                model=model,
+                session_properties=session_properties,
             ),
-            target,
-        )
+        ).pinned_to(target)
     else:
         raise HTTPException(
             status_code=400, detail=f"Invalid realtime LLM provider {provider}"

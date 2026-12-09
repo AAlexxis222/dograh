@@ -1,5 +1,7 @@
 """Azure authentication and transport with Dograh's OpenAI realtime behavior."""
 
+from typing import Self
+
 from loguru import logger
 
 from api.services.pipecat.realtime.openai_realtime import DograhOpenAIRealtimeLLMService
@@ -13,8 +15,13 @@ class DograhAzureRealtimeLLMService(
 ):
     """Share OpenAI conversation handling while retaining Azure's constructor."""
 
-    # Set by the factory when the guard checked the endpoint: the socket then opens on that address.
+    # Set through pinned_to when the guard checked the endpoint: the socket then opens on that address.
     _egress_target: EgressTarget = EgressTarget()
+
+    def pinned_to(self, target: EgressTarget) -> Self:
+        """Open the socket on the address the guard checked (none: as pipecat does); returns the service."""
+        self._egress_target = target
+        return self
 
     async def _connect(self):
         if self._egress_target.address is None:

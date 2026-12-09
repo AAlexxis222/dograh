@@ -68,14 +68,3 @@ def pin_aiohttp_session(service, target: EgressTarget):
     service._session = target.aiohttp_session()
     service._session_owner = True
     return service
-
-
-def pin_azure_realtime(service, target: EgressTarget):
-    """Give the Azure realtime service the checked address; returns the service.
-
-    The service opens its own socket in ``_connect``, which reads ``_egress_target``.
-    """
-    if target.address is None:
-        return service
-    service._egress_target = target
-    return service
