@@ -901,6 +901,22 @@ def test_azure_llm_client_is_pinned_on_both_api_surfaces(
 
 
 @pytest.mark.parametrize(
+    "case",
+    [
+        "llm.openrouter/base_url",
+        "llm.speaches",
+        "llm.huggingface/default",
+        "llm.minimax/default",
+        "llm.sarvam/default",
+    ],
+)
+def test_openai_compatible_llm_clients_are_pinned(enforced, case):
+    # review r1 27b55615afd2
+    build, args, kwargs = FACTORY_CASES[case]
+    _assert_pinned_httpx2(build(*args, **kwargs)._client._client)
+
+
+@pytest.mark.parametrize(
     "role, config",
     [
         (
