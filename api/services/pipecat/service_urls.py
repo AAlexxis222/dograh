@@ -1,0 +1,63 @@
+from urllib.parse import parse_qsl, urlparse, urlsplit, urlunparse
+
+from fastapi import HTTPException
+
+from api.services.configuration.client_urls import deepgram_client_url
+from api.services.security.egress_guard import EgressTarget, check_service_url
+
+
+def validate_runtime_service_url(url: str, field_name: str) -> EgressTarget:
+    try:
+        return check_service_url(url, field=field_name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+def validate_deepgram_url(url: str, field_name: str) -> None:
+    """The runtime URL check, and the URL may not carry its own ``mip_opt_out``.
+
+    pipecat appends its query after the given URL (deepgram/flux/stt.py:299),
+    so a ``mip_opt_out`` already in it goes on the wire before the fixed
+    ``true``. Other query parameters stay: a proxy URL may carry its own token.
+    """
+    validate_runtime_service_url(url, field_name)
+    query = parse_qsl(urlsplit(url).query, keep_blank_values=True)
+    if any(name.lower() == "mip_opt_out" for name, _ in query):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field_name} may not set mip_opt_out; the opt-out is fixed",
+        )
+
+
+def deepgram_base_url(service_config) -> str:
+    """Resolve the Deepgram endpoint for an STT or TTS config section.
+
+    Deepgram's regional hosts are the only thing that decides which
+    jurisdiction processes the audio, so this is the single place the value is
+    normalised and checked. Everything downstream builds on the result.
+    """
+    stored = getattr(service_config, "base_url", None) or ""
+    # Blank is the default host, a bare host gets https (deepgram_client_url); the check judges that URL.
+    base_url = deepgram_client_url(stored)
+    if not stored.strip():
+        return base_url  # the default host: nobody configured it, nothing to check
+    validate_deepgram_url(base_url, "base_url")
+    return base_url
+
+
+def deepgram_websocket_url(base_url: str, path: str = "") -> str:
+    """Rewrite a Deepgram base URL as the WebSocket URL a service expects.
+
+    Each Deepgram service in pipecat wants a different shape of the same host:
+    ``DeepgramSTTService`` takes the base URL and derives both schemes itself,
+    ``DeepgramFluxSTTService`` wants a full ``wss://host/v2/listen``, and
+    ``DeepgramTTSService`` wants ``wss://host`` and appends its own path.
+    Deriving all three from one configured value keeps a single source of truth
+    for where audio goes. Expects the output of :func:`deepgram_base_url`,
+    which guarantees a scheme.
+    """
+    parsed = urlparse(base_url)
+    scheme = {"http": "ws", "https": "wss"}.get(parsed.scheme, parsed.scheme)
+    return urlunparse(
+        parsed._replace(scheme=scheme, path=parsed.path.rstrip("/") + path)
+    )

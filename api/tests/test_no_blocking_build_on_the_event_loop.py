@@ -115,7 +115,7 @@ def test_no_async_function_builds_a_service_on_the_event_loop():
         "_create_answer_supervisor",
         "_validate_service",
         "_validate_configuration",
-        "_validate_runtime_service_url",
+        "validate_runtime_service_url",
     } <= members
     violations = list(_violations(functions, members))
     assert not violations, "\n".join(violations)

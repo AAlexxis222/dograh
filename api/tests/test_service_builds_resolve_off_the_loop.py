@@ -123,7 +123,7 @@ EMBEDDING_CASES = {
 }  # fmt: skip
 # The checks that run inside the create_* functions, directly or through the Deepgram base URL helper.
 _CHECKS = frozenset(
-    {"_validate_runtime_service_url", "_validate_deepgram_url", "_deepgram_base_url"}
+    {"validate_runtime_service_url", "validate_deepgram_url", "deepgram_base_url"}
 )
 
 
