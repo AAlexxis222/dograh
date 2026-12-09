@@ -49,7 +49,8 @@ def pin_websocket(service, target: EgressTarget):
 
     async def connect(uri, **kwargs):
         host = httpx.URL(uri).raw_host.decode("ascii").rstrip(".")
-        if host != target.host:
+        # A service target keeps the URL's trailing dot: compare both hosts without it.
+        if host != target.host.rstrip("."):
             raise ToolUrlBlocked(
                 host, WEBSOCKET_HOST_REFUSAL, field="url", hint=_WEBSOCKET_HOST_HINT
             )

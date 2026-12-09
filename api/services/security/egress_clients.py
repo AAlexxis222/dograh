@@ -30,7 +30,8 @@ class _PinnedResolver(AbstractResolver):
     """The aiohttp resolver of a pinned session: the validated host resolves to the checked address, any other fails."""
 
     def __init__(self, host: str, address: str):
-        self._host = host
+        # A service target keeps the URL's trailing dot; resolve() strips it from the asked host, so strip it here too.
+        self._host = host.rstrip(".").lower()
         self._address = address
 
     async def resolve(
