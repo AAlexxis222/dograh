@@ -1,10 +1,12 @@
-"""Redaction for loguru log records: secrets and phone numbers never reach a sink.
+"""Redaction for loguru log records and Sentry: secrets and phone numbers never reach a sink.
 
-Scope: log records only. Sentry's ``before_send`` and traces are a follow-up.
+Scope: log records, and Sentry's events and breadcrumbs (``scrub_sentry_event``
+and ``scrub_sentry_breadcrumb``, wired in api/app.py next to
+max_request_body_size="never"). Sentry traces are not sent (no sample rate).
 Sentry's auto-enabled LoguruIntegration receives a message-only event (no
 structured frames) because the redacted traceback is folded into ``message``;
-that is the privacy-first choice, since the raw exception values would
-otherwise reach Sentry unredacted.
+an unhandled exception or a library's own log record reaches Sentry as raised,
+so ``scrub_sentry_event`` redacts those values too.
 """
 
 import base64
@@ -230,3 +232,30 @@ def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
     if isinstance(crumb.get("message"), str):
         crumb["message"] = origins_only(crumb["message"])
     return crumb
+
+
+def _scrub(text: str) -> str:
+    return origins_only(redact(text))
+
+
+def scrub_sentry_event(event: dict, hint: dict) -> dict:
+    """Sentry ``before_send``: the exception values and the message of an event go
+    through the log redaction and keep only the origin of each URL.
+
+    Our own log lines are redacted by the loguru patcher before Sentry sees them;
+    an unhandled exception and a library's log record are not. A logging event
+    carries its message under ``logentry`` (template, rendered text, arguments).
+    """
+    for exception in (event.get("exception") or {}).get("values") or ():
+        if isinstance(exception.get("value"), str):
+            exception["value"] = _scrub(exception["value"])
+    if isinstance(event.get("message"), str):
+        event["message"] = _scrub(event["message"])
+    logentry = event.get("logentry")
+    if isinstance(logentry, dict):
+        for key in ("message", "formatted"):
+            if isinstance(logentry.get(key), str):
+                logentry[key] = _scrub(logentry[key])
+        if logentry.get("params"):
+            logentry["params"] = [_scrub(str(param)) for param in logentry["params"]]
+    return event
