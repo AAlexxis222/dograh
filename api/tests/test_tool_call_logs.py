@@ -16,6 +16,7 @@ import pytest
 from loguru import logger
 
 from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
+from api.services.workflow.tools import knowledge_base
 
 API_DIR = Path(__file__).resolve().parents[1]
 _INFO_OR_ABOVE = {"info", "success", "warning", "error", "critical", "exception"}
@@ -94,18 +95,24 @@ def test_argument_names_never_raises_and_never_writes_a_value(arguments):
     )
 
 
-async def _info_text_of(handler) -> str:
+async def _logged_by(awaitable, level: str = "INFO") -> str:
     lines = []
-    sink = logger.add(lambda message: lines.append(str(message)), level="INFO")
+    sink = logger.add(lambda message: lines.append(str(message)), level=level)
     try:
-        await handler(
+        await awaitable
+    finally:
+        logger.remove(sink)
+    return "".join(lines)
+
+
+async def _info_text_of(handler) -> str:
+    return await _logged_by(
+        handler(
             SimpleNamespace(
                 arguments=dict(CALLER_ARGUMENTS), result_callback=AsyncMock()
             )
         )
-    finally:
-        logger.remove(sink)
-    return "".join(lines)
+    )
 
 
 def _assert_names_without_values(text: str) -> None:
@@ -141,3 +148,19 @@ async def test_calculator_call_logs_argument_names_only():
     manager._register_calculator_handler()
     handler = agent.llm.register_function.call_args.args[1]
     _assert_names_without_values(await _info_text_of(handler))
+
+
+async def test_knowledge_base_retrieval_logs_the_query_length_not_its_text():
+    """bf88c6501ebb, f8746fa72cb1: the query the handler passes on was logged in full one call down."""
+    query = "refund policy order 4471 Ada Lovelace"
+    service = MagicMock()
+    service.search_similar_chunks = AsyncMock(return_value=[])
+    with patch.object(
+        knowledge_base, "build_embedding_service", AsyncMock(return_value=service)
+    ):
+        text = await _logged_by(
+            knowledge_base._perform_retrieval(query, 1, None, 3, embeddings_api_key="k")
+        )
+    # the success line: the error path would log neither the query nor its length
+    assert f"query_chars={len(query)}" in text, text
+    assert "Ada Lovelace" not in text, text  # red today: query='refund policy ...'
