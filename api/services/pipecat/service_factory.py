@@ -91,6 +91,7 @@ from api.services.pipecat.service_urls import (
     deepgram_base_url,
     deepgram_nova_base_url,
     deepgram_websocket_url,
+    optional_runtime_service_url,
     validate_deepgram_url,
     validate_runtime_service_url,
 )
@@ -680,11 +681,7 @@ def create_stt_service(
             # local VAD, and who owns the turn is the turn PR's subject.
             if base_url:
                 kwargs["base_url"] = _openai_realtime_stt_base_url(base_url)
-            target = (
-                validate_runtime_service_url(kwargs["base_url"], "base_url")
-                if base_url
-                else EgressTarget()
-            )
+            target = optional_runtime_service_url(kwargs.get("base_url"), "base_url")
             return pin_websocket(
                 OpenAIRealtimeSTTService(
                     api_key=user_config.stt.api_key,
@@ -699,11 +696,7 @@ def create_stt_service(
             )
         if base_url:
             kwargs["base_url"] = base_url
-        target = (
-            validate_runtime_service_url(base_url, "base_url")
-            if base_url
-            else EgressTarget()
-        )
+        target = optional_runtime_service_url(base_url, "base_url")
         return pin_openai_client(
             OpenAISTTService(
                 api_key=user_config.stt.api_key,
@@ -1170,11 +1163,7 @@ def create_tts_service(
     elif user_config.tts.provider == ServiceProviders.OPENAI.value:
         kwargs = {}
         base_url = getattr(user_config.tts, "base_url", None)
-        target = (
-            validate_runtime_service_url(base_url, "base_url")
-            if base_url
-            else EgressTarget()
-        )
+        target = optional_runtime_service_url(base_url, "base_url")
         if base_url:
             kwargs["base_url"] = base_url
         plan = tuning_for(tuning, "tts", ServiceProviders.OPENAI.value)
@@ -1697,11 +1686,7 @@ def create_llm_service_from_provider(
         if provider == ServiceProviders.ATLASCLOUD.value and not base_url:
             base_url = ATLASCLOUD_API_BASE_URL
         kwargs = {}
-        target = (
-            validate_runtime_service_url(base_url, "base_url")
-            if base_url
-            else EgressTarget()
-        )
+        target = optional_runtime_service_url(base_url, "base_url")
         if base_url:
             kwargs["base_url"] = base_url
         return pin_openai_client(
@@ -1722,11 +1707,7 @@ def create_llm_service_from_provider(
         )
     elif provider == ServiceProviders.OPENROUTER.value:
         kwargs = {}
-        target = (
-            validate_runtime_service_url(base_url, "base_url")
-            if base_url
-            else EgressTarget()
-        )
+        target = optional_runtime_service_url(base_url, "base_url")
         if base_url:
             kwargs["base_url"] = base_url
         settings = build_settings(OpenRouterLLMSettings, chat_base, plan)
@@ -1762,11 +1743,7 @@ def create_llm_service_from_provider(
             settings=settings,
         )
     elif provider == ServiceProviders.AZURE.value:
-        target = (
-            validate_runtime_service_url(endpoint, "endpoint")
-            if endpoint
-            else EgressTarget()
-        )
+        target = optional_runtime_service_url(endpoint, "endpoint")
         return pin_openai_client(
             AzureLLMService(
                 api_key=api_key,

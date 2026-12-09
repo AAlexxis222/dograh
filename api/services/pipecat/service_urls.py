@@ -18,6 +18,13 @@ def validate_runtime_service_url(url: str, field_name: str) -> EgressTarget:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
 
+def optional_runtime_service_url(url: str | None, field_name: str) -> EgressTarget:
+    """The runtime URL check for a URL the config may leave blank: a blank one is not checked and has nothing to pin."""
+    if not url:
+        return EgressTarget()
+    return validate_runtime_service_url(url, field_name)
+
+
 def validate_deepgram_url(url: str, field_name: str) -> EgressTarget:
     """The runtime URL check (its target is returned), and the URL may not carry its own ``mip_opt_out``.
 
