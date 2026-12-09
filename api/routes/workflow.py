@@ -1548,7 +1548,9 @@ async def create_workflow_run(
 
 @router.get("/{workflow_id}/runs/{run_id}")
 async def get_workflow_run(
-    workflow_id: int, run_id: int, user: UserModel = Depends(get_user)
+    workflow_id: int,
+    run_id: int,
+    user: UserModel = Depends(get_user_with_selected_organization),
 ) -> WorkflowRunResponseSchema:
     run = await db_client.get_workflow_run(
         run_id, organization_id=user.selected_organization_id
@@ -1642,7 +1644,7 @@ async def get_workflow_runs(
     sort_order: Optional[str] = Query(
         "desc", description="Sort order ('asc' or 'desc')"
     ),
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(get_user_with_selected_organization),
 ) -> WorkflowRunsResponse:
     """
     Get workflow runs with optional filtering and sorting.

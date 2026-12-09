@@ -146,6 +146,12 @@ async def _authorize_and_get_workflow_run(
 
     workflow_run = None
     if not user.is_superuser:
+        # get_workflow_run drops the organization filter when organization_id is None
+        # (it serves lookups by run id alone): no selected organization, no access.
+        if not user.selected_organization_id:
+            raise HTTPException(
+                status_code=403, detail="Access denied for this workflow run"
+            )
         # Regular users: Use organization_id to check access (security constraint)
         workflow_run = await db_client.get_workflow_run(
             run_id, organization_id=user.selected_organization_id
