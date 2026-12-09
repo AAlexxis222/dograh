@@ -3,23 +3,32 @@
 import asyncio
 import concurrent.futures
 import contextlib
+import hashlib
+import inspect
 import socket
 import threading
 import time
 from secrets import token_hex
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import httpx
 import httpx2
+import openai
 import pytest
+import websockets.asyncio.client
 from fastapi import HTTPException
+from pipecat.services.azure.realtime.llm import AzureRealtimeLLMService
 from pipecat.services.huggingface.llm import HuggingFaceLLMService
 from pipecat.utils.run_context import run_id_var
 
 from api.services.configuration.check_validity import UserConfigurationValidator
+from api.services.configuration.client_urls import DEEPGRAM_NOVA_HOST_REFUSAL
+from api.services.configuration.options import DEEPGRAM_BASE_URLS
 from api.services.configuration.registry import (
     DeepgramSTTConfiguration,
+    DeepgramTTSConfiguration,
     ElevenlabsSTTConfiguration,
     ElevenlabsTTSConfiguration,
     OpenAILLMService,
@@ -33,12 +42,15 @@ from api.services.gen_ai.embedding.azure_openai_service import (
 )
 from api.services.gen_ai.embedding.openai_service import OpenAIEmbeddingService
 from api.services.pipecat.audio_config import AudioConfig
+from api.services.pipecat.openai_llm import DograhOpenAIResponsesLLMService
+from api.services.pipecat.pinned_clients import WEBSOCKET_HOST_REFUSAL
 from api.services.pipecat.service_factory import (
     create_llm_service_from_provider,
+    create_realtime_llm_service,
     create_stt_service,
     create_tts_service,
 )
-from api.services.security import egress_guard
+from api.services.security import egress_clients, egress_guard
 from api.services.security.egress_guard import (
     EgressBlocked,
     EgressTarget,
@@ -48,6 +60,8 @@ from api.services.security.egress_guard import (
     check_service_url,
     check_tool_url,
 )
+from api.tests.service_tuning._golden import REALTIME_CASES
+from api.tests.test_service_builds_resolve_off_the_loop import FACTORY_CASES
 
 PUBLIC_IP = "93.184.216.34"  # what conftest's public_dns resolves every name to
 IMDS = "http://169.254.169.254/latest/meta-data/"
@@ -797,3 +811,603 @@ async def test_with_the_guard_off_the_wrapper_builds_once_and_looks_nothing_up(
         == EgressTarget()
     )
     assert len(runs) == 1 and dns.lookups == 0
+
+
+# --- part B: the OpenAI SDK clients connect to the address the guard checked ---
+
+
+def _assert_pinned_httpx2(http):
+    assert isinstance(http, httpx2.AsyncClient)  # the SDK's own family
+    # red today: the SDK's default client
+    assert getattr(http._transport, "_address", None) == PUBLIC_IP
+    assert http.follow_redirects is False
+
+
+def test_openai_llm_client_is_pinned_to_the_checked_address(enforced):
+    llm = create_llm_service_from_provider(
+        provider=ServiceProviders.OPENAI.value,
+        model="gpt-4.1",
+        api_key=KEY,
+        base_url="https://proxy.example.com/v1",
+    )
+    _assert_pinned_httpx2(llm._client._client)  # AsyncOpenAI -> its http client
+
+
+async def test_a_timeout_through_the_pinned_client_is_the_sdk_timeout(
+    enforced, monkeypatch
+):
+    # nothing leaves the test, red or green (before the build)
+    AsyncWire(200, {}).patch(monkeypatch)
+    llm = await build_resolving_service_hosts(
+        create_llm_service_from_provider,
+        provider=ServiceProviders.OPENAI.value,
+        model="gpt-4.1",
+        api_key=KEY,
+        base_url="https://proxy.example.com/v1",
+    )
+
+    async def time_out(transport, request):
+        raise httpx2.ReadTimeout("timed out", request=request)
+
+    monkeypatch.setattr(
+        egress_clients._PinnedHttpx2Transport, "handle_async_request", time_out
+    )
+    with pytest.raises(
+        openai.APITimeoutError
+    ):  # red today: the call never reaches the pinned transport
+        await llm._client.with_options(max_retries=0).chat.completions.create(
+            model="gpt-4.1", messages=[{"role": "user", "content": "hi"}]
+        )
+
+
+def test_responses_llm_client_is_pinned_to_the_checked_address(enforced):
+    llm = create_llm_service_from_provider(
+        provider=ServiceProviders.OPENAI.value,
+        model="gpt-4.1",
+        api_key=KEY,
+        base_url="https://proxy.example.com/v1",
+        tuning={"llm": {"openai": {"options": {"api": "responses"}}}},
+    )
+    assert isinstance(llm, DograhOpenAIResponsesLLMService)  # not the chat path
+    _assert_pinned_httpx2(llm._client._client)
+
+
+@pytest.mark.parametrize(
+    "endpoint, client_class",
+    [
+        ("https://x.openai.azure.com/openai/v1", openai.AsyncOpenAI),
+        ("https://x.openai.azure.com", openai.AsyncAzureOpenAI),
+    ],
+    ids=["v1", "classic"],
+)
+def test_azure_llm_client_is_pinned_on_both_api_surfaces(
+    enforced, monkeypatch, endpoint, client_class
+):
+    def build():
+        return create_llm_service_from_provider(
+            provider=ServiceProviders.AZURE.value,
+            model="gpt-4.1",
+            api_key=KEY,
+            endpoint=endpoint,
+        )._client
+
+    client = build()
+    # the same build, not pinned: what copy() must keep
+    monkeypatch.delenv("URL_GUARD_ENFORCE")
+    unpinned = build()
+    assert type(client) is client_class
+    assert client.base_url == unpinned.base_url
+    _assert_pinned_httpx2(client._client)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "llm.openrouter/base_url",
+        "llm.speaches",
+        "llm.huggingface/default",
+        "llm.minimax/default",
+        "llm.sarvam/default",
+    ],
+)
+def test_openai_compatible_llm_clients_are_pinned(enforced, case):
+    # review r1 27b55615afd2
+    build, args, kwargs = FACTORY_CASES[case]
+    _assert_pinned_httpx2(build(*args, **kwargs)._client._client)
+
+
+@pytest.mark.parametrize(
+    "role, config",
+    [
+        (
+            "tts",
+            SimpleNamespace(
+                tts=SimpleNamespace(
+                    provider=ServiceProviders.OPENAI.value,
+                    api_key=KEY,
+                    model="gpt-4o-mini-tts",
+                    voice="alloy",
+                    speed=1.0,
+                    base_url="https://tts.example.com/v1",
+                )
+            ),
+        ),
+        (
+            "stt",
+            SimpleNamespace(
+                stt=SimpleNamespace(
+                    provider=ServiceProviders.OPENAI.value,
+                    api_key=KEY,
+                    model="gpt-4o-transcribe",
+                    language=None,
+                    base_url="https://stt.example.com/v1",
+                )
+            ),
+        ),
+        (
+            "stt",
+            SimpleNamespace(
+                stt=SpeachesSTTConfiguration(
+                    base_url="https://speaches.example.com/v1", model="whisper-1"
+                )
+            ),
+        ),
+        (
+            "tts",
+            SimpleNamespace(
+                tts=SpeachesTTSConfiguration(
+                    base_url="https://speaches.example.com/v1",
+                    model="kokoro",
+                    voice="fettah",
+                )
+            ),
+        ),
+    ],
+    ids=["openai-tts", "openai-stt", "speaches-stt", "speaches-tts"],
+)
+def test_openai_tts_and_stt_clients_are_pinned(enforced, role, config):
+    create = create_tts_service if role == "tts" else create_stt_service
+    service = create(config, AUDIO)
+    _assert_pinned_httpx2(service._client._client)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: OpenAIEmbeddingService(
+            db_client=SimpleNamespace(),
+            api_key=KEY,
+            base_url="https://emb.example.com/v1",
+        ),
+        lambda: AzureOpenAIEmbeddingService(
+            db_client=SimpleNamespace(),
+            api_key=KEY,
+            endpoint="https://x.openai.azure.com",
+        ),
+    ],
+    ids=["openai", "azure"],
+)
+def test_embedding_clients_are_pinned(enforced, build):
+    _assert_pinned_httpx2(build().client._client)
+
+
+def test_dograh_embeddings_are_not_pinned(enforced, monkeypatch):
+    # The MPS URL is the operator's: no check, so no address to pin to.
+    def never_checked(*args, **kwargs):
+        raise AssertionError("the operator's MPS URL is not a tenant URL")
+
+    monkeypatch.setattr(
+        "api.services.gen_ai.embedding.openai_service.check_service_url",
+        never_checked,
+    )
+    from api.services.gen_ai.embedding.dograh_service import DograhEmbeddingService
+
+    service = DograhEmbeddingService(db_client=SimpleNamespace(), api_key=KEY)
+    assert getattr(service.client._client._transport, "_address", None) is None
+
+
+def test_pinned_transport_keeps_the_connection_limits(enforced, monkeypatch):
+    from pipecat.services.openai import base_llm
+    from pipecat.services.openai.llm import OpenAILLMService as PipecatOpenAILLMService
+
+    from api.services.pipecat.pinned_clients import _PINNED_OPENAI_SDK_LIMITS
+
+    # The limits pipecat gives its unpinned OpenAI client, read where it builds them.
+    pipecat_limits = []
+    real_limits = base_llm.connection_limits
+
+    def recording_limits(**kwargs):
+        pipecat_limits.append(kwargs)
+        return real_limits(**kwargs)
+
+    monkeypatch.setattr(base_llm, "connection_limits", recording_limits)
+    PipecatOpenAILLMService(api_key=KEY)
+    assert pipecat_limits == [
+        {
+            "max_keepalive_connections": _PINNED_OPENAI_SDK_LIMITS.max_keepalive_connections,
+            "max_connections": _PINNED_OPENAI_SDK_LIMITS.max_connections,
+            "keepalive_expiry": _PINNED_OPENAI_SDK_LIMITS.keepalive_expiry,
+        }
+    ], (
+        "pipecat changed its OpenAI client limits: update _PINNED_OPENAI_SDK_LIMITS in pinned_clients.py"
+    )
+
+    built = []
+    real_transport = httpx2.AsyncHTTPTransport
+
+    def recording_transport(**kwargs):
+        built.append(kwargs)
+        return real_transport(**kwargs)
+
+    monkeypatch.setattr(httpx2, "AsyncHTTPTransport", recording_transport)
+    create_llm_service_from_provider(
+        provider=ServiceProviders.OPENAI.value,
+        model="gpt-4.1",
+        api_key=KEY,
+        base_url="https://proxy.example.com/v1",
+    )
+    # red today: the pinned transport of the SDK's client does not exist, so none is
+    # built with these limits
+    assert [
+        kwargs for kwargs in built if kwargs.get("limits") is _PINNED_OPENAI_SDK_LIMITS
+    ] == [{"trust_env": False, "limits": _PINNED_OPENAI_SDK_LIMITS}]
+
+
+# --- part B: the websocket services, Flux and Azure realtime connect to the address
+# the guard checked ---
+
+
+def _elevenlabs_tts_config(base_url="https://el.example.com"):
+    return SimpleNamespace(
+        tts=SimpleNamespace(
+            provider=ServiceProviders.ELEVENLABS.value,
+            api_key=KEY,
+            model="eleven_flash_v2_5",
+            voice="voice-id",
+            speed=1.0,
+            base_url=base_url,
+        )
+    )
+
+
+async def test_websocket_service_connects_to_the_checked_address(enforced, monkeypatch):
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
+    # On the loop a cold host raises ServiceHostUnresolved: build the way the async
+    # callers do.
+    tts = await build_resolving_service_hosts(
+        create_tts_service, _elevenlabs_tts_config(), AUDIO
+    )
+    await tts._websocket_connect(
+        "wss://el.example.com/v1/text-to-speech/x/stream-input"
+    )
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
+    assert connect.call_args.kwargs.get("proxy", "unset") is None
+
+
+@pytest.mark.parametrize(
+    "case, uri",
+    [
+        ("stt.deepgram/flux-ctor-url", "wss://flux.example.com/v2/listen"),
+        ("tts.deepgram/base_url", "wss://api.eu.deepgram.com/v1/speak"),
+        ("stt.elevenlabs", "wss://api.elevenlabs.io/v1/speech-to-text/realtime"),
+        ("stt.openai/realtime", "wss://stt.example.com/v1/realtime"),
+    ],
+)
+async def test_websocket_services_connect_to_the_checked_address(
+    enforced, monkeypatch, case, uri
+):
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
+    build, args, kwargs = FACTORY_CASES[case]
+    service = await build_resolving_service_hosts(build, *args, **kwargs)
+    # OpenAI realtime STT hands the URI over as a keyword (openai/stt.py:566-567).
+    await service._websocket_connect(uri=uri)
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
+    assert connect.call_args.kwargs.get("proxy", "unset") is None
+    assert connect.call_args.args == (uri,)
+
+
+async def test_pinned_websocket_refuses_another_host(enforced, monkeypatch):
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
+    tts = await build_resolving_service_hosts(
+        create_tts_service, _elevenlabs_tts_config(), AUDIO
+    )
+    with pytest.raises(egress_guard.ToolUrlBlocked) as e:
+        await tts._websocket_connect("wss://other.example.com/x")
+    assert e.value.reason == WEBSOCKET_HOST_REFUSAL
+    assert e.value.where == "url host 'other.example.com'"
+    assert connect.await_count == 0
+
+
+async def test_a_pinned_websocket_opens_on_a_checked_host_that_ends_in_a_dot(
+    enforced, monkeypatch
+):
+    # review r1 1e13ab42f70f: the guard accepts the dotted host, so its socket opens
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
+    tts = await build_resolving_service_hosts(
+        create_tts_service, _elevenlabs_tts_config("https://el.example.com."), AUDIO
+    )
+    # red before the fix: ToolUrlBlocked
+    await tts._websocket_connect(
+        "wss://el.example.com./v1/text-to-speech/x/stream-input"
+    )
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP
+
+
+async def test_azure_realtime_connects_to_the_checked_address(enforced, monkeypatch):
+    connect = AsyncMock()
+    monkeypatch.setattr(
+        "pipecat.services.azure.realtime.llm.websocket_connect", connect
+    )
+    service = await build_resolving_service_hosts(
+        create_realtime_llm_service, REALTIME_CASES["realtime.azure_realtime"], AUDIO
+    )
+    service.create_task = MagicMock(side_effect=lambda coroutine: coroutine.close())
+    await service._connect()
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
+    assert connect.call_args.kwargs.get("proxy", "unset") is None
+
+
+# review r1 c6607b56b01c: the rest of the pinned copy of pipecat's connect body
+
+
+async def _pinned_azure_realtime(monkeypatch, connect):
+    monkeypatch.setattr(
+        "pipecat.services.azure.realtime.llm.websocket_connect", connect
+    )
+    return await build_resolving_service_hosts(
+        create_realtime_llm_service, REALTIME_CASES["realtime.azure_realtime"], AUDIO
+    )
+
+
+async def test_the_pinned_azure_connect_starts_the_receive_task(enforced, monkeypatch):
+    service = await _pinned_azure_realtime(monkeypatch, AsyncMock())
+    receiving = object()
+    service._receive_task_handler = MagicMock(return_value=receiving)
+    service.create_task = MagicMock()
+    await service._connect()
+    service.create_task.assert_called_once_with(receiving)
+    assert service._receive_task is service.create_task.return_value
+
+
+@pytest.mark.parametrize(
+    "token, headers",
+    [(None, {"api-key": "test-key"}), ("tok", {"Authorization": "Bearer tok"})],
+    ids=["api-key", "token-provider"],
+)
+async def test_the_pinned_azure_connect_authenticates_as_pipecat_does(
+    enforced, monkeypatch, token, headers
+):
+    connect = AsyncMock()
+    service = await _pinned_azure_realtime(monkeypatch, connect)
+    service._token_provider = AsyncMock(return_value=token) if token else None
+    service.create_task = MagicMock(side_effect=lambda coroutine: coroutine.close())
+    await service._connect()
+    assert connect.call_args.kwargs["additional_headers"] == headers
+
+
+async def test_a_failed_pinned_azure_connect_is_reported_and_leaves_no_socket(
+    enforced, monkeypatch
+):
+    refused = OSError("connection refused")
+    service = await _pinned_azure_realtime(monkeypatch, AsyncMock(side_effect=refused))
+    service.push_error = AsyncMock()
+    await service._connect()
+    service.push_error.assert_awaited_once_with(
+        error_msg=f"initialization error: {refused}", exception=refused
+    )
+    assert service._websocket is None
+
+
+# sha256 of pipecat's AzureRealtimeLLMService._connect at the pinned pipecat: the pinned branch of
+# DograhAzureRealtimeLLMService._connect is a copy of that body.
+_PIPECAT_AZURE_CONNECT_SHA256 = (
+    "6fd9337cf8e488d06a18384323e90856cc1faab001e5f2a422d692405af5b5c5"
+)
+
+
+def test_the_pinned_azure_connect_copies_the_current_pipecat_body():
+    source = inspect.getsource(AzureRealtimeLLMService._connect)
+    digest = hashlib.sha256(source.encode()).hexdigest()
+    assert digest == _PIPECAT_AZURE_CONNECT_SHA256, (
+        "pipecat's AzureRealtimeLLMService._connect changed: re-sync the pinned copy in "
+        "api/services/pipecat/realtime/azure_realtime.py, then update _PIPECAT_AZURE_CONNECT_SHA256"
+    )
+
+
+def _flux_service(*, with_ctor_url: bool):
+    build, args, kwargs = FACTORY_CASES["stt.deepgram/flux-ctor-url"]
+    if not with_ctor_url:
+        kwargs = {**kwargs, "tuning": None}
+    return build_resolving_service_hosts(build, *args, **kwargs)
+
+
+async def test_flux_is_pinned_to_the_tuned_ctor_url(enforced, monkeypatch):
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
+    flux = await _flux_service(with_ctor_url=True)
+    await flux._websocket_connect("wss://flux.example.com/v2/listen")
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
+    # the base URL's host is not the one the service was pinned to
+    with pytest.raises(egress_guard.ToolUrlBlocked):
+        await flux._websocket_connect("wss://api.eu.deepgram.com/v2/listen")
+
+
+async def test_flux_is_pinned_to_the_base_url_without_ctor_url(enforced, monkeypatch):
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
+    flux = await _flux_service(with_ctor_url=False)
+    await flux._websocket_connect("wss://api.eu.deepgram.com/v2/listen")
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
+    with pytest.raises(egress_guard.ToolUrlBlocked):
+        await flux._websocket_connect("wss://flux.example.com/v2/listen")
+
+
+def test_websockets_connect_takes_a_proxy_argument():
+    # pin_websocket passes proxy=None so an environment proxy cannot take the forced
+    # host
+    assert "proxy" in inspect.signature(websockets.asyncio.client.connect).parameters
+
+
+async def _assert_session_pinned(session, host):
+    """The resolver of a pinned aiohttp session answers the checked address for the host
+    and nothing else."""
+    try:
+        resolver = session.connector._resolver
+        assert [r["host"] for r in await resolver.resolve(host, 443)] == [PUBLIC_IP]
+        with pytest.raises(OSError):
+            await resolver.resolve("other.example.com", 443)
+        assert session._middlewares == (egress_clients._refuse_redirects,)
+        with pytest.raises(aiohttp.ClientResponseError) as e:
+            await egress_clients._refuse_redirects(
+                MagicMock(), AsyncMock(return_value=MagicMock(status=302))
+            )
+        assert (
+            e.value.message
+            == "redirect refused: pinned connections never follow redirects"
+        )
+    finally:
+        await session.close()
+
+
+async def test_minimax_tts_session_is_pinned(enforced):
+    build, args, kwargs = FACTORY_CASES["tts.minimax/default"]
+    service = await build_resolving_service_hosts(build, *args, **kwargs)
+    await _assert_session_pinned(service._session, "api.minimax.io")
+
+
+async def test_minimax_tts_session_is_todays_plain_session_with_the_guard_off(
+    monkeypatch,
+):
+    monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
+    build, args, kwargs = FACTORY_CASES["tts.minimax/default"]
+    service = build(*args, **kwargs)
+    try:
+        # no redirect refusal: nothing changes with the guard off
+        assert service._session._middlewares == ()
+    finally:
+        await service._session.close()
+
+
+async def test_huggingface_stt_session_is_pinned(enforced):
+    build, args, kwargs = FACTORY_CASES["stt.huggingface/default"]
+    service = await build_resolving_service_hosts(build, *args, **kwargs)
+    assert service._session_owner  # _close_session closes the pinned session
+    await _assert_session_pinned(service._session, "router.huggingface.co")
+
+
+def _case_with_base_url(case, base_url):
+    """A FACTORY_CASES build whose service config has another base_url."""
+    build, (config, audio), kwargs = FACTORY_CASES[case]
+    ((role, service),) = vars(config).items()
+    config = SimpleNamespace(
+        **{role: SimpleNamespace(**{**vars(service), "base_url": base_url})}
+    )
+    return build, (config, audio), kwargs
+
+
+# aiohttp keeps one trailing dot of the URL host when it asks the resolver
+# (connector.py), so a pinned session must resolve the dotted host the guard accepted.
+
+
+async def test_huggingface_stt_session_resolves_a_checked_host_that_ends_in_a_dot(
+    enforced,
+):
+    # review r1 5841835c20bc
+    build, args, kwargs = _case_with_base_url(
+        "stt.huggingface/default", "https://router.huggingface.co./hf-inference"
+    )
+    service = await build_resolving_service_hosts(build, *args, **kwargs)
+    # red before the fix: OSError from the resolver
+    await _assert_session_pinned(service._session, "router.huggingface.co.")
+
+
+async def test_minimax_tts_session_resolves_a_checked_host_that_ends_in_a_dot(
+    enforced,
+):
+    # review r1 f6c5369effc4
+    build, args, kwargs = _case_with_base_url(
+        "tts.minimax/default", "https://api.minimax.io./v1"
+    )
+    service = await build_resolving_service_hosts(build, *args, **kwargs)
+    # red before the fix: OSError from the resolver
+    await _assert_session_pinned(service._session, "api.minimax.io.")
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://dg-proxy.example.com",
+        "http://api.deepgram.com",
+        "https://api.deepgram.com:8443",
+    ],
+)
+def test_deepgram_nova_in_a_cell_refuses_a_non_deepgram_host(enforced, base_url):
+    config = SimpleNamespace(
+        stt=DeepgramSTTConfiguration(api_key=KEY, base_url=base_url)
+    )
+    with pytest.raises(HTTPException) as e:
+        create_stt_service(config, AUDIO)
+    assert e.value.status_code == 400
+    assert DEEPGRAM_NOVA_HOST_REFUSAL in e.value.detail
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        *DEEPGRAM_BASE_URLS,
+        *(url.removeprefix("https://") for url in DEEPGRAM_BASE_URLS),
+    ],
+)
+async def test_deepgram_nova_in_a_cell_accepts_the_deepgram_hosts(enforced, base_url):
+    config = SimpleNamespace(
+        stt=DeepgramSTTConfiguration(api_key=KEY, base_url=base_url)
+    )
+    service = await build_resolving_service_hosts(create_stt_service, config, AUDIO)
+    assert service is not None
+
+
+def test_validator_refuses_a_non_deepgram_host_for_nova_in_a_cell(enforced):
+    statuses = UserConfigurationValidator()._validate_service(
+        DeepgramSTTConfiguration(
+            api_key=KEY, base_url="https://dg-proxy.example.com"
+        ),
+        "stt",
+    )
+    assert len(statuses) == 1
+    assert "code=tool_url_blocked" in statuses[0]["message"]
+    assert DEEPGRAM_NOVA_HOST_REFUSAL in statuses[0]["message"]
+
+
+@pytest.mark.parametrize(
+    "config, role",
+    [
+        (
+            DeepgramSTTConfiguration(
+                api_key=KEY,
+                model="flux-general-en",
+                language="en",
+                base_url="https://dg-proxy.example.com",
+            ),
+            "stt",
+        ),
+        (
+            DeepgramTTSConfiguration(
+                api_key=KEY, base_url="https://dg-proxy.example.com"
+            ),
+            "tts",
+        ),
+    ],
+    ids=["flux-stt", "tts"],
+)
+def test_validator_accepts_a_non_deepgram_host_for_flux_and_tts_in_a_cell(
+    enforced, monkeypatch, config, role
+):
+    # review r1 ce0ec9ab0827: these clients are pinned, so the Nova host rule does not apply
+    monkeypatch.setattr(
+        UserConfigurationValidator, "_check_deepgram_api_key", lambda *a: True
+    )
+    assert UserConfigurationValidator()._validate_service(config, role) == []

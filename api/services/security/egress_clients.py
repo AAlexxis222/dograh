@@ -30,7 +30,8 @@ class _PinnedResolver(AbstractResolver):
     """The aiohttp resolver of a pinned session: the validated host resolves to the checked address, any other fails."""
 
     def __init__(self, host: str, address: str):
-        self._host = host
+        # A service target keeps the URL's trailing dot; resolve() strips it from the asked host, so strip it here too.
+        self._host = host.rstrip(".").lower()
         self._address = address
 
     async def resolve(
@@ -60,7 +61,7 @@ _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 async def _refuse_redirects(
     request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType
 ) -> aiohttp.ClientResponse:
-    """Session middleware of every PBX session: a redirect goes to a URL the guard has not checked, so it is an error.
+    """Session middleware of every checked session: a redirect goes to a URL the guard has not checked, so it is an error.
 
     A resolver alone does not stop it (an IP literal bypasses the resolver, and the same host on another port passes
     it), and aiohttp has no per-session switch to turn redirects off.
@@ -72,7 +73,7 @@ async def _refuse_redirects(
             response.request_info,
             (response,),
             status=response.status,
-            message="redirect refused: PBX connections never follow redirects",
+            message="redirect refused: pinned connections never follow redirects",
             headers=response.headers,
         )
     return response
@@ -123,9 +124,12 @@ class _Pinning:
 class _PinnedTransportBase(_Pinning):
     """The async transport of a guarded client (see ``_Pinning``)."""
 
-    def __init__(self, host: str, address: str):
+    def __init__(self, host: str, address: str, limits: Any = None):
         super().__init__(host, address)
-        self._inner = self._http.AsyncHTTPTransport(trust_env=False)
+        # The library's own limits unless the caller gives some (they reach the inner transport only when given).
+        self._inner = self._http.AsyncHTTPTransport(
+            trust_env=False, **({} if limits is None else {"limits": limits})
+        )
 
     async def handle_async_request(self, request: Any) -> Any:
         return await self._inner.handle_async_request(self._pin(request))
@@ -163,22 +167,35 @@ class EgressTarget:
             **kwargs,
         )
 
-    def httpx2_client(self, **kwargs: Any) -> httpx2.AsyncClient:
-        """An httpx2 client for the MCP SDK. Guard off: follow_redirects=True, the client Pipecat's MCPClient built
-        (the SDK follows same-origin redirects itself and does not consult it)."""
+    def httpx2_client(
+        self, *, limits: httpx2.Limits | None = None, **kwargs: Any
+    ) -> httpx2.AsyncClient:
+        """An httpx2 client for the MCP SDK and the OpenAI SDK. Guard off: follow_redirects=True, the client
+        Pipecat's MCPClient built (the SDK follows same-origin redirects itself and does not consult it); ``limits``
+        is for the pinned client only. Pinned: ``limits`` goes to the transport, since a client given a transport
+        ignores its own ``limits``."""
         if self.address is None:
             return httpx2.AsyncClient(follow_redirects=True, **kwargs)
         return httpx2.AsyncClient(
             follow_redirects=False,
             trust_env=False,
-            transport=_PinnedHttpx2Transport(self.host, self.address),
+            transport=_PinnedHttpx2Transport(self.host, self.address, limits),
             **kwargs,
         )
 
+    def pin_openai_sdk(
+        self, client: Any, *, limits: httpx2.Limits | None = None
+    ) -> Any:
+        """An OpenAI SDK client on the checked address: guard off, the same client; pinned, a copy on the pinned
+        httpx2 client (``limits`` as in :meth:`httpx2_client`)."""
+        if self.address is None:
+            return client
+        return client.copy(http_client=self.httpx2_client(limits=limits))
+
     def aiohttp_session(self, **kwargs: Any) -> aiohttp.ClientSession:
-        """An aiohttp session for a PBX endpoint that follows no redirect. Guard off: the caller's arguments plus
-        that refusal. Pinned: also connects to the checked address (the name stays in Host, SNI and the certificate
-        check) and reads no env settings."""
+        """An aiohttp session to a checked endpoint (a PBX, a service provider) that follows no redirect. Guard off:
+        the caller's arguments plus that refusal. Pinned: also connects to the checked address (the name stays in
+        Host, SNI and the certificate check) and reads no env settings."""
         if self.address is None:
             return aiohttp.ClientSession(middlewares=(_refuse_redirects,), **kwargs)
         return aiohttp.ClientSession(

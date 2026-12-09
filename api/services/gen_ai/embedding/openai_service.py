@@ -11,7 +11,7 @@ from loguru import logger
 from openai import AsyncOpenAI
 
 from api.db.db_client import DBClient
-from api.services.security.egress_guard import check_service_url
+from api.services.security.egress_guard import EgressTarget, check_service_url
 
 from .base import BaseEmbeddingService
 
@@ -59,13 +59,14 @@ class OpenAIEmbeddingService(BaseEmbeddingService):
         self._api_key_configured = bool(api_key)
         if self._api_key_configured:
             client_kwargs = {"api_key": api_key}
+            target = EgressTarget()
             if base_url:
                 if self._base_url_from_tenant:
-                    check_service_url(base_url, field="base_url")
+                    target = check_service_url(base_url, field="base_url")
                 client_kwargs["base_url"] = base_url
             if default_headers:
                 client_kwargs["default_headers"] = default_headers
-            self.client = AsyncOpenAI(**client_kwargs)
+            self.client = target.pin_openai_sdk(AsyncOpenAI(**client_kwargs))
             logger.info(f"OpenAI embedding service initialized with model: {model_id}")
         else:
             self.client = None

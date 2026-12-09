@@ -349,9 +349,9 @@ def test_openai_realtime_stt_rejects_a_base_url_that_is_not_openai_shaped():
 
 def test_openai_realtime_stt_derived_url_goes_through_the_egress_guard(monkeypatch):
     seen = []
-    # The factory's own seam: independent of the guard's mode (URL_GUARD_ENFORCE, DEPLOYMENT_MODE).
+    # The URL policy's own seam: independent of the guard's mode (URL_GUARD_ENFORCE, DEPLOYMENT_MODE).
     monkeypatch.setattr(
-        "api.services.pipecat.service_factory.check_service_url",
+        "api.services.pipecat.service_urls.check_service_url",
         lambda url, *, field: seen.append(url) or EgressTarget(),
     )
     _openai_realtime_stt("https://proxy.example/v1")

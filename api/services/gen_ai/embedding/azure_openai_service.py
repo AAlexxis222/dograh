@@ -55,11 +55,13 @@ class AzureOpenAIEmbeddingService(BaseEmbeddingService):
 
         self._configured = bool(api_key and endpoint)
         if self._configured:
-            check_service_url(endpoint, field="endpoint")
-            self.client = AsyncAzureOpenAI(
-                api_key=api_key,
-                azure_endpoint=endpoint,
-                api_version=api_version,
+            target = check_service_url(endpoint, field="endpoint")
+            self.client = target.pin_openai_sdk(
+                AsyncAzureOpenAI(
+                    api_key=api_key,
+                    azure_endpoint=endpoint,
+                    api_version=api_version,
+                )
             )
             logger.info(
                 f"Azure OpenAI embedding service initialized with deployment: {model_id}"
