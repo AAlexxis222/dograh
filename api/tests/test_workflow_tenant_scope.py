@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from api.routes.campaign import router as campaign_router
 from api.routes.workflow import router as workflow_router
 from api.services.auth.depends import get_user
 
@@ -69,3 +70,49 @@ async def test_update_workflow_with_no_tenant_scope_is_refused(db_session):
         )
         == "Other tenant"
     )
+
+
+# --- 22142d15b42e: get_workflow_name
+
+
+def test_workflow_version_summaries_without_a_selected_organization_are_refused():
+    client = _client_without_organization(workflow_router)
+    with patch("api.routes.workflow.db_client") as mock_db:
+        mock_db.get_workflow_name = AsyncMock(return_value="Other tenant")
+        mock_db.get_workflow_version_summaries = AsyncMock(return_value=[])
+        response = client.get("/workflow/5/version-summaries")
+    _assert_refused(response)
+    # red today: 200 [] for another organization's id, 404 for an id that does not exist
+    mock_db.get_workflow_name.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "method, path",
+    [
+        ("GET", "/campaign/1"),
+        ("POST", "/campaign/1/start"),
+        ("POST", "/campaign/1/pause"),
+        ("PATCH", "/campaign/1"),
+        ("POST", "/campaign/1/redial"),
+        ("POST", "/campaign/1/resume"),
+    ],
+)
+def test_campaign_routes_that_read_a_workflow_name_require_a_selected_organization(
+    method, path
+):
+    client = _client_without_organization(campaign_router)
+    with patch("api.routes.campaign.db_client") as mock_db:
+        mock_db.get_campaign = AsyncMock(return_value=None)
+        mock_db.get_workflow_name = AsyncMock(return_value="Other tenant")
+        response = client.request(method, path, json={})
+    # red today: the route runs with organization_id=None (404 from the campaign lookup)
+    _assert_refused(response)
+    mock_db.get_campaign.assert_not_called()
+    mock_db.get_workflow_name.assert_not_called()
+
+
+async def test_get_workflow_name_with_no_tenant_scope_is_refused(db_session):
+    workflow = await _workflow_of_another_organization(db_session)
+    # red today: returns "Other tenant", which tells the caller the id exists in another organization
+    with pytest.raises(ValueError, match="code=workflow_name_unscoped "):
+        await db_session.get_workflow_name(workflow.id)
