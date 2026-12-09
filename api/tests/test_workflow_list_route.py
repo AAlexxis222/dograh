@@ -141,12 +141,12 @@ def test_workflow_summary_blank_status_token_returns_422_without_db_query():
     client = TestClient(app)
 
     with patch("api.routes.workflow.db_client") as mock_db:
-        mock_db.get_all_workflows = AsyncMock()
+        mock_db.get_all_workflows_for_listing = AsyncMock()
 
         response = client.get("/workflow/summary", params={"status": ","})
 
     assert response.status_code == 422
-    mock_db.get_all_workflows.assert_not_called()
+    mock_db.get_all_workflows_for_listing.assert_not_called()
 
 
 def _make_app_without_organization() -> FastAPI:

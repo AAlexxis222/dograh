@@ -514,28 +514,6 @@ class WorkflowClient(BaseDBClient):
             result = await session.execute(query)
             return result.scalars().all()
 
-    async def get_all_workflows(
-        self, user_id: int = None, organization_id: int = None, status: str = None
-    ) -> list[WorkflowModel]:
-        async with self.async_session() as session:
-            query = select(WorkflowModel).options(
-                selectinload(WorkflowModel.current_definition)
-            )
-
-            if organization_id:
-                # Filter by organization_id when provided
-                query = query.where(WorkflowModel.organization_id == organization_id)
-            elif user_id:
-                # Fallback to user_id for backwards compatibility
-                query = query.where(WorkflowModel.user_id == user_id)
-
-            # Filter by status if provided
-            if status:
-                query = query.where(WorkflowModel.status == status)
-
-            result = await session.execute(query)
-            return result.scalars().all()
-
     async def list_workflows_for_model_configuration_migration(
         self, organization_id: int
     ) -> list[WorkflowModel]:
