@@ -20,6 +20,10 @@ if SENTRY_DSN and (
     sentry_sdk.init(
         dsn=SENTRY_DSN,
         send_default_pii=False,
+        # Frame locals never leave the process: decrypt holds the credential master
+        # key and other frames hold decrypted credentials. The log sinks keep
+        # diagnose=False for the same reason (logging_config.py).
+        include_local_variables=False,
         environment=ENVIRONMENT,
     )
     print(f"Sentry initialized in environment: {ENVIRONMENT}")

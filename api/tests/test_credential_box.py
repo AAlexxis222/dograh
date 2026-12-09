@@ -1,9 +1,13 @@
 """VOZ-N0-23: the credential_box AEAD envelope and the single registry of secret surfaces."""
 
+import ast
 import base64
 import os
+from pathlib import Path
 
 import pytest
+import sentry_sdk
+from sentry_sdk.transport import Transport
 
 from api.services.security import credential_box as cb
 
@@ -478,3 +482,82 @@ def test_key_configured_and_is_token(monkeypatch):
     )
     monkeypatch.setenv(cb.ENV, " , ")
     assert not cb.key_configured()
+
+
+APP_PY = Path(__file__).resolve().parents[1] / "app.py"
+
+
+def _app_sentry_options() -> dict:
+    """The literal options app.py passes to sentry_sdk.init.
+
+    dsn and environment are names, not literals, so they are left out.
+    """
+    tree = ast.parse(APP_PY.read_text(encoding="utf-8"))
+    (call,) = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "init"
+        and getattr(node.func.value, "id", None) == "sentry_sdk"
+    ]
+    return {
+        kw.arg: kw.value.value
+        for kw in call.keywords
+        if isinstance(kw.value, ast.Constant)
+    }
+
+
+class _CapturedEvents(Transport):
+    def __init__(self):
+        super().__init__()
+        self.events = []
+
+    def capture_envelope(self, envelope):
+        event = envelope.get_event()
+        if event is not None:
+            self.events.append(event)
+
+
+def _frames_of_a_captured_decrypt_failure(**options) -> list[dict]:
+    transport = _CapturedEvents()
+    sentry_sdk.init(
+        dsn="https://public@sentry.invalid/1",
+        transport=transport,
+        default_integrations=False,
+        auto_enabling_integrations=False,
+        **options,
+    )
+    try:
+        token = cb.encrypt(b"sk-secret", aad=b"organization_configurations:7:value:$.k")
+        try:
+            cb.decrypt(token, aad=b"organization_configurations:8:value:$.k")
+        except cb.CredentialUnreadable:
+            sentry_sdk.capture_exception()
+        sentry_sdk.flush()
+    finally:
+        # Close before dropping it: a live client may keep threads (session
+        # tracking, monitor) for the rest of the pytest session.
+        sentry_sdk.get_client().close()
+        sentry_sdk.get_global_scope().set_client(None)
+    (event,) = transport.events
+    return [
+        frame
+        for value in event["exception"]["values"]
+        for frame in value["stacktrace"]["frames"]
+    ]
+
+
+def test_sentry_events_from_app_settings_carry_no_frame_locals():
+    frames = _frames_of_a_captured_decrypt_failure(**_app_sentry_options())
+    assert any(frame["function"] == "decrypt" for frame in frames)
+    # red before the fix: decrypt's frame shipped its locals, the master key
+    # among them
+    assert [frame["function"] for frame in frames if frame.get("vars")] == []
+
+
+def test_sentry_with_frame_locals_would_carry_the_master_key():
+    """Control: the probe above does see the leak it guards against."""
+    frames = _frames_of_a_captured_decrypt_failure(include_local_variables=True)
+    (decrypt,) = [frame for frame in frames if frame["function"] == "decrypt"]
+    assert "key" in decrypt["vars"]
