@@ -53,7 +53,11 @@ from api.services.pipecat.openai_llm import (
     build_openai_llm,
     openai_chat_inputs,
 )
-from api.services.pipecat.pinned_clients import pin_openai_client, pin_websocket
+from api.services.pipecat.pinned_clients import (
+    pin_aiohttp_session,
+    pin_openai_client,
+    pin_websocket,
+)
 from api.services.pipecat.realtime.azure_realtime import DograhAzureRealtimeLLMService
 from api.services.pipecat.realtime.gemini_live import DograhGeminiLiveLLMService
 from api.services.pipecat.realtime.gemini_live_vertex import (
@@ -85,6 +89,7 @@ from api.services.pipecat.service_tuning_specs import (
 from api.services.pipecat.service_urls import (
     deepgram_base_url,
     deepgram_websocket_url,
+    validate_deepgram_nova_url,
     validate_deepgram_url,
     validate_runtime_service_url,
 )
@@ -610,6 +615,10 @@ def create_stt_service(
             )
 
         # Other models than flux
+        try:
+            validate_deepgram_nova_url(dg_base_url)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
         # Use language from user config, defaulting to "multi" for multilingual support
         language = getattr(user_config.stt, "language", None) or "multi"
         nova_settings = {
@@ -874,22 +883,25 @@ def create_stt_service(
             getattr(user_config.stt, "base_url", None)
             or "https://router.huggingface.co/hf-inference"
         )
-        validate_runtime_service_url(base_url, "base_url")
-        return HuggingFaceSTTService(
-            api_key=user_config.stt.api_key,
-            base_url=base_url,
-            bill_to=getattr(user_config.stt, "bill_to", None),
-            settings=build_settings(
-                HuggingFaceSTTSettings,
-                {
-                    "model": user_config.stt.model,
-                    "return_timestamps": getattr(
-                        user_config.stt, "return_timestamps", False
-                    ),
-                },
-                plan,
+        target = validate_runtime_service_url(base_url, "base_url")
+        return pin_aiohttp_session(
+            HuggingFaceSTTService(
+                api_key=user_config.stt.api_key,
+                base_url=base_url,
+                bill_to=getattr(user_config.stt, "bill_to", None),
+                settings=build_settings(
+                    HuggingFaceSTTSettings,
+                    {
+                        "model": user_config.stt.model,
+                        "return_timestamps": getattr(
+                            user_config.stt, "return_timestamps", False
+                        ),
+                    },
+                    plan,
+                ),
+                sample_rate=audio_config.transport_in_sample_rate,
             ),
-            sample_rate=audio_config.transport_in_sample_rate,
+            target,
         )
     elif user_config.stt.provider == ServiceProviders.ASSEMBLYAI.value:
         plan = tuning_for(tuning, "stt", ServiceProviders.ASSEMBLYAI.value)
@@ -1446,7 +1458,7 @@ def create_tts_service(
         ).rstrip("/")
         if not base_url.endswith("/t2a_v2"):
             base_url = f"{base_url}/t2a_v2"
-        validate_runtime_service_url(base_url, "base_url")
+        target = validate_runtime_service_url(base_url, "base_url")
 
         plan = tuning_for(tuning, "tts", ServiceProviders.MINIMAX.value)
         cache = get_speech_cache(organization_id, enabled=tts_cache_enabled)
@@ -1456,7 +1468,8 @@ def create_tts_service(
         cache_kwargs = (
             {"speech_cache": cache, "organization_id": organization_id} if cache else {}
         )
-        session = aiohttp.ClientSession()
+        # The guard off keeps today's session: the pinned one (and its redirect refusal) only when there is an address.
+        session = target.aiohttp_session() if target.address else aiohttp.ClientSession()
         return service_type(
             api_key=user_config.tts.api_key,
             group_id=group_id,

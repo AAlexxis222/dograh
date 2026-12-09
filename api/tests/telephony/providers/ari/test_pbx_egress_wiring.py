@@ -141,7 +141,7 @@ async def test_initiate_call_reads_a_refused_redirect_as_the_pbx_refusing_the_ch
     session = MagicMock()
     session.__aenter__.return_value = session
     session.post.side_effect = aiohttp.ClientResponseError(
-        MagicMock(), (), status=301, message="redirect refused: PBX connections never follow redirects")
+        MagicMock(), (), status=301, message="redirect refused: pinned connections never follow redirects")
     monkeypatch.setattr(provider, "ari_session", AsyncMock(return_value=session))
     with pytest.raises(HTTPException) as e:
         await provider.ARIProvider(dict(CREDS)).initiate_call("1001", "http://unused", workflow_run_id=1)

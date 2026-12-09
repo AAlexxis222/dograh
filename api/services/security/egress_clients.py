@@ -72,7 +72,7 @@ async def _refuse_redirects(
             response.request_info,
             (response,),
             status=response.status,
-            message="redirect refused: PBX connections never follow redirects",
+            message="redirect refused: pinned connections never follow redirects",
             headers=response.headers,
         )
     return response
@@ -183,9 +183,9 @@ class EgressTarget:
         )
 
     def aiohttp_session(self, **kwargs: Any) -> aiohttp.ClientSession:
-        """An aiohttp session for a PBX endpoint that follows no redirect. Guard off: the caller's arguments plus
-        that refusal. Pinned: also connects to the checked address (the name stays in Host, SNI and the certificate
-        check) and reads no env settings."""
+        """An aiohttp session to a checked endpoint (a PBX, a service provider) that follows no redirect. Guard off:
+        the caller's arguments plus that refusal. Pinned: also connects to the checked address (the name stays in
+        Host, SNI and the certificate check) and reads no env settings."""
         if self.address is None:
             return aiohttp.ClientSession(middlewares=(_refuse_redirects,), **kwargs)
         return aiohttp.ClientSession(

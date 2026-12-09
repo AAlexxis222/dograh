@@ -1,9 +1,17 @@
+"""The URL policy of the voice-service factory: the checks a configured service URL passes before a client is built on it."""
+
 from urllib.parse import parse_qsl, urlparse, urlsplit, urlunparse
 
 from fastapi import HTTPException
 
 from api.services.configuration.client_urls import deepgram_client_url
-from api.services.security.egress_guard import EgressTarget, check_service_url
+from api.services.configuration.options import DEEPGRAM_BASE_URLS
+from api.services.security.egress_flag import url_guard_enforced
+from api.services.security.egress_guard import (
+    EgressBlocked,
+    EgressTarget,
+    check_service_url,
+)
 
 
 def validate_runtime_service_url(url: str, field_name: str) -> EgressTarget:
@@ -62,4 +70,39 @@ def deepgram_websocket_url(base_url: str, path: str = "") -> str:
     scheme = {"http": "ws", "https": "wss"}.get(parsed.scheme, parsed.scheme)
     return urlunparse(
         parsed._replace(scheme=scheme, path=parsed.path.rstrip("/") + path)
+    )
+
+
+DEEPGRAM_NOVA_HOST_REFUSAL = (
+    "a Deepgram Nova model cannot be pinned to the checked address, so in a cell it connects only to "
+    "Deepgram's own hosts over https on the default port"
+)
+_DEEPGRAM_NOVA_HINT = (
+    f"leave base_url blank or use one of {', '.join(DEEPGRAM_BASE_URLS)}; "
+    "a proxy or another host works only with a Flux model"
+)
+_DEEPGRAM_HOSTS = frozenset(urlsplit(url).hostname for url in DEEPGRAM_BASE_URLS)
+
+
+def validate_deepgram_nova_url(base_url: str) -> None:
+    """In a cell, a Nova model's ``base_url`` may only be one of Deepgram's own hosts (https, default port).
+
+    pipecat builds the Deepgram SDK client without a place to inject a transport, so the connection cannot be pinned
+    to the address the guard checked; limiting the host is what is left. Expects the normalised URL of
+    :func:`deepgram_base_url`. Looks nothing up. With the guard off it does nothing.
+    """
+    if not url_guard_enforced():
+        return
+    parts = urlsplit(base_url)
+    if (
+        parts.scheme == "https"
+        and parts.hostname in _DEEPGRAM_HOSTS
+        and parts.port in (None, 443)
+    ):
+        return
+    raise EgressBlocked(
+        parts.hostname or "(none)",
+        DEEPGRAM_NOVA_HOST_REFUSAL,
+        field="base_url",
+        hint=_DEEPGRAM_NOVA_HINT,
     )

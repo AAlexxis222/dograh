@@ -17,14 +17,17 @@ from api.schemas.ai_model_configuration import (
 )
 from api.services.configuration.client_urls import (
     SERVICE_URL_FIELDS,
+    deepgram_client_url,
     service_client_url,
 )
+from api.services.configuration.options import DEEPGRAM_FLUX_MODELS
 from api.services.configuration.registry import (
     HOPPER_API_BASE_URL,
     ServiceConfig,
     ServiceProviders,
 )
 from api.services.mps_service_key_client import mps_service_key_client
+from api.services.pipecat.service_urls import validate_deepgram_nova_url
 from api.services.security.egress_guard import EgressTarget, check_service_url
 
 AuthContext = TypedDict(
@@ -201,6 +204,20 @@ class UserConfigurationValidator:
                     )
                 except ValueError as e:
                     return [{"model": service_name, "message": str(e)}]
+
+        # A Nova model's client cannot be pinned, so in a cell only Deepgram's own hosts pass: saved exactly when a
+        # call can use it (the factory applies the same rule).
+        if (
+            service_name == "stt"
+            and provider == ServiceProviders.DEEPGRAM.value
+            and service_config.model not in DEEPGRAM_FLUX_MODELS
+        ):
+            try:
+                validate_deepgram_nova_url(
+                    deepgram_client_url(getattr(service_config, "base_url", None) or "")
+                )
+            except ValueError as e:
+                return [{"model": service_name, "message": str(e)}]
 
         # Speaches doesn't require an API key
         if provider == ServiceProviders.SPEACHES.value:

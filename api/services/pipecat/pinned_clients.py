@@ -52,3 +52,16 @@ def pin_websocket(service, target: EgressTarget):
 
     service._websocket_connect = connect
     return service
+
+
+def pin_aiohttp_session(service, target: EgressTarget):
+    """Give the service an aiohttp session pinned to the checked address, which the service owns and closes.
+
+    For a service that opens its own session when none is given (HuggingFace STT): ``_session_owner`` makes its
+    ``_close_session`` close this one. Returns the service.
+    """
+    if target.address is None:
+        return service
+    service._session = target.aiohttp_session()
+    service._session_owner = True
+    return service

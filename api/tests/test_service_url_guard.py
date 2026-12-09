@@ -11,6 +11,7 @@ from secrets import token_hex
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import httpx
 import httpx2
 import openai
@@ -21,6 +22,7 @@ from pipecat.services.huggingface.llm import HuggingFaceLLMService
 from pipecat.utils.run_context import run_id_var
 
 from api.services.configuration.check_validity import UserConfigurationValidator
+from api.services.configuration.options import DEEPGRAM_BASE_URLS
 from api.services.configuration.registry import (
     DeepgramSTTConfiguration,
     ElevenlabsSTTConfiguration,
@@ -36,6 +38,7 @@ from api.services.gen_ai.embedding.azure_openai_service import (
 )
 from api.services.gen_ai.embedding.openai_service import OpenAIEmbeddingService
 from api.services.pipecat.audio_config import AudioConfig
+from api.services.pipecat.openai_llm import DograhOpenAIResponsesLLMService
 from api.services.pipecat.pinned_clients import WEBSOCKET_HOST_REFUSAL
 from api.services.pipecat.service_factory import (
     create_llm_service_from_provider,
@@ -43,6 +46,7 @@ from api.services.pipecat.service_factory import (
     create_stt_service,
     create_tts_service,
 )
+from api.services.pipecat.service_urls import DEEPGRAM_NOVA_HOST_REFUSAL
 from api.services.security import egress_clients, egress_guard
 from api.services.security.egress_guard import (
     EgressBlocked,
@@ -859,6 +863,7 @@ def test_responses_llm_client_is_pinned_to_the_checked_address(enforced):
         base_url="https://proxy.example.com/v1",
         tuning={"llm": {"openai": {"options": {"api": "responses"}}}},
     )
+    assert isinstance(llm, DograhOpenAIResponsesLLMService)  # not the chat path
     _assert_pinned_httpx2(llm._client._client)
 
 
@@ -1109,3 +1114,73 @@ async def test_flux_is_pinned_to_the_base_url_without_ctor_url(enforced, monkeyp
 def test_websockets_connect_takes_a_proxy_argument():
     # pin_websocket passes proxy=None so an environment proxy cannot take the forced host
     assert "proxy" in inspect.signature(websockets.asyncio.client.connect).parameters
+
+
+async def _assert_session_pinned(session, host):
+    """The resolver of a pinned aiohttp session answers the checked address for the host and nothing else."""
+    try:
+        resolver = session.connector._resolver
+        assert [r["host"] for r in await resolver.resolve(host, 443)] == [PUBLIC_IP]
+        with pytest.raises(OSError):
+            await resolver.resolve("other.example.com", 443)
+        assert session._middlewares == (egress_clients._refuse_redirects,)
+        with pytest.raises(aiohttp.ClientResponseError) as e:
+            await egress_clients._refuse_redirects(
+                MagicMock(), AsyncMock(return_value=MagicMock(status=302))
+            )
+        assert e.value.message == "redirect refused: pinned connections never follow redirects"
+    finally:
+        await session.close()
+
+
+async def test_minimax_tts_session_is_pinned(enforced):
+    build, args, kwargs = FACTORY_CASES["tts.minimax/default"]
+    service = await build_resolving_service_hosts(build, *args, **kwargs)
+    await _assert_session_pinned(service._session, "api.minimax.io")
+
+
+async def test_minimax_tts_session_is_todays_plain_session_with_the_guard_off():
+    build, args, kwargs = FACTORY_CASES["tts.minimax/default"]
+    service = build(*args, **kwargs)
+    try:
+        assert service._session._middlewares == ()  # no redirect refusal: nothing changes with the guard off
+    finally:
+        await service._session.close()
+
+
+async def test_huggingface_stt_session_is_pinned(enforced):
+    build, args, kwargs = FACTORY_CASES["stt.huggingface/default"]
+    service = await build_resolving_service_hosts(build, *args, **kwargs)
+    assert service._session_owner  # _close_session closes the pinned session
+    await _assert_session_pinned(service._session, "router.huggingface.co")
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    ["https://dg-proxy.example.com", "http://api.deepgram.com", "https://api.deepgram.com:8443"],
+)
+def test_deepgram_nova_in_a_cell_refuses_a_non_deepgram_host(enforced, base_url):
+    config = SimpleNamespace(stt=DeepgramSTTConfiguration(api_key=KEY, base_url=base_url))
+    with pytest.raises(HTTPException) as e:
+        create_stt_service(config, AUDIO)
+    assert e.value.status_code == 400
+    assert DEEPGRAM_NOVA_HOST_REFUSAL in e.value.detail
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [*DEEPGRAM_BASE_URLS, *(url.removeprefix("https://") for url in DEEPGRAM_BASE_URLS)],
+)
+async def test_deepgram_nova_in_a_cell_accepts_the_deepgram_hosts(enforced, base_url):
+    config = SimpleNamespace(stt=DeepgramSTTConfiguration(api_key=KEY, base_url=base_url))
+    service = await build_resolving_service_hosts(create_stt_service, config, AUDIO)
+    assert service is not None
+
+
+def test_validator_refuses_a_non_deepgram_host_for_nova_in_a_cell(enforced):
+    statuses = UserConfigurationValidator()._validate_service(
+        DeepgramSTTConfiguration(api_key=KEY, base_url="https://dg-proxy.example.com"), "stt"
+    )
+    assert len(statuses) == 1
+    assert "code=tool_url_blocked" in statuses[0]["message"]
+    assert DEEPGRAM_NOVA_HOST_REFUSAL in statuses[0]["message"]
