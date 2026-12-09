@@ -30,15 +30,37 @@ from api.db.models import WebhookDeliveryModel
 from api.errors.failure import (
     DograhFailure,
     ErrorSource,
+    ErrorType,
     classify_exception,
     classify_http_response,
     log_failure,
 )
+from api.services.security.egress_guard import EgressBlocked, RefusalKind, guard_egress
 from api.tasks.function_names import FunctionNames
 from api.utils.credential_auth import build_auth_header
 
 # HTTP statuses that are worth retrying even though the server answered.
 _RETRYABLE_STATUS_CODES = {408, 425, 429, 500, 502, 503, 504}
+
+_URL_HINT = (
+    "point the webhook endpoint URL at a public http(s) endpoint: private, loopback, "
+    "link-local and internal service addresses are not reachable"
+)
+
+
+def _url_refused_failure(error: EgressBlocked) -> DograhFailure:
+    """The failure of a delivery whose endpoint URL the egress guard refused (user-owned)."""
+    return DograhFailure(
+        source=ErrorSource.WEBHOOK,
+        type=ErrorType.CONFIG_ERROR,
+        code="webhook-url-blocked",
+        internal_message=str(error),
+        external_message=f"The webhook endpoint URL was refused: {error.reason}. {error.hint}",
+        provider="webhook",
+        error_owner="user",
+        retryable=error.kind is RefusalKind.UNRESOLVED,
+    )
+
 
 _REDACTED = "[REDACTED]"
 _MAX_REQUEST_LOG_CHARS = 8_000
@@ -280,6 +302,11 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
     timeout = DEFAULT_WEBHOOK_DELIVERY_CONFIG["timeout_seconds"]
 
     try:
+        # The tenant sets this URL: the guard decides where the request may go, at every attempt (a name may
+        # answer another address by the retry). Guard off: the DEPLOYMENT_MODE check, as for tools.
+        target = await guard_egress(
+            delivery.endpoint_url, field="endpoint_url", hint=_URL_HINT
+        )
         headers = await _build_headers(delivery, attempt)
         _log_webhook_request(
             delivery,
@@ -288,7 +315,7 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
             headers=headers,
         )
 
-        async with httpx.AsyncClient() as client:
+        async with target.httpx_client() as client:
             if method in ("POST", "PUT", "PATCH"):
                 response = await client.request(
                     method=method,
@@ -306,6 +333,18 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
                 )
 
         response.raise_for_status()
+    except EgressBlocked as e:
+        if e.kind is RefusalKind.UNRESOLVED:
+            # DNS may answer at the next attempt, as a connect error retries today.
+            if await _handle_transient_failure(delivery, attempt, str(e), None):
+                _log_dead_letter_failure(delivery, _url_refused_failure(e))
+        else:
+            # The same URL is refused at every attempt: park it now.
+            await db_client.mark_webhook_delivery_dead_letter(
+                delivery.id, attempt, str(e), None
+            )
+            _log_dead_letter_failure(delivery, _url_refused_failure(e))
+        return
     except httpx.HTTPStatusError as e:
         status_code = e.response.status_code
         error = f"HTTP {status_code}: {e.response.text[:200]}"

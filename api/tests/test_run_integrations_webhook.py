@@ -1,3 +1,4 @@
+import socket
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -11,6 +12,7 @@ from api.db.models import (
     WorkflowModel,
     WorkflowRunModel,
 )
+from api.errors.failure import ErrorType
 from api.services.workflow.dto import WebhookNodeData
 from api.tasks.run_integrations import (
     _build_render_context,
@@ -674,3 +676,179 @@ async def test_deliver_webhook_delivered_but_record_failure_does_not_dead_letter
     db.mark_webhook_delivery_succeeded.assert_awaited_once()
     db.mark_webhook_delivery_dead_letter.assert_not_called()
     db.schedule_webhook_delivery_retry.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+        "http://minio:9000/bucket/key",
+        "http://10.0.0.5/hook",
+    ],
+)
+async def test_deliver_webhook_to_an_internal_target_dead_letters_without_a_request(
+    enforced, url
+):
+    delivery = _fake_delivery(endpoint_url=url)
+    db = _delivery_db(delivery)
+    httpx_mock = _mock_httpx()
+
+    with (
+        patch("api.tasks.webhook_delivery.db_client", db),
+        patch("api.tasks.webhook_delivery.httpx.AsyncClient", httpx_mock),
+    ):
+        await deliver_webhook(None, delivery.id)
+
+    httpx_mock.assert_not_called()  # red today: the request leaves for the internal target
+    db.mark_webhook_delivery_dead_letter.assert_awaited_once()
+    delivery_id, attempt, error, status_code = (
+        db.mark_webhook_delivery_dead_letter.call_args.args
+    )
+    assert (delivery_id, attempt, status_code) == (1, 1, None)
+    assert "tool_url_blocked" in error
+    db.schedule_webhook_delivery_retry.assert_not_called()
+    db.mark_webhook_delivery_succeeded.assert_not_called()
+
+
+async def test_deliver_webhook_unresolved_host_is_retried_without_a_request(
+    enforced, monkeypatch
+):
+    def no_answer(*args, **kwargs):
+        raise socket.gaierror("no such host")
+
+    monkeypatch.setattr("socket.getaddrinfo", no_answer)
+    delivery = _fake_delivery(attempt_count=0)
+    db = _delivery_db(delivery)
+    httpx_mock = _mock_httpx()
+
+    with (
+        patch("api.tasks.webhook_delivery.db_client", db),
+        patch("api.tasks.webhook_delivery.httpx.AsyncClient", httpx_mock),
+        patch("api.tasks.arq.enqueue_job", AsyncMock()),
+    ):
+        await deliver_webhook(None, delivery.id)
+
+    httpx_mock.assert_not_called()  # red today: no guard, the mocked request succeeds
+    db.schedule_webhook_delivery_retry.assert_awaited_once()
+    db.mark_webhook_delivery_dead_letter.assert_not_called()
+
+
+async def test_deliver_webhook_sends_through_the_guarded_client(enforced, public_dns):
+    built = []
+    client_context = _mock_httpx()
+
+    def client(**kwargs):
+        built.append(kwargs)
+        return client_context()
+
+    delivery = _fake_delivery()
+    db = _delivery_db(delivery)
+
+    with (
+        patch("api.tasks.webhook_delivery.db_client", db),
+        patch("api.tasks.webhook_delivery.httpx.AsyncClient", client),
+    ):
+        await deliver_webhook(None, delivery.id)
+
+    (kwargs,) = built
+    # red today: httpx.AsyncClient() is built with no arguments
+    assert kwargs["follow_redirects"] is False and kwargs["trust_env"] is False
+    assert "transport" in kwargs  # pinned to the address the guard checked
+    db.mark_webhook_delivery_succeeded.assert_awaited_once_with(1, 1, 200)
+
+
+async def test_deliver_webhook_guard_off_in_oss_mode_sends_as_before(monkeypatch):
+    monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "oss")
+    delivery = _fake_delivery(endpoint_url="http://10.0.0.5/hook")
+    db = _delivery_db(delivery)
+    httpx_mock = _mock_httpx()
+
+    with (
+        patch("api.tasks.webhook_delivery.db_client", db),
+        patch("api.tasks.webhook_delivery.httpx.AsyncClient", httpx_mock),
+    ):
+        await deliver_webhook(None, delivery.id)
+
+    # Guard off in oss mode: nothing is checked, as for tools. Red today only on the client arguments
+    # (httpx already defaults follow_redirects to False).
+    assert httpx_mock.call_args.kwargs == {"follow_redirects": False}
+    db.mark_webhook_delivery_succeeded.assert_awaited_once_with(1, 1, 200)
+
+
+async def test_deliver_webhook_refusal_logs_a_user_config_failure(enforced):
+    delivery = _fake_delivery(endpoint_url="http://169.254.169.254/latest/meta-data/")
+    db = _delivery_db(delivery)
+    captured = []
+
+    with (
+        patch("api.tasks.webhook_delivery.db_client", db),
+        patch("api.tasks.webhook_delivery.httpx.AsyncClient", _mock_httpx()),
+        patch(
+            "api.tasks.webhook_delivery.log_failure",
+            side_effect=lambda failure, **_context: captured.append(failure),
+        ),
+    ):
+        await deliver_webhook(None, delivery.id)
+
+    # red today: [] (the request is sent, it succeeds, nothing is logged)
+    assert [failure.code for failure in captured] == ["webhook-url-blocked"]
+    (failure,) = captured
+    assert failure.error_owner == "user" and failure.type == ErrorType.CONFIG_ERROR
+    # PERMANENT: the same URL is refused at every attempt
+    assert failure.retryable is False
+
+
+async def test_deliver_webhook_guard_off_outside_oss_dead_letters_a_private_target(
+    monkeypatch,
+):
+    # Guard off in a hosted (non-oss) deployment: the legacy DEPLOYMENT_MODE check runs (legacy_check=True, as for
+    # tools and the pre-call fetch) and refuses a private address with an OPERATOR refusal.
+    monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+    delivery = _fake_delivery(endpoint_url="http://10.0.0.5/hook")
+    db = _delivery_db(delivery)
+    httpx_mock = _mock_httpx()
+
+    with (
+        patch("api.tasks.webhook_delivery.db_client", db),
+        patch("api.tasks.webhook_delivery.httpx.AsyncClient", httpx_mock),
+    ):
+        await deliver_webhook(None, delivery.id)
+
+    httpx_mock.assert_not_called()  # red today: the request leaves for 10.0.0.5
+    db.mark_webhook_delivery_dead_letter.assert_awaited_once_with(
+        1, 1, "endpoint_url must resolve to a public IP address in SaaS mode", None
+    )
+    db.schedule_webhook_delivery_retry.assert_not_called()
+
+
+async def test_deliver_webhook_unresolved_host_on_the_last_attempt_dead_letters(
+    enforced, monkeypatch
+):
+    def no_answer(*args, **kwargs):
+        raise socket.gaierror("no such host")
+
+    monkeypatch.setattr("socket.getaddrinfo", no_answer)
+    # max_attempts=5: this is the last attempt
+    delivery = _fake_delivery(attempt_count=4)
+    db = _delivery_db(delivery)
+    httpx_mock = _mock_httpx()
+    captured = []
+
+    with (
+        patch("api.tasks.webhook_delivery.db_client", db),
+        patch("api.tasks.webhook_delivery.httpx.AsyncClient", httpx_mock),
+        patch(
+            "api.tasks.webhook_delivery.log_failure",
+            side_effect=lambda failure, **_context: captured.append(failure),
+        ),
+    ):
+        await deliver_webhook(None, delivery.id)
+
+    httpx_mock.assert_not_called()  # red today: no guard, the mocked request succeeds
+    db.mark_webhook_delivery_dead_letter.assert_awaited_once()
+    assert db.mark_webhook_delivery_dead_letter.call_args.args[:2] == (1, 5)
+    db.schedule_webhook_delivery_retry.assert_not_called()
+    (failure,) = captured
+    assert failure.code == "webhook-url-blocked" and failure.retryable is True
