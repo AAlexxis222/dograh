@@ -11,19 +11,21 @@ from api.db.credentials_at_rest import seal, unseal
 from api.db.models import WorkflowDefinitionModel, WorkflowModel, WorkflowRunModel
 
 
-def _require_scope(kind: str, method: str, action: str, **scope: int | None) -> None:
+def require_scope(kind: str, where: str, action: str, **scope: int | None) -> None:
     """Refuse a query with no tenant scope: every value of ``scope`` is None.
 
-    The one wording of the refusal (code=workflow_<kind>_unscoped), so the runbook
-    greps one shape; ``scope`` names the accepted filters, e.g. ``organization_id``
-    alone, or ``organization_id`` and ``user_id`` where either is enough.
+    The one wording of the refusal (code=workflow_<kind>_unscoped) for the workflow
+    and workflow run clients, so the runbook greps one shape; ``where`` is
+    "<client module>.<method>"; ``scope`` names the accepted filters, e.g.
+    ``organization_id`` alone, or ``organization_id`` and ``user_id`` where
+    either is enough.
     """
     if any(value is not None for value in scope.values()):
         return
     names = " and ".join(scope)
     verb = "is" if len(scope) == 1 else "are"
     raise ValueError(
-        f"code=workflow_{kind}_unscoped where=workflow_client.{method} "
+        f"code=workflow_{kind}_unscoped where={where} "
         f"reason={names} {verb} None, which would {action} every organization's workflows "
         "hint=pass the caller's selected organization (routes: get_user_with_selected_organization)"
     )
@@ -596,9 +598,9 @@ class WorkflowClient(BaseDBClient):
         Returns:
             List of WorkflowModel with only id, name, status, created_at loaded
         """
-        _require_scope(
+        require_scope(
             "listing",
-            "get_all_workflows_for_listing",
+            "workflow_client.get_all_workflows_for_listing",
             "list",
             organization_id=organization_id,
         )
@@ -631,8 +633,11 @@ class WorkflowClient(BaseDBClient):
         Returns:
             Dict with 'total', 'active', 'archived' counts
         """
-        _require_scope(
-            "counts", "get_workflow_counts", "count", organization_id=organization_id
+        require_scope(
+            "counts",
+            "workflow_client.get_workflow_counts",
+            "count",
+            organization_id=organization_id,
         )
         async with self.async_session() as session:
             query = select(
@@ -788,9 +793,9 @@ class WorkflowClient(BaseDBClient):
             ValueError: If the workflow with the given ID is not found, or if
                 neither organization_id nor user_id is given
         """
-        _require_scope(
+        require_scope(
             "update",
-            "update_workflow",
+            "workflow_client.update_workflow",
             "update",
             organization_id=organization_id,
             user_id=user_id,
@@ -863,9 +868,9 @@ class WorkflowClient(BaseDBClient):
         self, workflow_id: int, user_id: int = None, organization_id: int = None
     ) -> Optional[str]:
         """Get just the workflow name by ID; neither organization_id nor user_id raises ValueError"""
-        _require_scope(
+        require_scope(
             "name",
-            "get_workflow_name",
+            "workflow_client.get_workflow_name",
             "read",
             organization_id=organization_id,
             user_id=user_id,
