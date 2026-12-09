@@ -988,7 +988,30 @@ def test_dograh_embeddings_are_not_pinned(enforced, monkeypatch):
 
 
 def test_pinned_transport_keeps_the_connection_limits(enforced, monkeypatch):
-    from api.services.pipecat.pinned_clients import _PIPECAT_LIMITS
+    from pipecat.services.openai import base_llm
+    from pipecat.services.openai.llm import OpenAILLMService as PipecatOpenAILLMService
+
+    from api.services.pipecat.pinned_clients import _PINNED_OPENAI_SDK_LIMITS
+
+    # The limits pipecat gives its unpinned OpenAI client, read where it builds them.
+    pipecat_limits = []
+    real_limits = base_llm.connection_limits
+
+    def recording_limits(**kwargs):
+        pipecat_limits.append(kwargs)
+        return real_limits(**kwargs)
+
+    monkeypatch.setattr(base_llm, "connection_limits", recording_limits)
+    PipecatOpenAILLMService(api_key=KEY)
+    assert pipecat_limits == [
+        {
+            "max_keepalive_connections": _PINNED_OPENAI_SDK_LIMITS.max_keepalive_connections,
+            "max_connections": _PINNED_OPENAI_SDK_LIMITS.max_connections,
+            "keepalive_expiry": _PINNED_OPENAI_SDK_LIMITS.keepalive_expiry,
+        }
+    ], (
+        "pipecat changed its OpenAI client limits: update _PINNED_OPENAI_SDK_LIMITS in pinned_clients.py"
+    )
 
     built = []
     real_transport = httpx2.AsyncHTTPTransport
@@ -1006,9 +1029,9 @@ def test_pinned_transport_keeps_the_connection_limits(enforced, monkeypatch):
     )
     # red today: the pinned transport of the SDK's client does not exist, so none is
     # built with these limits
-    assert [kwargs for kwargs in built if kwargs.get("limits") is _PIPECAT_LIMITS] == [
-        {"trust_env": False, "limits": _PIPECAT_LIMITS}
-    ]
+    assert [
+        kwargs for kwargs in built if kwargs.get("limits") is _PINNED_OPENAI_SDK_LIMITS
+    ] == [{"trust_env": False, "limits": _PINNED_OPENAI_SDK_LIMITS}]
 
 
 # --- part B: the websocket services, Flux and Azure realtime connect to the address

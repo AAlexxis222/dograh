@@ -10,16 +10,20 @@ import httpx2
 
 from api.services.security.egress_guard import EgressTarget, ToolUrlBlocked
 
-# Pipecat's own limits for the OpenAI SDK client (pipecat/services/openai/base_llm.py): a pinned client keeps them,
-# or a turn of the LLM would open a new connection after the library's 5 s idle expiry.
-_PIPECAT_LIMITS = httpx2.Limits(
+# The limits of every pinned OpenAI SDK client (pin_openai_client: the OpenAI, Speaches, Azure and OpenRouter
+# services), copied from the ones pipecat gives its unpinned OpenAI client (pipecat/services/openai/base_llm.py):
+# without them a turn of the LLM would open a new connection after the library's 5 s idle expiry.
+# test_pinned_transport_keeps_the_connection_limits compares them with pipecat's.
+_PINNED_OPENAI_SDK_LIMITS = httpx2.Limits(
     max_keepalive_connections=100, max_connections=1000, keepalive_expiry=None
 )
 
 
 def pin_openai_client(service, target: EgressTarget):
     """Point the service's OpenAI SDK client (``service._client``) at the checked address; returns the service."""
-    service._client = target.pin_openai_sdk(service._client, limits=_PIPECAT_LIMITS)
+    service._client = target.pin_openai_sdk(
+        service._client, limits=_PINNED_OPENAI_SDK_LIMITS
+    )
     return service
 
 
