@@ -725,3 +725,27 @@ def test_sentry_events_from_app_settings_carry_no_query_string_of_the_inbound_re
         "method": "GET",
         "headers": headers,
     }, event["request"]
+
+
+def test_sentry_events_from_app_settings_redact_a_library_error_log_record():
+    """5f561dfc0fd4: a stdlib ERROR record reaches Sentry as a logentry (template, rendered text, arguments)."""
+
+    def library_error():
+        logging.getLogger("mcp.client.streamable_http").error(
+            "post to https://tenant.example.com/T01/PATHKEY/mcp failed with key %s",
+            KEY,  # the credential master key this file's fixture loads
+        )
+
+    (event,) = _sentry_events(
+        library_error,
+        integrations=[LoggingIntegration()],
+        **_app_sentry_options(),
+        **_app_sentry_hooks(),
+    )
+
+    # red if scrub_sentry_event skips the logentry: template, text and argument carry both keys
+    assert event["logentry"] == {
+        "message": "post to https://tenant.example.com failed with key %s",
+        "formatted": "post to https://tenant.example.com failed with key <redacted:secret>",
+        "params": ["<redacted:secret>"],
+    }, event["logentry"]
