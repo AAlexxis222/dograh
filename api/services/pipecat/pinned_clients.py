@@ -21,6 +21,8 @@ _PINNED_OPENAI_SDK_LIMITS = httpx2.Limits(
 
 def pin_openai_client(service, target: EgressTarget):
     """Point the service's OpenAI SDK client (``service._client``) at the checked address; returns the service."""
+    if target.address is None:
+        return service
     service._client = target.pin_openai_sdk(
         service._client, limits=_PINNED_OPENAI_SDK_LIMITS
     )
