@@ -688,3 +688,40 @@ def test_sentry_events_from_app_settings_carry_no_query_token_of_a_library_log_l
     assert crumb["message"].startswith(
         '127.0.0.1:50000 - "WebSocket /api/v1/ws/signaling/1/2?token=[REDACTED]'
     ), crumb
+
+
+def test_sentry_events_from_app_settings_carry_no_query_string_of_the_inbound_request():
+    """b7ff92d21a86: the ASGI integration attaches the raw query string of every request to its events.
+
+    The event is built the way SentryAsgiMiddleware's event processor fills it
+    (sentry_sdk/integrations/_asgi_common.py): the unit tests do not mount it.
+    """
+    access_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    headers = {"host": "api.example.com", "user-agent": "pytest"}
+
+    def error_inside_the_signaling_socket():
+        sentry_sdk.capture_event(
+            {
+                "message": "WebSocket error",
+                "level": "error",
+                "request": {
+                    "url": "wss://api.example.com/api/v1/ws/signaling/1/2",
+                    "method": "GET",
+                    "query_string": f"token={access_token}&from=%2B34612345678",
+                    "headers": dict(headers),
+                },
+            }
+        )
+
+    (event,) = _sentry_events(
+        error_inside_the_signaling_socket,
+        **_app_sentry_options(),
+        **_app_sentry_hooks(),
+    )
+
+    # red today: request.query_string reaches Sentry with the access token and the number
+    assert event["request"] == {
+        "url": "wss://api.example.com/api/v1/ws/signaling/1/2",
+        "method": "GET",
+        "headers": headers,
+    }, event["request"]
