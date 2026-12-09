@@ -27,7 +27,7 @@ from api.schemas.workflow import WorkflowRunResponseSchema
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
 from api.sdk_expose import sdk_expose
 from api.services import public_links
-from api.services.auth.depends import get_user
+from api.services.auth.depends import get_user, get_user_with_selected_organization
 from api.services.configuration.ai_model_configuration import (
     WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY,
     check_for_masked_keys_in_ai_model_configuration_v2,
@@ -681,7 +681,7 @@ class WorkflowSummaryResponse(BaseModel):
 
 @router.get("/count")
 async def get_workflow_count(
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(get_user_with_selected_organization),
 ) -> WorkflowCountResponse:
     """Get workflow counts for the authenticated user's organization.
 
@@ -732,7 +732,7 @@ def _validate_status_filter(status: Optional[str]) -> List[str]:
     ),
 )
 async def get_workflows(
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(get_user_with_selected_organization),
     status: Optional[str] = Query(
         None,
         description="Filter by status - can be single value (active/archived) or comma-separated (active,archived)",
@@ -1027,7 +1027,7 @@ async def create_workflow_draft(
 
 @router.get("/summary")
 async def get_workflows_summary(
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(get_user_with_selected_organization),
     status: Optional[str] = Query(
         None,
         description="Filter by status (e.g. 'active' or 'archived'). Omit to return all.",

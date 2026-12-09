@@ -586,7 +586,7 @@ class WorkflowClient(BaseDBClient):
                 raise
 
     async def get_all_workflows_for_listing(
-        self, organization_id: int = None, status: str = None
+        self, organization_id: int, status: str | None = None
     ) -> list[WorkflowModel]:
         """Get workflows with only the columns needed for listing.
 
@@ -594,12 +594,18 @@ class WorkflowClient(BaseDBClient):
         workflow_definition, template_context_variables, etc.
 
         Args:
-            organization_id: Filter by organization ID
+            organization_id: The caller's organization; required, None raises ValueError
             status: Filter by status (active/archived)
 
         Returns:
             List of WorkflowModel with only id, name, status, created_at loaded
         """
+        if organization_id is None:
+            raise ValueError(
+                "code=workflow_listing_unscoped where=workflow_client.get_all_workflows_for_listing "
+                "reason=organization_id is None, which would list every organization's workflows "
+                "hint=pass the caller's selected organization (routes: get_user_with_selected_organization)"
+            )
         async with self.async_session() as session:
             query = select(WorkflowModel).options(
                 load_only(
@@ -612,8 +618,7 @@ class WorkflowClient(BaseDBClient):
                 )
             )
 
-            if organization_id:
-                query = query.where(WorkflowModel.organization_id == organization_id)
+            query = query.where(WorkflowModel.organization_id == organization_id)
 
             if status:
                 query = query.where(WorkflowModel.status == status)
@@ -621,23 +626,28 @@ class WorkflowClient(BaseDBClient):
             result = await session.execute(query)
             return result.scalars().all()
 
-    async def get_workflow_counts(self, organization_id: int = None) -> dict[str, int]:
+    async def get_workflow_counts(self, organization_id: int) -> dict[str, int]:
         """Get workflow counts by status.
 
         Args:
-            organization_id: Filter by organization ID
+            organization_id: The caller's organization; required, None raises ValueError
 
         Returns:
             Dict with 'total', 'active', 'archived' counts
         """
+        if organization_id is None:
+            raise ValueError(
+                "code=workflow_counts_unscoped where=workflow_client.get_workflow_counts "
+                "reason=organization_id is None, which would count every organization's workflows "
+                "hint=pass the caller's selected organization (routes: get_user_with_selected_organization)"
+            )
         async with self.async_session() as session:
             query = select(
                 WorkflowModel.status,
                 func.count(WorkflowModel.id).label("count"),
             )
 
-            if organization_id:
-                query = query.where(WorkflowModel.organization_id == organization_id)
+            query = query.where(WorkflowModel.organization_id == organization_id)
 
             query = query.group_by(WorkflowModel.status)
 
