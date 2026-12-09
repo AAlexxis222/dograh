@@ -12,11 +12,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from loguru import logger
 
 from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
-from api.services.workflow.tools import knowledge_base
+from api.services.workflow.tools import knowledge_base, transfer_resolver
 
 API_DIR = Path(__file__).resolve().parents[1]
 _INFO_OR_ABOVE = {"info", "success", "warning", "error", "critical", "exception"}
@@ -185,3 +186,31 @@ async def test_end_call_logs_that_a_reason_was_given_not_its_text():
     assert f"reason_chars={len(reason)}" in text, text
     # red today: "End call reason: caller Ada Lovelace (ada@example.com) ..."
     assert "Ada Lovelace" not in text and "ada@example.com" not in text, text
+
+
+async def test_transfer_resolver_logs_argument_names_not_values_even_at_debug():
+    """cf4835dd7435: the key-name denylist let any value under another key through (LOG_LEVEL defaults to DEBUG)."""
+    target = MagicMock()
+    # The request line is logged just before the request: stop there.
+    target.httpx_client.side_effect = httpx.TimeoutException("slow")
+
+    async def resolve():
+        with pytest.raises(transfer_resolver.TransferResolutionError):
+            await transfer_resolver._execute_http_resolver(
+                resolver={"url": "https://resolver.example.com/r"},
+                resolved_arguments={
+                    "caller_name": "Ada Lovelace",
+                    "customer_number": "ORDER-4471-XYZ",
+                },
+                organization_id=1,
+                resolution_id="r-1",
+            )
+
+    with patch.object(
+        transfer_resolver, "guard_egress", AsyncMock(return_value=target)
+    ):
+        text = await _logged_by(resolve(), level="DEBUG")
+
+    assert "caller_name" in text and "customer_number" in text, text
+    # red today: arguments={'caller_name': 'Ada Lovelace', 'customer_number': 'ORDER-4471-XYZ'}
+    assert "Ada Lovelace" not in text and "ORDER-4471-XYZ" not in text, text
