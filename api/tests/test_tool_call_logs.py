@@ -1,0 +1,143 @@
+"""VOZ-N0-44 (f73cc6e06cfe): INFO and above never carry the values of a function call's arguments.
+
+They are built from what the caller says (names, phone numbers, emails), and a cell logs at INFO
+(api/services/runtime/cell_startup.py: DEBUG is the level that may log caller text).
+
+Limit of the AST test: it sees logger.<level>(...) calls only. logger.opt(...).info(...), logger.log("INFO", ...)
+and a value copied to another name first (args = params.arguments; logger.info(f"{args}")) escape it.
+"""
+
+import ast
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from loguru import logger
+
+from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
+
+API_DIR = Path(__file__).resolve().parents[1]
+_INFO_OR_ABOVE = {"info", "success", "warning", "error", "critical", "exception"}
+CALLER_ARGUMENTS = {"caller_name": "Ada Lovelace", "email": "ada@example.com"}
+
+
+_NAMES_ONLY = "argument_names"  # the helper that reduces arguments to their names
+
+
+def _is_names_only_call(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and (
+        (isinstance(node.func, ast.Name) and node.func.id == _NAMES_ONLY)
+        or (isinstance(node.func, ast.Attribute) and node.func.attr == _NAMES_ONLY)
+    )
+
+
+def _reads_arguments(call: ast.Call) -> bool:
+    """Whether the call's arguments read any <x>.arguments other than as a direct argument of argument_names."""
+    allowed = {
+        id(arg)
+        for inner in ast.walk(call)
+        if _is_names_only_call(inner)
+        for arg in inner.args
+    }
+    return any(
+        isinstance(part, ast.Attribute)
+        and part.attr == "arguments"
+        and id(part) not in allowed
+        for value in [*call.args, *(keyword.value for keyword in call.keywords)]
+        for part in ast.walk(value)
+    )
+
+
+def _argument_values_logged(path: Path) -> list[str]:
+    """logger.<info or above>(...) sites in one module whose arguments read <x>.arguments."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return [
+        f"{path.relative_to(API_DIR).as_posix()}:{node.lineno}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in _INFO_OR_ABOVE
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "logger"
+        and _reads_arguments(node)
+    ]
+
+
+def test_no_log_at_info_or_above_writes_function_call_argument_values():
+    sites = [
+        site
+        for path in sorted(API_DIR.rglob("*.py"))
+        # relative to api/: a checkout under a folder named "tests" must not exclude every file
+        if "tests" not in path.relative_to(API_DIR).parts
+        for site in _argument_values_logged(path)
+    ]
+    # red today: pipecat_engine.py:461, :580 and pipecat_engine_custom_tools.py:410, :439, :488, :680
+    assert sites == []
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [["Ada Lovelace"], '"Ada Lovelace"', None],
+    ids=["list", "json_text", "none"],
+)
+def test_argument_names_never_raises_and_never_writes_a_value(arguments):
+    # Imported here: the helper does not exist yet, and a module-level import would stop the whole file.
+    from api.services.workflow.pipecat_engine_custom_tools import argument_names
+
+    text = argument_names(arguments)  # red today: ImportError
+    assert text == f"argument_type={type(arguments).__name__}"
+    assert "Ada Lovelace" not in text
+    assert (
+        argument_names(dict(CALLER_ARGUMENTS))
+        == "argument_keys=['caller_name', 'email']"
+    )
+
+
+async def _info_text_of(handler) -> str:
+    lines = []
+    sink = logger.add(lambda message: lines.append(str(message)), level="INFO")
+    try:
+        await handler(
+            SimpleNamespace(
+                arguments=dict(CALLER_ARGUMENTS), result_callback=AsyncMock()
+            )
+        )
+    finally:
+        logger.remove(sink)
+    return "".join(lines)
+
+
+def _assert_names_without_values(text: str) -> None:
+    assert "caller_name" in text and "email" in text, text
+    assert "Ada Lovelace" not in text and "ada@example.com" not in text, text
+
+
+async def test_mcp_tool_call_logs_argument_names_only():
+    session = MagicMock()
+    session.call = AsyncMock(return_value="ok")
+    handler = CustomToolManager(MagicMock())._create_mcp_handler(
+        session, "mcp__crm__lookup"
+    )
+    _assert_names_without_values(await _info_text_of(handler))
+
+
+async def test_http_tool_call_logs_argument_names_only():
+    manager = CustomToolManager(MagicMock())
+    manager.get_organization_id = AsyncMock(return_value=1)
+    tool = SimpleNamespace(definition={"config": {}})
+    with patch(
+        "api.services.workflow.pipecat_engine_custom_tools.execute_http_tool",
+        AsyncMock(return_value={"status": "success"}),
+    ):
+        handler = manager._create_http_tool_handler(tool, "crm_lookup")
+        _assert_names_without_values(await _info_text_of(handler))
+
+
+async def test_calculator_call_logs_argument_names_only():
+    agent = MagicMock()
+    agent.bind_tool = lambda engine, function: function
+    manager = CustomToolManager(MagicMock(), agent=agent)
+    manager._register_calculator_handler()
+    handler = agent.llm.register_function.call_args.args[1]
+    _assert_names_without_values(await _info_text_of(handler))

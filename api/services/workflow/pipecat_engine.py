@@ -85,6 +85,7 @@ from api.services.workflow.pipecat_engine_context_summarizer import (
 )
 from api.services.workflow.pipecat_engine_custom_tools import (
     CustomToolManager,
+    argument_names,
 )
 from api.services.workflow.pipecat_engine_variable_extractor import (
     VariableExtractionManager,
@@ -458,7 +459,10 @@ class PipecatEngine:
             logger.info(
                 f"Function: {name} -> transitioning to node: {transition_to_node}"
             )
-            logger.info(f"Arguments: {function_call_params.arguments}")
+            logger.info(
+                "Function call arguments received "
+                f"{argument_names(function_call_params.arguments)}"
+            )
 
             try:
                 # Perform variable extraction before transitioning to new node
@@ -577,7 +581,10 @@ class PipecatEngine:
 
         async def retrieve_kb_func(function_call_params: FunctionCallParams) -> None:
             logger.info("LLM Function Call EXECUTED: retrieve_from_knowledge_base")
-            logger.info(f"Arguments: {function_call_params.arguments}")
+            logger.info(
+                "Function call arguments received "
+                f"{argument_names(function_call_params.arguments)}"
+            )
 
             try:
                 query = function_call_params.arguments.get("query", "")

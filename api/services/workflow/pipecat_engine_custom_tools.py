@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from loguru import logger
@@ -51,6 +52,17 @@ _TRANSFER_PLAYBACK_START_TIMEOUT_SECS = 5.0
 _TRANSFER_PLAYBACK_FINISH_TIMEOUT_SECS = 30.0
 _TRANSFER_EXTERNAL_PBX_API_TIMEOUT_SECS = 30.0
 _TRANSFER_POST_HANDOFF_DELAY_SECS = 4.0
+
+
+def argument_names(arguments: object) -> str:
+    """What a log at INFO may say about a function call's arguments: their names, never their values.
+
+    The values come from what the caller says. Never raises: the line sits before each handler's try, and a payload
+    that is not a mapping (a list, a JSON text) logs only its type name.
+    """
+    if isinstance(arguments, Mapping):
+        return f"argument_keys={list(arguments.keys())}"
+    return f"argument_type={type(arguments).__name__}"
 
 
 def _parse_timeout_s(raw: object) -> float:
@@ -407,7 +419,10 @@ class CustomToolManager:
 
         async def calculate_func(function_call_params: FunctionCallParams) -> None:
             logger.info("LLM Function Call EXECUTED: safe_calculator")
-            logger.info(f"Arguments: {function_call_params.arguments}")
+            logger.info(
+                "Function call arguments received "
+                f"{argument_names(function_call_params.arguments)}"
+            )
             try:
                 expr = function_call_params.arguments.get("expression", "")
                 result = safe_calculator(expr)
@@ -436,7 +451,10 @@ class CustomToolManager:
             function_call_params: FunctionCallParams,
         ) -> None:
             logger.info(f"HTTP Tool EXECUTED: {function_name}")
-            logger.info(f"Arguments: {function_call_params.arguments}")
+            logger.info(
+                "Function call arguments received "
+                f"{argument_names(function_call_params.arguments)}"
+            )
 
             try:
                 # Queue custom message before executing the API call
@@ -485,7 +503,10 @@ class CustomToolManager:
             function_call_params: FunctionCallParams,
         ) -> None:
             logger.info(f"MCP Tool EXECUTED: {function_name}")
-            logger.info(f"Arguments: {function_call_params.arguments}")
+            logger.info(
+                "Function call arguments received "
+                f"{argument_names(function_call_params.arguments)}"
+            )
             try:
                 result = await session.call(
                     function_name, function_call_params.arguments or {}
@@ -679,7 +700,7 @@ class CustomToolManager:
             logger.info(f"Transfer Call Tool EXECUTED: {function_name}")
             logger.info(
                 "Transfer call arguments received "
-                f"argument_keys={list((function_call_params.arguments or {}).keys())}"
+                f"{argument_names(function_call_params.arguments)}"
             )
 
             try:
