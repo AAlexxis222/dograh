@@ -815,7 +815,8 @@ async def test_with_the_guard_off_the_wrapper_builds_once_and_looks_nothing_up(
 
 def _assert_pinned_httpx2(http):
     assert isinstance(http, httpx2.AsyncClient)  # the SDK's own family
-    assert getattr(http._transport, "_address", None) == PUBLIC_IP  # red today: the SDK's default client
+    # red today: the SDK's default client
+    assert getattr(http._transport, "_address", None) == PUBLIC_IP
     assert http.follow_redirects is False
 
 
@@ -832,7 +833,8 @@ def test_openai_llm_client_is_pinned_to_the_checked_address(enforced):
 async def test_a_timeout_through_the_pinned_client_is_the_sdk_timeout(
     enforced, monkeypatch
 ):
-    AsyncWire(200, {}).patch(monkeypatch)  # nothing leaves the test, red or green (before the build)
+    # nothing leaves the test, red or green (before the build)
+    AsyncWire(200, {}).patch(monkeypatch)
     llm = await build_resolving_service_hosts(
         create_llm_service_from_provider,
         provider=ServiceProviders.OPENAI.value,
@@ -887,7 +889,8 @@ def test_azure_llm_client_is_pinned_on_both_api_surfaces(
         )._client
 
     client = build()
-    monkeypatch.delenv("URL_GUARD_ENFORCE")  # the same build, not pinned: what copy() must keep
+    # the same build, not pinned: what copy() must keep
+    monkeypatch.delenv("URL_GUARD_ENFORCE")
     unpinned = build()
     assert type(client) is client_class
     assert client.base_url == unpinned.base_url
@@ -1001,13 +1004,15 @@ def test_pinned_transport_keeps_the_connection_limits(enforced, monkeypatch):
         api_key=KEY,
         base_url="https://proxy.example.com/v1",
     )
-    # red today: the pinned transport of the SDK's client does not exist, so none is built with these limits
+    # red today: the pinned transport of the SDK's client does not exist, so none is
+    # built with these limits
     assert [kwargs for kwargs in built if kwargs.get("limits") is _PIPECAT_LIMITS] == [
         {"trust_env": False, "limits": _PIPECAT_LIMITS}
     ]
 
 
-# --- part B: the websocket services, Flux and Azure realtime connect to the address the guard checked ---
+# --- part B: the websocket services, Flux and Azure realtime connect to the address
+# the guard checked ---
 
 
 def _elevenlabs_tts_config():
@@ -1026,11 +1031,14 @@ def _elevenlabs_tts_config():
 async def test_websocket_service_connects_to_the_checked_address(enforced, monkeypatch):
     connect = AsyncMock()
     monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
-    # On the loop a cold host raises ServiceHostUnresolved: build the way the async callers do.
+    # On the loop a cold host raises ServiceHostUnresolved: build the way the async
+    # callers do.
     tts = await build_resolving_service_hosts(
         create_tts_service, _elevenlabs_tts_config(), AUDIO
     )
-    await tts._websocket_connect("wss://el.example.com/v1/text-to-speech/x/stream-input")
+    await tts._websocket_connect(
+        "wss://el.example.com/v1/text-to-speech/x/stream-input"
+    )
     assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
     assert connect.call_args.kwargs.get("proxy", "unset") is None
 
@@ -1073,7 +1081,9 @@ async def test_pinned_websocket_refuses_another_host(enforced, monkeypatch):
 
 async def test_azure_realtime_connects_to_the_checked_address(enforced, monkeypatch):
     connect = AsyncMock()
-    monkeypatch.setattr("pipecat.services.azure.realtime.llm.websocket_connect", connect)
+    monkeypatch.setattr(
+        "pipecat.services.azure.realtime.llm.websocket_connect", connect
+    )
     service = await build_resolving_service_hosts(
         create_realtime_llm_service, REALTIME_CASES["realtime.azure_realtime"], AUDIO
     )
@@ -1112,12 +1122,14 @@ async def test_flux_is_pinned_to_the_base_url_without_ctor_url(enforced, monkeyp
 
 
 def test_websockets_connect_takes_a_proxy_argument():
-    # pin_websocket passes proxy=None so an environment proxy cannot take the forced host
+    # pin_websocket passes proxy=None so an environment proxy cannot take the forced
+    # host
     assert "proxy" in inspect.signature(websockets.asyncio.client.connect).parameters
 
 
 async def _assert_session_pinned(session, host):
-    """The resolver of a pinned aiohttp session answers the checked address for the host and nothing else."""
+    """The resolver of a pinned aiohttp session answers the checked address for the host
+    and nothing else."""
     try:
         resolver = session.connector._resolver
         assert [r["host"] for r in await resolver.resolve(host, 443)] == [PUBLIC_IP]
@@ -1128,7 +1140,10 @@ async def _assert_session_pinned(session, host):
             await egress_clients._refuse_redirects(
                 MagicMock(), AsyncMock(return_value=MagicMock(status=302))
             )
-        assert e.value.message == "redirect refused: pinned connections never follow redirects"
+        assert (
+            e.value.message
+            == "redirect refused: pinned connections never follow redirects"
+        )
     finally:
         await session.close()
 
@@ -1143,7 +1158,8 @@ async def test_minimax_tts_session_is_todays_plain_session_with_the_guard_off():
     build, args, kwargs = FACTORY_CASES["tts.minimax/default"]
     service = build(*args, **kwargs)
     try:
-        assert service._session._middlewares == ()  # no redirect refusal: nothing changes with the guard off
+        # no redirect refusal: nothing changes with the guard off
+        assert service._session._middlewares == ()
     finally:
         await service._session.close()
 
@@ -1157,10 +1173,16 @@ async def test_huggingface_stt_session_is_pinned(enforced):
 
 @pytest.mark.parametrize(
     "base_url",
-    ["https://dg-proxy.example.com", "http://api.deepgram.com", "https://api.deepgram.com:8443"],
+    [
+        "https://dg-proxy.example.com",
+        "http://api.deepgram.com",
+        "https://api.deepgram.com:8443",
+    ],
 )
 def test_deepgram_nova_in_a_cell_refuses_a_non_deepgram_host(enforced, base_url):
-    config = SimpleNamespace(stt=DeepgramSTTConfiguration(api_key=KEY, base_url=base_url))
+    config = SimpleNamespace(
+        stt=DeepgramSTTConfiguration(api_key=KEY, base_url=base_url)
+    )
     with pytest.raises(HTTPException) as e:
         create_stt_service(config, AUDIO)
     assert e.value.status_code == 400
@@ -1169,17 +1191,25 @@ def test_deepgram_nova_in_a_cell_refuses_a_non_deepgram_host(enforced, base_url)
 
 @pytest.mark.parametrize(
     "base_url",
-    [*DEEPGRAM_BASE_URLS, *(url.removeprefix("https://") for url in DEEPGRAM_BASE_URLS)],
+    [
+        *DEEPGRAM_BASE_URLS,
+        *(url.removeprefix("https://") for url in DEEPGRAM_BASE_URLS),
+    ],
 )
 async def test_deepgram_nova_in_a_cell_accepts_the_deepgram_hosts(enforced, base_url):
-    config = SimpleNamespace(stt=DeepgramSTTConfiguration(api_key=KEY, base_url=base_url))
+    config = SimpleNamespace(
+        stt=DeepgramSTTConfiguration(api_key=KEY, base_url=base_url)
+    )
     service = await build_resolving_service_hosts(create_stt_service, config, AUDIO)
     assert service is not None
 
 
 def test_validator_refuses_a_non_deepgram_host_for_nova_in_a_cell(enforced):
     statuses = UserConfigurationValidator()._validate_service(
-        DeepgramSTTConfiguration(api_key=KEY, base_url="https://dg-proxy.example.com"), "stt"
+        DeepgramSTTConfiguration(
+            api_key=KEY, base_url="https://dg-proxy.example.com"
+        ),
+        "stt",
     )
     assert len(statuses) == 1
     assert "code=tool_url_blocked" in statuses[0]["message"]

@@ -55,6 +55,7 @@ from api.services.pipecat.openai_llm import (
 )
 from api.services.pipecat.pinned_clients import (
     pin_aiohttp_session,
+    pin_azure_realtime,
     pin_openai_client,
     pin_websocket,
 )
@@ -88,8 +89,8 @@ from api.services.pipecat.service_tuning_specs import (
 )
 from api.services.pipecat.service_urls import (
     deepgram_base_url,
+    deepgram_nova_base_url,
     deepgram_websocket_url,
-    validate_deepgram_nova_url,
     validate_deepgram_url,
     validate_runtime_service_url,
 )
@@ -615,10 +616,6 @@ def create_stt_service(
             )
 
         # Other models than flux
-        try:
-            validate_deepgram_nova_url(dg_base_url)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
         # Use language from user config, defaulting to "multi" for multilingual support
         language = getattr(user_config.stt, "language", None) or "multi"
         nova_settings = {
@@ -656,12 +653,13 @@ def create_stt_service(
             # Takes the host and derives the wss and https URLs itself. The
             # regional host is the only source: the tuning allow-list has no
             # base_url, and the Flux-only ctor.url was dropped above.
-            **_with_deepgram_privacy({"base_url": dg_base_url, **ctor}),
+            **_with_deepgram_privacy(
+                {"base_url": deepgram_nova_base_url(dg_base_url), **ctor}
+            ),
         )
     elif user_config.stt.provider == ServiceProviders.OPENAI.value:
         plan = tuning_for(tuning, "stt", ServiceProviders.OPENAI.value)
         kwargs = {}
-        target = EgressTarget()
         base_url = getattr(user_config.stt, "base_url", None)
         settings_kwargs = {"model": user_config.stt.model}
         # Both OpenAI STT services seed English (openai/stt.py:120,313), so
@@ -682,7 +680,11 @@ def create_stt_service(
             # local VAD, and who owns the turn is the turn PR's subject.
             if base_url:
                 kwargs["base_url"] = _openai_realtime_stt_base_url(base_url)
-                target = validate_runtime_service_url(kwargs["base_url"], "base_url")
+            target = (
+                validate_runtime_service_url(kwargs["base_url"], "base_url")
+                if base_url
+                else EgressTarget()
+            )
             return pin_websocket(
                 OpenAIRealtimeSTTService(
                     api_key=user_config.stt.api_key,
@@ -696,8 +698,12 @@ def create_stt_service(
                 target,
             )
         if base_url:
-            target = validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
+        target = (
+            validate_runtime_service_url(base_url, "base_url")
+            if base_url
+            else EgressTarget()
+        )
         return pin_openai_client(
             OpenAISTTService(
                 api_key=user_config.stt.api_key,
@@ -1163,10 +1169,13 @@ def create_tts_service(
         )
     elif user_config.tts.provider == ServiceProviders.OPENAI.value:
         kwargs = {}
-        target = EgressTarget()
         base_url = getattr(user_config.tts, "base_url", None)
+        target = (
+            validate_runtime_service_url(base_url, "base_url")
+            if base_url
+            else EgressTarget()
+        )
         if base_url:
-            target = validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
         plan = tuning_for(tuning, "tts", ServiceProviders.OPENAI.value)
         settings = build_settings(
@@ -1688,9 +1697,12 @@ def create_llm_service_from_provider(
         if provider == ServiceProviders.ATLASCLOUD.value and not base_url:
             base_url = ATLASCLOUD_API_BASE_URL
         kwargs = {}
-        target = EgressTarget()
+        target = (
+            validate_runtime_service_url(base_url, "base_url")
+            if base_url
+            else EgressTarget()
+        )
         if base_url:
-            target = validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
         return pin_openai_client(
             build_openai_llm(provider, model, api_key, plan, kwargs), target
@@ -1710,9 +1722,12 @@ def create_llm_service_from_provider(
         )
     elif provider == ServiceProviders.OPENROUTER.value:
         kwargs = {}
-        target = EgressTarget()
+        target = (
+            validate_runtime_service_url(base_url, "base_url")
+            if base_url
+            else EgressTarget()
+        )
         if base_url:
-            target = validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
         settings = build_settings(OpenRouterLLMSettings, chat_base, plan)
         if provider_order:
@@ -1747,9 +1762,11 @@ def create_llm_service_from_provider(
             settings=settings,
         )
     elif provider == ServiceProviders.AZURE.value:
-        target = EgressTarget()
-        if endpoint:
-            target = validate_runtime_service_url(endpoint, "endpoint")
+        target = (
+            validate_runtime_service_url(endpoint, "endpoint")
+            if endpoint
+            else EgressTarget()
+        )
         return pin_openai_client(
             AzureLLMService(
                 api_key=api_key,
@@ -2175,17 +2192,17 @@ def create_realtime_llm_service(
         _apply_realtime_fields(
             session_properties, provider, plan, _OPENAI_REALTIME_WRAPPERS
         )
-        service = DograhAzureRealtimeLLMService(
-            api_key=api_key,
-            base_url=wss_url,
-            settings=AzureRealtimeLLMSettings(
-                model=model,
-                session_properties=session_properties,
+        return pin_azure_realtime(
+            DograhAzureRealtimeLLMService(
+                api_key=api_key,
+                base_url=wss_url,
+                settings=AzureRealtimeLLMSettings(
+                    model=model,
+                    session_properties=session_properties,
+                ),
             ),
+            target,
         )
-        if target.address:
-            service._egress_target = target
-        return service
     else:
         raise HTTPException(
             status_code=400, detail=f"Invalid realtime LLM provider {provider}"

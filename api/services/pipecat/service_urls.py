@@ -51,7 +51,8 @@ def deepgram_base_url(service_config) -> tuple[str, EgressTarget]:
     # Blank is the default host, a bare host gets https (deepgram_client_url); the check judges that URL.
     base_url = deepgram_client_url(stored)
     if not stored.strip():
-        return base_url, EgressTarget()  # the default host: nobody configured it, nothing to check
+        # the default host: nobody configured it, nothing to check
+        return base_url, EgressTarget()
     return base_url, validate_deepgram_url(base_url, "base_url")
 
 
@@ -106,3 +107,12 @@ def validate_deepgram_nova_url(base_url: str) -> None:
         field="base_url",
         hint=_DEEPGRAM_NOVA_HINT,
     )
+
+
+def deepgram_nova_base_url(base_url: str) -> str:
+    """The base URL a Nova model is built on: the given one when the Nova rule lets it through, HTTP 400 when not."""
+    try:
+        validate_deepgram_nova_url(base_url)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return base_url

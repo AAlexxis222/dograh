@@ -177,6 +177,34 @@ class UserConfigurationValidator:
         )
         return status_list
 
+    def _checked_url_targets(
+        self, service_config: ServiceConfig, service_name: str
+    ) -> dict[str, EgressTarget]:
+        """Where each URL of the service may connect; a ValueError says which URL is refused and why."""
+        provider = service_config.provider
+        # Where each checked URL may connect: the key check below uses the same address. The check judges the URL
+        # the runtime's client will use, so a value is saved exactly when a call can use it.
+        targets: dict[str, EgressTarget] = {}
+        for url_field in SERVICE_URL_FIELDS:
+            url = getattr(service_config, url_field, None)
+            if url:
+                targets[url_field] = check_service_url(
+                    service_client_url(provider, service_name, url),
+                    field=url_field,
+                )
+
+        # A Nova model's client cannot be pinned, so in a cell only Deepgram's own hosts pass: saved exactly when a
+        # call can use it (the factory applies the same rule).
+        if (
+            service_name == "stt"
+            and provider == ServiceProviders.DEEPGRAM.value
+            and service_config.model not in DEEPGRAM_FLUX_MODELS
+        ):
+            validate_deepgram_nova_url(
+                deepgram_client_url(getattr(service_config, "base_url", None) or "")
+            )
+        return targets
+
     def _validate_service(
         self,
         service_config: Optional[ServiceConfig],
@@ -191,33 +219,10 @@ class UserConfigurationValidator:
 
         provider = service_config.provider
 
-        # Where each checked URL may connect: the key check below uses the same address. The check judges the URL
-        # the runtime's client will use, so a value is saved exactly when a call can use it.
-        targets: dict[str, EgressTarget] = {}
-        for url_field in SERVICE_URL_FIELDS:
-            url = getattr(service_config, url_field, None)
-            if url:
-                try:
-                    targets[url_field] = check_service_url(
-                        service_client_url(provider, service_name, url),
-                        field=url_field,
-                    )
-                except ValueError as e:
-                    return [{"model": service_name, "message": str(e)}]
-
-        # A Nova model's client cannot be pinned, so in a cell only Deepgram's own hosts pass: saved exactly when a
-        # call can use it (the factory applies the same rule).
-        if (
-            service_name == "stt"
-            and provider == ServiceProviders.DEEPGRAM.value
-            and service_config.model not in DEEPGRAM_FLUX_MODELS
-        ):
-            try:
-                validate_deepgram_nova_url(
-                    deepgram_client_url(getattr(service_config, "base_url", None) or "")
-                )
-            except ValueError as e:
-                return [{"model": service_name, "message": str(e)}]
+        try:
+            targets = self._checked_url_targets(service_config, service_name)
+        except ValueError as e:
+            return [{"model": service_name, "message": str(e)}]
 
         # Speaches doesn't require an API key
         if provider == ServiceProviders.SPEACHES.value:
