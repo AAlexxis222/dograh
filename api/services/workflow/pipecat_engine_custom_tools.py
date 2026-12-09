@@ -536,7 +536,10 @@ class CustomToolManager:
                     raw_reason = function_call_params.arguments.get("reason")
                     reason = raw_reason.strip() if isinstance(raw_reason, str) else ""
                     if reason:
-                        logger.info(f"End call reason: {reason}")
+                        # Written by the LLM from what the caller said: its length only (RUL-r1-2).
+                        logger.info(
+                            f"End call reason given: reason_chars={len(reason)}"
+                        )
                         self._engine.set_call_disposition(reason)
                     else:
                         logger.info(
