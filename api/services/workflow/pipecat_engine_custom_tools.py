@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from loguru import logger
@@ -22,7 +21,7 @@ from api.db import db_client
 from api.enums import ToolCategory, WorkflowRunMode
 from api.services.pipecat.audio_playback import play_audio_loop
 from api.services.pipecat.speech_playback import PlaybackOutcome, SpeechPlayback
-from api.services.security.redaction import mask_phone
+from api.services.security.redaction import argument_names, mask_phone
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.external_pbx import resolve_external_pbx_field_mappings
 from api.services.telephony.factory import get_telephony_provider_for_run
@@ -52,17 +51,6 @@ _TRANSFER_PLAYBACK_START_TIMEOUT_SECS = 5.0
 _TRANSFER_PLAYBACK_FINISH_TIMEOUT_SECS = 30.0
 _TRANSFER_EXTERNAL_PBX_API_TIMEOUT_SECS = 30.0
 _TRANSFER_POST_HANDOFF_DELAY_SECS = 4.0
-
-
-def argument_names(arguments: object) -> str:
-    """What a log at INFO may say about a function call's arguments: their names, never their values.
-
-    The values come from what the caller says. Never raises: the line sits before each handler's try, and a payload
-    that is not a mapping (a list, a JSON text) logs only its type name.
-    """
-    if isinstance(arguments, Mapping):
-        return f"argument_keys={list(arguments.keys())}"
-    return f"argument_type={type(arguments).__name__}"
 
 
 def _parse_timeout_s(raw: object) -> float:

@@ -83,7 +83,7 @@ def test_no_log_at_info_or_above_writes_function_call_argument_values():
 )
 def test_argument_names_never_raises_and_never_writes_a_value(arguments):
     # Imported here: the helper does not exist yet, and a module-level import would stop the whole file.
-    from api.services.workflow.pipecat_engine_custom_tools import argument_names
+    from api.services.security.redaction import argument_names
 
     text = argument_names(arguments)  # red today: ImportError
     assert text == f"argument_type={type(arguments).__name__}"

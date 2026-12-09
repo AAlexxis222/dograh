@@ -11,7 +11,7 @@ import base64
 import os
 import re
 import traceback
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from api.errors.failure import fold_for_gate, redact_credentials
 from api.services.security import credential_box
@@ -142,6 +142,17 @@ def mask_phone(number: str | None) -> str:
     and Spanish shapes, and a bare-digit pattern would also eat ids and times."""
     text = str(number or "")
     return f"***{text[-4:]}" if len(text) > 4 else "***"
+
+
+def argument_names(arguments: object) -> str:
+    """What a log at INFO may say about a function call's arguments: their names, never their values.
+
+    The values come from what the caller says. Never raises: the line sits before each handler's try, and a payload
+    that is not a mapping (a list, a JSON text) logs only its type name.
+    """
+    if isinstance(arguments, Mapping):
+        return f"argument_keys={list(arguments.keys())}"
+    return f"argument_type={type(arguments).__name__}"
 
 
 def redact(text: str, secrets: Iterable[str] | None = None) -> str:

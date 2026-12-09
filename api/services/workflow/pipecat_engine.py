@@ -60,6 +60,7 @@ import time
 from loguru import logger
 
 from api.services.managed_model_services import MPS_CORRELATION_ID_CONTEXT_KEY
+from api.services.security.redaction import argument_names
 from api.services.workflow import pipecat_engine_callbacks as engine_callbacks
 from api.services.workflow.answer_handling import (
     ANSWER_DECIDED_REASONS,
@@ -83,10 +84,7 @@ from api.services.workflow.pipecat_engine_context_composer import (
 from api.services.workflow.pipecat_engine_context_summarizer import (
     ContextSummarizationManager,
 )
-from api.services.workflow.pipecat_engine_custom_tools import (
-    CustomToolManager,
-    argument_names,
-)
+from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
 from api.services.workflow.pipecat_engine_variable_extractor import (
     VariableExtractionManager,
 )
