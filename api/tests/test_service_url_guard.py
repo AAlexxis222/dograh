@@ -1040,7 +1040,7 @@ def test_pinned_transport_keeps_the_connection_limits(enforced, monkeypatch):
 # the guard checked ---
 
 
-def _elevenlabs_tts_config():
+def _elevenlabs_tts_config(base_url="https://el.example.com"):
     return SimpleNamespace(
         tts=SimpleNamespace(
             provider=ServiceProviders.ELEVENLABS.value,
@@ -1048,7 +1048,7 @@ def _elevenlabs_tts_config():
             model="eleven_flash_v2_5",
             voice="voice-id",
             speed=1.0,
-            base_url="https://el.example.com",
+            base_url=base_url,
         )
     )
 
@@ -1102,6 +1102,22 @@ async def test_pinned_websocket_refuses_another_host(enforced, monkeypatch):
     assert e.value.reason == WEBSOCKET_HOST_REFUSAL
     assert e.value.where == "url host 'other.example.com'"
     assert connect.await_count == 0
+
+
+async def test_a_pinned_websocket_opens_on_a_checked_host_that_ends_in_a_dot(
+    enforced, monkeypatch
+):
+    # review r1 1e13ab42f70f: the guard accepts the dotted host, so its socket opens
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
+    tts = await build_resolving_service_hosts(
+        create_tts_service, _elevenlabs_tts_config("https://el.example.com."), AUDIO
+    )
+    # red before the fix: ToolUrlBlocked
+    await tts._websocket_connect(
+        "wss://el.example.com./v1/text-to-speech/x/stream-input"
+    )
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP
 
 
 async def test_azure_realtime_connects_to_the_checked_address(enforced, monkeypatch):
@@ -1213,6 +1229,44 @@ async def test_huggingface_stt_session_is_pinned(enforced):
     service = await build_resolving_service_hosts(build, *args, **kwargs)
     assert service._session_owner  # _close_session closes the pinned session
     await _assert_session_pinned(service._session, "router.huggingface.co")
+
+
+def _case_with_base_url(case, base_url):
+    """A FACTORY_CASES build whose service config has another base_url."""
+    build, (config, audio), kwargs = FACTORY_CASES[case]
+    ((role, service),) = vars(config).items()
+    config = SimpleNamespace(
+        **{role: SimpleNamespace(**{**vars(service), "base_url": base_url})}
+    )
+    return build, (config, audio), kwargs
+
+
+# aiohttp keeps one trailing dot of the URL host when it asks the resolver
+# (connector.py), so a pinned session must resolve the dotted host the guard accepted.
+
+
+async def test_huggingface_stt_session_resolves_a_checked_host_that_ends_in_a_dot(
+    enforced,
+):
+    # review r1 5841835c20bc
+    build, args, kwargs = _case_with_base_url(
+        "stt.huggingface/default", "https://router.huggingface.co./hf-inference"
+    )
+    service = await build_resolving_service_hosts(build, *args, **kwargs)
+    # red before the fix: OSError from the resolver
+    await _assert_session_pinned(service._session, "router.huggingface.co.")
+
+
+async def test_minimax_tts_session_resolves_a_checked_host_that_ends_in_a_dot(
+    enforced,
+):
+    # review r1 f6c5369effc4
+    build, args, kwargs = _case_with_base_url(
+        "tts.minimax/default", "https://api.minimax.io./v1"
+    )
+    service = await build_resolving_service_hosts(build, *args, **kwargs)
+    # red before the fix: OSError from the resolver
+    await _assert_session_pinned(service._session, "api.minimax.io.")
 
 
 @pytest.mark.parametrize(
