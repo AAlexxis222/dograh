@@ -2,6 +2,7 @@
 
 import ast
 import base64
+import logging
 import os
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 import sentry_sdk
 from sentry_sdk.integrations._wsgi_common import request_body_within_bounds
 from sentry_sdk.integrations.httpx import HttpxIntegration
+from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.transport import Transport
 
 from api.services.security import credential_box as cb
@@ -648,3 +650,41 @@ def test_sentry_events_from_app_settings_carry_no_request_body_or_unredacted_exc
         value
     )
     assert message_event["message"] == "retrying https://hooks.example.com"
+
+
+def test_sentry_events_from_app_settings_carry_no_query_token_of_a_library_log_line():
+    """44b56d5585d7: a stdlib log record becomes a breadcrumb before any log redaction runs."""
+    access_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    uvicorn_log = logging.getLogger("uvicorn.error")
+
+    def socket_session_with_an_error():
+        previous_level = uvicorn_log.level
+        uvicorn_log.setLevel(logging.INFO)
+        try:
+            # uvicorn's accept line for the signaling socket: the path with its query
+            uvicorn_log.info(
+                '%s - "WebSocket %s" [accepted]',
+                "127.0.0.1:50000",
+                f"/api/v1/ws/signaling/1/2?token={access_token}",
+            )
+        finally:
+            uvicorn_log.setLevel(previous_level)
+        sentry_sdk.capture_message("WebSocket error")
+
+    (event,) = _sentry_events(
+        socket_session_with_an_error,
+        integrations=[LoggingIntegration()],
+        **_app_sentry_options(),
+        **_app_sentry_hooks(),
+    )
+
+    (crumb,) = [
+        crumb
+        for crumb in event["breadcrumbs"]["values"]
+        if crumb.get("category") == "uvicorn.error"
+    ]
+    # red today: the breadcrumb message carries ?token=<access token> in clear
+    assert access_token not in repr(crumb), crumb
+    assert crumb["message"].startswith(
+        '127.0.0.1:50000 - "WebSocket /api/v1/ws/signaling/1/2?token=[REDACTED]'
+    ), crumb
