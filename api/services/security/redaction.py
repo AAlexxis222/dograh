@@ -13,7 +13,12 @@ import re
 import traceback
 from collections.abc import Iterable, Mapping
 
-from api.errors.failure import fold_for_gate, origins_only, redact_credentials
+from api.errors.failure import (
+    fold_for_gate,
+    origins_only,
+    redact_credentials,
+    url_origin,
+)
 from api.services.security import credential_box
 
 _PHONE = "<redacted:phone>"
@@ -198,3 +203,30 @@ def redact_log_record(record: dict, secrets: Iterable[str] | None = None) -> Non
         message = f"{message}\n{origins_only(redact(rendered, secrets)).rstrip()}"
         record["exception"] = None
     record["message"] = message
+
+
+# Fields of an http breadcrumb that hold the query and the fragment of the request URL.
+_BREADCRUMB_URL_PARTS = ("http.query", "http.fragment")
+
+
+def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
+    """Sentry ``before_breadcrumb``: a breadcrumb keeps only the origin of a URL.
+
+    The HTTP client integrations record each outgoing request with its whole URL,
+    query and fragment (a tenant key among them), and a library log breadcrumb's
+    message can carry the same URL. ``data`` is copied, not edited: the HTTP
+    integrations hand over their span's own dict.
+    """
+    data = crumb.get("data")
+    if isinstance(data, Mapping):
+        data = {
+            key: value
+            for key, value in data.items()
+            if key not in _BREADCRUMB_URL_PARTS
+        }
+        if "url" in data:
+            data["url"] = url_origin(data["url"])
+        crumb["data"] = data
+    if isinstance(crumb.get("message"), str):
+        crumb["message"] = origins_only(crumb["message"])
+    return crumb

@@ -9,6 +9,7 @@ from api.constants import (
     SENTRY_DSN,
 )
 from api.logging_config import ENVIRONMENT, setup_logging
+from api.services.security.redaction import scrub_sentry_breadcrumb
 
 # Set up logging and get the listener for cleanup
 setup_logging()
@@ -24,6 +25,9 @@ if SENTRY_DSN and (
         # key and other frames hold decrypted credentials. The log sinks keep
         # diagnose=False for the same reason (logging_config.py).
         include_local_variables=False,
+        # An outgoing request's breadcrumb keeps only the origin of its URL: the
+        # HTTP client integrations record its path, query and fragment.
+        before_breadcrumb=scrub_sentry_breadcrumb,
         environment=ENVIRONMENT,
     )
     print(f"Sentry initialized in environment: {ENVIRONMENT}")
