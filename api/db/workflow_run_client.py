@@ -7,7 +7,11 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from api.db.base_client import BaseDBClient
 from api.db.credentials_at_rest import unseal
-from api.db.filters import apply_workflow_run_filters, get_workflow_run_order_clause
+from api.db.filters import (
+    apply_workflow_run_filters,
+    get_workflow_run_order_clause,
+    require_scope,
+)
 from api.db.models import (
     OrganizationModel,
     UserModel,
@@ -15,11 +19,10 @@ from api.db.models import (
     WorkflowModel,
     WorkflowRunModel,
 )
-from api.db.workflow_client import require_scope
 from api.enums import CallType, StorageBackend, WorkflowRunMode
 from api.schemas.workflow import WorkflowRunResponseSchema
-from api.services.configuration.credential_refs import check_no_credential_values
 from api.services import public_links
+from api.services.configuration.credential_refs import check_no_credential_values
 from api.services.workflow.run_usage_response import format_public_cost_info
 from api.utils.recording_artifacts import get_recording_storage_key
 
