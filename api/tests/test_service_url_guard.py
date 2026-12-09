@@ -28,6 +28,7 @@ from api.services.configuration.client_urls import DEEPGRAM_NOVA_HOST_REFUSAL
 from api.services.configuration.options import DEEPGRAM_BASE_URLS
 from api.services.configuration.registry import (
     DeepgramSTTConfiguration,
+    DeepgramTTSConfiguration,
     ElevenlabsSTTConfiguration,
     ElevenlabsTTSConfiguration,
     OpenAILLMService,
@@ -1363,3 +1364,34 @@ def test_validator_refuses_a_non_deepgram_host_for_nova_in_a_cell(enforced):
     assert len(statuses) == 1
     assert "code=tool_url_blocked" in statuses[0]["message"]
     assert DEEPGRAM_NOVA_HOST_REFUSAL in statuses[0]["message"]
+
+
+@pytest.mark.parametrize(
+    "config, role",
+    [
+        (
+            DeepgramSTTConfiguration(
+                api_key=KEY,
+                model="flux-general-en",
+                language="en",
+                base_url="https://dg-proxy.example.com",
+            ),
+            "stt",
+        ),
+        (
+            DeepgramTTSConfiguration(
+                api_key=KEY, base_url="https://dg-proxy.example.com"
+            ),
+            "tts",
+        ),
+    ],
+    ids=["flux-stt", "tts"],
+)
+def test_validator_accepts_a_non_deepgram_host_for_flux_and_tts_in_a_cell(
+    enforced, monkeypatch, config, role
+):
+    # review r1 ce0ec9ab0827: these clients are pinned, so the Nova host rule does not apply
+    monkeypatch.setattr(
+        UserConfigurationValidator, "_check_deepgram_api_key", lambda *a: True
+    )
+    assert UserConfigurationValidator()._validate_service(config, role) == []
