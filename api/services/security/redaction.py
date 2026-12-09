@@ -13,7 +13,7 @@ import re
 import traceback
 from collections.abc import Iterable, Mapping
 
-from api.errors.failure import fold_for_gate, redact_credentials
+from api.errors.failure import fold_for_gate, origins_only, redact_credentials
 from api.services.security import credential_box
 
 _PHONE = "<redacted:phone>"
@@ -187,12 +187,14 @@ def redact_log_record(record: dict, secrets: Iterable[str] | None = None) -> Non
     has run, so redacting only ``record["message"]`` leaves a secret that sits
     in a ``raise`` line. Rendering the traceback here, redacting it and
     clearing ``record["exception"]`` keeps the formatted prefix (timestamp,
-    level, run_id, file:line) out of the redaction's reach in every sink.
+    level, run_id, file:line) out of the redaction's reach in every sink. The
+    exception text also keeps only the origin of each URL in it: a library's
+    error carries the whole tenant URL, a key in its path included.
     """
     message = redact(record["message"], secrets)
     exception = record["exception"]
     if exception is not None:
         rendered = "".join(traceback.format_exception(*exception))
-        message = f"{message}\n{redact(rendered, secrets).rstrip()}"
+        message = f"{message}\n{origins_only(redact(rendered, secrets)).rstrip()}"
         record["exception"] = None
     record["message"] = message
