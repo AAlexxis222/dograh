@@ -260,6 +260,22 @@ def _log_dead_letter_failure(
     )
 
 
+async def _handle_url_refusal(
+    delivery: WebhookDeliveryModel, attempt: int, error: EgressBlocked
+) -> None:
+    """Record a delivery whose endpoint URL the egress guard refused."""
+    if error.kind is RefusalKind.UNRESOLVED:
+        # DNS may answer at the next attempt, as a connect error retries today.
+        if await _handle_transient_failure(delivery, attempt, str(error), None):
+            _log_dead_letter_failure(delivery, _url_refused_failure(error))
+    else:
+        # The same URL is refused at every attempt: park it now.
+        await db_client.mark_webhook_delivery_dead_letter(
+            delivery.id, attempt, str(error), None
+        )
+        _log_dead_letter_failure(delivery, _url_refused_failure(error))
+
+
 async def deliver_webhook(_ctx, delivery_id: int) -> None:
     """Send one webhook delivery attempt and record the outcome.
 
@@ -319,16 +335,7 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
 
         response.raise_for_status()
     except EgressBlocked as e:
-        if e.kind is RefusalKind.UNRESOLVED:
-            # DNS may answer at the next attempt, as a connect error retries today.
-            if await _handle_transient_failure(delivery, attempt, str(e), None):
-                _log_dead_letter_failure(delivery, _url_refused_failure(e))
-        else:
-            # The same URL is refused at every attempt: park it now.
-            await db_client.mark_webhook_delivery_dead_letter(
-                delivery.id, attempt, str(e), None
-            )
-            _log_dead_letter_failure(delivery, _url_refused_failure(e))
+        await _handle_url_refusal(delivery, attempt, e)
         return
     except httpx.HTTPStatusError as e:
         status_code = e.response.status_code

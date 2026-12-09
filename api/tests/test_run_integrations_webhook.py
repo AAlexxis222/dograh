@@ -688,7 +688,7 @@ async def test_deliver_webhook_delivered_but_record_failure_does_not_dead_letter
 async def test_deliver_webhook_to_an_internal_target_dead_letters_without_a_request(
     enforced, url
 ):
-    delivery = _fake_delivery(endpoint_url=url)
+    delivery = _fake_delivery(endpoint_url=url, credential_uuid="c")
     db = _delivery_db(delivery)
     httpx_mock = _mock_httpx()
 
@@ -699,6 +699,8 @@ async def test_deliver_webhook_to_an_internal_target_dead_letters_without_a_requ
         await deliver_webhook(None, delivery.id)
 
     httpx_mock.assert_not_called()  # red today: the request leaves for the internal target
+    # The guard runs before the headers: no credential is fetched for a request that never goes out.
+    db.get_credential_by_uuid.assert_not_called()
     db.mark_webhook_delivery_dead_letter.assert_awaited_once()
     delivery_id, attempt, error, status_code = (
         db.mark_webhook_delivery_dead_letter.call_args.args
