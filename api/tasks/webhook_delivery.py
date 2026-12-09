@@ -249,6 +249,12 @@ async def _handle_transient_failure(
     return False
 
 
+def _webhook_exception_failure(error: Exception) -> DograhFailure:
+    return classify_exception(
+        error, source=ErrorSource.WEBHOOK, provider="webhook", error_owner="user"
+    )
+
+
 def _log_dead_letter_failure(
     delivery: WebhookDeliveryModel, failure: DograhFailure
 ) -> None:
@@ -260,20 +266,36 @@ def _log_dead_letter_failure(
     )
 
 
+async def _record_failed_attempt(
+    delivery: WebhookDeliveryModel,
+    attempt: int,
+    error: str,
+    status_code: Optional[int],
+    failure: DograhFailure,
+    *,
+    retry: bool,
+) -> None:
+    """Record a failed attempt: with ``retry``, a backed-off retry (parked once the
+    attempts run out), else park it now; a parked delivery logs ``failure``."""
+    if retry:
+        if not await _handle_transient_failure(delivery, attempt, error, status_code):
+            return
+    else:
+        await db_client.mark_webhook_delivery_dead_letter(
+            delivery.id, attempt, error, status_code
+        )
+    _log_dead_letter_failure(delivery, failure)
+
+
 async def _handle_url_refusal(
     delivery: WebhookDeliveryModel, attempt: int, error: EgressBlocked
 ) -> None:
-    """Record a delivery whose endpoint URL the egress guard refused."""
-    if error.kind is RefusalKind.UNRESOLVED:
-        # DNS may answer at the next attempt, as a connect error retries today.
-        if await _handle_transient_failure(delivery, attempt, str(error), None):
-            _log_dead_letter_failure(delivery, _url_refused_failure(error))
-    else:
-        # The same URL is refused at every attempt: park it now.
-        await db_client.mark_webhook_delivery_dead_letter(
-            delivery.id, attempt, str(error), None
-        )
-        _log_dead_letter_failure(delivery, _url_refused_failure(error))
+    """Record a delivery whose endpoint URL the egress guard refused: it retries as
+    the failure's ``retryable`` says (_url_refused_failure owns that rule)."""
+    failure = _url_refused_failure(error)
+    await _record_failed_attempt(
+        delivery, attempt, str(error), None, failure, retry=bool(failure.retryable)
+    )
 
 
 async def deliver_webhook(_ctx, delivery_id: int) -> None:
@@ -347,49 +369,28 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
             provider="webhook",
             error_owner="user",
         )
-        if status_code in _RETRYABLE_STATUS_CODES:
-            dead_lettered = await _handle_transient_failure(
-                delivery, attempt, error, status_code
-            )
-            if dead_lettered:
-                _log_dead_letter_failure(delivery, failure)
-        else:
-            # Permanent (auth/validation/not-found): retrying won't help. Park it.
-            await db_client.mark_webhook_delivery_dead_letter(
-                delivery.id, attempt, error, status_code
-            )
-            _log_dead_letter_failure(delivery, failure)
+        # Permanent (auth/validation/not-found): retrying won't help, park it. The
+        # status set, not failure.retryable, decides here (425 and 429 retry).
+        await _record_failed_attempt(
+            delivery,
+            attempt,
+            error,
+            status_code,
+            failure,
+            retry=status_code in _RETRYABLE_STATUS_CODES,
+        )
         return
     except httpx.RequestError as e:
         # Connect/read timeouts, DNS, connection resets -- the transient class that
         # previously lost the webhook entirely. str(e) is often empty, so use repr.
-        dead_lettered = await _handle_transient_failure(
-            delivery, attempt, repr(e), None
+        await _record_failed_attempt(
+            delivery, attempt, repr(e), None, _webhook_exception_failure(e), retry=True
         )
-        if dead_lettered:
-            _log_dead_letter_failure(
-                delivery,
-                classify_exception(
-                    e,
-                    source=ErrorSource.WEBHOOK,
-                    provider="webhook",
-                    error_owner="user",
-                ),
-            )
         return
     except Exception as e:
         # Unexpected (e.g. a bug): don't loop on it, surface as dead-letter.
-        await db_client.mark_webhook_delivery_dead_letter(
-            delivery.id, attempt, repr(e), None
-        )
-        _log_dead_letter_failure(
-            delivery,
-            classify_exception(
-                e,
-                source=ErrorSource.WEBHOOK,
-                provider="webhook",
-                error_owner="user",
-            ),
+        await _record_failed_attempt(
+            delivery, attempt, repr(e), None, _webhook_exception_failure(e), retry=False
         )
         return
 
