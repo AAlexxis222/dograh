@@ -125,8 +125,10 @@ def redact_failure_message(message: object) -> str:
     return value
 
 
-# A URL ends at whitespace, a quote, "<", ">", ")", "," or ";": what sticks to it in a message stays (B15).
-_URL_IN_TEXT_RE = re.compile(r"(?i)\b(?:https?|wss?)://[^\s'\"<>),;]+")
+# A URL ends only at whitespace, a quote, "<" or ">", and needs no word boundary before its scheme (repr() writes a
+# newline before it as "\n"). What sticks to it goes with it (RUL-r1-3, reverses B15): ")", "," and ";" are legal in a
+# path or query, and ending there left the rest of a tenant URL in the log.
+_URL_IN_TEXT_RE = re.compile(r"(?i)(?:https?|wss?)://[^\s'\"<>]+")
 
 
 def url_origin(url: object) -> str:
