@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 import sentry_sdk
+from sentry_sdk.integrations._wsgi_common import request_body_within_bounds
 from sentry_sdk.integrations.httpx import HttpxIntegration
 from sentry_sdk.transport import Transport
 
@@ -614,3 +615,36 @@ def test_sentry_events_from_app_settings_carry_no_url_path_or_query_of_an_outgoi
     assert "http.query" not in crumb["data"] and "http.fragment" not in crumb["data"]
     assert "SECRET" not in repr(crumb), crumb
     assert crumb["data"]["http.method"] == "POST"
+
+
+def test_sentry_events_from_app_settings_carry_no_request_body_or_unredacted_exception_text():
+    """fca6c2c8119b: request bodies were attached and exception values reached Sentry as raised."""
+    bodies_read = []
+    path_key = (
+        "PATH" + "KEY"
+    )  # built here: the frames' source context must not carry the value we look for
+    provider_key = "sk-live-" + "SECRETVALUE123"
+
+    def failing_route():
+        # The gate every request integration (starlette, fastapi, flask) asks before it reads a body.
+        bodies_read.append(request_body_within_bounds(sentry_sdk.get_client(), 10))
+        try:
+            raise RuntimeError(
+                f"POST https://hooks.example.com/T01/{path_key} failed with key {provider_key}"
+            )
+        except RuntimeError:
+            sentry_sdk.capture_exception()
+        sentry_sdk.capture_message(f"retrying https://hooks.example.com/T01/{path_key}")
+
+    exception_event, message_event = _sentry_events(
+        failing_route, **_app_sentry_options(), **_app_sentry_hooks()
+    )
+
+    # red today: max_request_body_size defaults to "medium", so a small JSON body is attached
+    assert bodies_read == [False]
+    (value,) = [v["value"] for v in exception_event["exception"]["values"]]
+    # red today: the value reaches Sentry as raised, path key and provider key in clear
+    assert value == "POST https://hooks.example.com failed with key <redacted:key>", (
+        value
+    )
+    assert message_event["message"] == "retrying https://hooks.example.com"
