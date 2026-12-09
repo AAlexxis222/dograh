@@ -13,17 +13,22 @@ from fastapi.testclient import TestClient
 
 from api.routes.campaign import router as campaign_router
 from api.routes.s3_signed_url import _authorize_and_get_workflow_run
+from api.routes.s3_signed_url import router as s3_router
 from api.routes.workflow import router as workflow_router
 from api.services.auth.depends import get_user
 
 
-def _client_without_organization(router) -> TestClient:
+def _client_as(router, user) -> TestClient:
     app = FastAPI()
     app.include_router(router)
-    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
-        id=1, selected_organization_id=None, is_superuser=False
-    )
+    app.dependency_overrides[get_user] = lambda: user
     return TestClient(app)
+
+
+def _client_without_organization(router) -> TestClient:
+    return _client_as(
+        router, SimpleNamespace(id=1, selected_organization_id=None, is_superuser=False)
+    )
 
 
 def _assert_refused(response) -> None:
@@ -154,6 +159,59 @@ async def test_signed_url_authorization_refuses_a_user_with_no_selected_organiza
     assert refused.value.status_code == 403
     assert refused.value.detail == "Access denied for this workflow run"
     mock_db.get_workflow_run.assert_not_called()
+
+
+# --- 64f642d5fe1a: file metadata
+
+_MEMBER = SimpleNamespace(id=1, selected_organization_id=3, is_superuser=False)
+_SUPERUSER = SimpleNamespace(id=2, selected_organization_id=None, is_superuser=True)
+
+
+def _file_metadata(user, key, workflow_run=None):
+    """GET /s3/file-metadata as user, with the run lookup answering workflow_run."""
+    client = _client_as(s3_router, user)
+    with (
+        patch("api.routes.s3_signed_url.db_client") as mock_db,
+        patch("api.routes.s3_signed_url.storage_fs") as storage,
+    ):
+        mock_db.get_workflow_run = AsyncMock(return_value=workflow_run)
+        mock_db.get_workflow_run_by_id = AsyncMock(return_value=workflow_run)
+        storage.aget_file_metadata = AsyncMock(return_value={"size": 1})
+        response = client.get("/s3/file-metadata", params={"key": key})
+    return response, storage.aget_file_metadata
+
+
+def test_file_metadata_of_a_run_outside_the_callers_organization_is_refused():
+    response, read_metadata = _file_metadata(_MEMBER, "recordings/7.wav")
+    # red today: a run not found under the caller's organization passed, and its file's metadata was returned
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"] == "Access denied for this workflow run"
+    read_metadata.assert_not_called()
+
+
+def test_file_metadata_of_a_key_with_no_run_is_refused_to_a_regular_user():
+    response, read_metadata = _file_metadata(_MEMBER, "voicemail_detections/7.wav")
+    # red today: a voicemail_detections/ key skipped every check
+    assert response.status_code == 403, response.text
+    read_metadata.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "user, key",
+    [
+        (_MEMBER, "recordings/7.wav"),
+        (_SUPERUSER, "recordings/7.wav"),
+        (_SUPERUSER, "voicemail_detections/7.wav"),
+    ],
+)
+def test_file_metadata_is_still_answered_to_the_runs_organization_and_to_a_superuser(
+    user, key
+):
+    response, _ = _file_metadata(
+        user, key, workflow_run=SimpleNamespace(storage_backend=None)
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"key": key, "metadata": {"size": 1}}
 
 
 async def test_get_workflow_runs_by_workflow_id_with_no_tenant_scope_is_refused(
