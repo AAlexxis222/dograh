@@ -884,14 +884,20 @@ class WorkflowClient(BaseDBClient):
     async def get_workflow_name(
         self, workflow_id: int, user_id: int = None, organization_id: int = None
     ) -> Optional[str]:
-        """Get just the workflow name by ID"""
+        """Get just the workflow name by ID; neither organization_id nor user_id raises ValueError"""
+        _require_scope(
+            "name",
+            "get_workflow_name",
+            "read",
+            organization_id=organization_id,
+            user_id=user_id,
+        )
         async with self.async_session() as session:
             query = select(WorkflowModel.name).where(WorkflowModel.id == workflow_id)
 
-            if organization_id:
-                # Filter by organization_id when provided
+            if organization_id is not None:
                 query = query.where(WorkflowModel.organization_id == organization_id)
-            elif user_id:
+            else:
                 # Fallback to user_id for backwards compatibility
                 query = query.where(WorkflowModel.user_id == user_id)
 

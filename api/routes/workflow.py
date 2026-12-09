@@ -842,7 +842,7 @@ class WorkflowVersionSummaryResponse(BaseModel):
 
 @router.get("/{workflow_id}/version-summaries")
 async def get_workflow_version_summaries(
-    workflow_id: int, user: UserModel = Depends(get_user)
+    workflow_id: int, user: UserModel = Depends(get_user_with_selected_organization)
 ) -> list[WorkflowVersionSummaryResponse]:
     workflow_name = await db_client.get_workflow_name(
         workflow_id, organization_id=user.selected_organization_id
