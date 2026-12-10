@@ -1,12 +1,10 @@
 """Redaction for loguru log records and Sentry: secrets and phone numbers never reach a sink.
 
-Scope: log records, and Sentry's events and breadcrumbs (``scrub_sentry_event``
-and ``scrub_sentry_breadcrumb``, wired in api/app.py next to
-max_request_body_size="never"). Sentry traces are not sent (no sample rate).
-Sentry's auto-enabled LoguruIntegration receives a message-only event (no
-structured frames) because the redacted traceback is folded into ``message``;
-an unhandled exception or a library's own log record reaches Sentry as raised,
-so ``scrub_sentry_event`` redacts those values too.
+Scope: log records, and Sentry's events and breadcrumbs. ``scrub_sentry_event`` and
+``scrub_sentry_breadcrumb`` (wired in api/app.py) build a new event or breadcrumb from
+an allowlist of fields: what is not listed never leaves, whatever the SDK adds later.
+Every text that leaves goes through ``scrub_text``. Sentry traces and logs are not sent
+(no sample rate, logs off; api/tests/test_credential_box.py pins the init options).
 """
 
 import base64
@@ -279,34 +277,147 @@ def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
     return kept
 
 
-def scrub_sentry_event(event: dict, hint: dict) -> dict:
-    """Sentry ``before_send``: the exception values and the message of an event go
-    through the log redaction and keep only the origin of each URL, and the
-    inbound request loses its query string.
+# What of an event leaves for Sentry (before_send). A field not listed is dropped, so
+# one that the SDK or an integration adds tomorrow does not leave until someone lists
+# it here. The field-by-field inventory for sentry-sdk 2.38.0 is in the VOZ-N0-45 plan.
+_EVENT_FIELDS = (
+    "event_id",
+    "timestamp",
+    "level",
+    "platform",
+    "logger",
+    "environment",
+    "release",
+    "dist",
+    "server_name",
+    "sdk",
+    "modules",
+    "fingerprint",
+)
+_EXCEPTION_FIELDS = ("type", "module")
+_MECHANISM_FIELDS = ("type", "handled")
+# A frame's position and the source lines around it, read from the file on disk; never
+# its local variables.
+_FRAME_FIELDS = (
+    "filename",
+    "abs_path",
+    "module",
+    "function",
+    "lineno",
+    "colno",
+    "in_app",
+    "pre_context",
+    "context_line",
+    "post_context",
+)
+_CONTEXT_FIELDS = {
+    "trace": ("trace_id", "span_id", "parent_span_id"),
+    "runtime": ("name", "version", "build"),
+}
+# A transaction named from these sources is a route template or a code name; from
+# "url" it is the raw request path, a capability token in it.
+_ROUTED_SOURCES = ("route", "component", "custom")
+# What stands for a request path when no route template is known (Sentry's
+# transaction, uvicorn's request lines in api/logging_config.py).
+UNROUTED = "<unrouted>"
 
-    Our own log lines are redacted by the loguru patcher before Sentry sees them;
-    an unhandled exception and a library's log record are not. A logging event
-    carries its message under ``logentry`` (template, rendered text, arguments).
+
+def _pick(value: object, fields: Iterable[str]) -> dict:
+    """The listed fields of a mapping ({} for anything else)."""
+    if not isinstance(value, Mapping):
+        return {}
+    return {key: value[key] for key in fields if key in value}
+
+
+def _values(container: object) -> list:
+    """The mappings in the "values" list of an event's exception or breadcrumbs entry."""
+    values = container.get("values") if isinstance(container, Mapping) else None
+    if not isinstance(values, list):
+        return []
+    return [value for value in values if isinstance(value, Mapping)]
+
+
+def _scrub_exception(exception: Mapping) -> dict:
+    kept = _pick(exception, _EXCEPTION_FIELDS)
+    if isinstance(exception.get("value"), str):
+        kept["value"] = scrub_text(exception["value"])
+    if isinstance(exception.get("mechanism"), Mapping):
+        kept["mechanism"] = _pick(exception["mechanism"], _MECHANISM_FIELDS)
+    frames = _pick(exception.get("stacktrace"), ("frames",)).get("frames")
+    if isinstance(frames, list):
+        kept["stacktrace"] = {
+            "frames": [_pick(frame, _FRAME_FIELDS) for frame in frames]
+        }
+    return kept
+
+
+def _scrub_logentry(logentry: Mapping) -> dict:
+    kept = {
+        key: scrub_text(logentry[key])
+        for key in ("message", "formatted")
+        if isinstance(logentry.get(key), str)
+    }
+    params = logentry.get("params")
+    if isinstance(
+        params, Mapping
+    ):  # a record logged with a mapping argument ("%(host)s")
+        kept["params"] = {
+            str(key): scrub_text(str(value)) for key, value in params.items()
+        }
+    elif isinstance(params, (list, tuple)):
+        kept["params"] = [scrub_text(str(value)) for value in params]
+    return kept
+
+
+def _scrub_request(request: Mapping) -> dict:
+    """The inbound request as its method and the origin of its URL.
+
+    The path carries capability tokens (public links, the carrier media socket) and the
+    query, headers, cookies, body and environment never leave. The route template is the
+    event's transaction.
     """
-    for exception in (event.get("exception") or {}).get("values") or ():
-        if isinstance(exception.get("value"), str):
-            exception["value"] = scrub_text(exception["value"])
+    kept = _pick(request, ("method",))
+    if not isinstance(kept.get("method"), str):
+        kept = {}
+    if "url" in request:
+        kept["url"] = url_origin(request["url"])
+    return kept
+
+
+def scrub_sentry_event(event: dict, hint: dict) -> dict:
+    """Sentry ``before_send``: a new event with only the listed fields, every text through scrub_text.
+
+    Our own log lines are redacted by the loguru patcher before Sentry sees them; an
+    unhandled exception and a library's log record are not, so every text is scrubbed
+    here. Breadcrumbs pass the breadcrumb allowlist again.
+    """
+    kept = _pick(event, _EVENT_FIELDS)
     if isinstance(event.get("message"), str):
-        event["message"] = scrub_text(event["message"])
-    logentry = event.get("logentry")
-    if isinstance(logentry, dict):
-        for key in ("message", "formatted"):
-            if isinstance(logentry.get(key), str):
-                logentry[key] = scrub_text(logentry[key])
-        if logentry.get("params"):
-            logentry["params"] = [
-                scrub_text(str(param)) for param in logentry["params"]
-            ]
-    request = event.get("request")
-    if isinstance(request, dict):
-        # The ASGI integration attaches the raw query string of every request: a
-        # socket's ?token= or ?api_key=, the caller's numbers on the Vonage answer
-        # URL. Removed, not redacted: the log redaction's query pattern needs the
-        # leading "?" or "&" that a bare query string does not have.
-        request.pop("query_string", None)
-    return event
+        kept["message"] = scrub_text(event["message"])
+    exceptions = [_scrub_exception(value) for value in _values(event.get("exception"))]
+    if exceptions:
+        kept["exception"] = {"values": exceptions}
+    if isinstance(event.get("logentry"), Mapping):
+        kept["logentry"] = _scrub_logentry(event["logentry"])
+    crumbs = [
+        scrub_sentry_breadcrumb(crumb, {})
+        for crumb in _values(event.get("breadcrumbs"))
+    ]
+    if crumbs:
+        kept["breadcrumbs"] = {"values": crumbs}
+    if isinstance(event.get("request"), Mapping):
+        kept["request"] = _scrub_request(event["request"])
+    if isinstance(event.get("contexts"), Mapping):
+        kept["contexts"] = {
+            name: _pick(event["contexts"][name], fields)
+            for name, fields in _CONTEXT_FIELDS.items()
+            if name in event["contexts"]
+        }
+    if "transaction" in event:
+        source = _pick(event.get("transaction_info"), ("source",)).get("source")
+        if source in _ROUTED_SOURCES:
+            kept["transaction"] = event["transaction"]
+            kept["transaction_info"] = {"source": source}
+        else:
+            kept["transaction"] = UNROUTED
+    return kept

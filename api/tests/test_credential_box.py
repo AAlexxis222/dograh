@@ -9,9 +9,13 @@ from pathlib import Path
 import httpx
 import pytest
 import sentry_sdk
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sentry_sdk.integrations._wsgi_common import request_body_within_bounds
+from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sentry_sdk.integrations.httpx import HttpxIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
+from sentry_sdk.integrations.starlette import StarletteIntegration
 from sentry_sdk.transport import Transport
 
 from api.services.security import credential_box as cb
@@ -728,12 +732,10 @@ def test_sentry_events_from_app_settings_carry_no_query_string_of_the_inbound_re
         **_app_sentry_hooks(),
     )
 
-    # red today: request.query_string reaches Sentry with the access token and the number
-    assert event["request"] == {
-        "url": "wss://api.example.com/api/v1/ws/signaling/1/2",
-        "method": "GET",
-        "headers": headers,
-    }, event["request"]
+    # red today: the url keeps its path and the headers stay; only the query string goes
+    assert event["request"] == {"method": "GET", "url": "wss://api.example.com"}, event[
+        "request"
+    ]
 
 
 def test_sentry_events_from_app_settings_redact_a_library_error_log_record(
@@ -825,3 +827,126 @@ def test_sentry_breadcrumb_hook_keeps_nothing_unlisted_and_never_raises():
         "a_field_a_later_sdk_adds": "x",
     }
     assert redaction.scrub_sentry_breadcrumb(crumb, {}) == {}
+
+
+def test_sentry_events_from_app_settings_carry_only_method_and_origin_of_the_inbound_request():
+    """b7ff92d21a86: request.url carried the path (a public link token) and request.headers the devops secret."""
+    link_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    devops_secret = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    signature = base64.urlsafe_b64encode(os.urandom(12)).decode()
+    app = FastAPI()
+
+    @app.get("/api/v1/public/download/workflow/{token}/{artifact_type}")
+    def download(token: str, artifact_type: str):
+        raise RuntimeError("storage unavailable")
+
+    def a_failing_public_link():
+        with TestClient(app, raise_server_exceptions=False) as client:
+            client.get(
+                f"/api/v1/public/download/workflow/{link_token}/recording?sig={signature}",
+                headers={"X-Dograh-Devops-Secret": devops_secret},
+            )
+
+    (event,) = _sentry_events(
+        a_failing_public_link,
+        integrations=[StarletteIntegration(), FastApiIntegration()],
+        **_app_sentry_options(),
+        **_app_sentry_hooks(),
+    )
+
+    # red today: the url keeps the path with the link token and the headers the devops secret
+    assert event["request"] == {"method": "GET", "url": "http://testserver"}, event[
+        "request"
+    ]
+    assert (
+        event["transaction"]
+        == "/api/v1/public/download/workflow/{token}/{artifact_type}"
+    )
+    for value in (link_token, devops_secret, signature):
+        assert value not in repr(event)
+
+
+def test_sentry_events_from_app_settings_carry_no_field_outside_the_allowlist():
+    """The class of b7ff92d21a86 and 805de971ad6d: a field left unless someone thought to remove it."""
+    path_key = base64.urlsafe_b64encode(os.urandom(12)).decode()
+    tenant_url = f"https://tenant.example.com/{path_key}/mcp"
+
+    def an_event_with_every_kind_of_field():
+        sentry_sdk.capture_event(
+            {
+                "message": "tool call failed",
+                "level": "error",
+                "logentry": {
+                    "message": "%(host)s failed",
+                    "formatted": f"{tenant_url} failed",
+                    "params": {"host": tenant_url},
+                },
+                "extra": {"tenant_url": tenant_url},
+                "tags": {"tenant": path_key},
+                "user": {"id": path_key},
+                "contexts": {
+                    "trace": {"trace_id": "a" * 32, "span_id": "b" * 16},
+                    "tenant": {"url": tenant_url},
+                },
+                "threads": {
+                    "values": [
+                        {
+                            "stacktrace": {
+                                "frames": [
+                                    {"function": "f", "vars": {"url": tenant_url}}
+                                ]
+                            }
+                        }
+                    ]
+                },
+                "transaction": f"/api/v1/public/signaling/{path_key}",
+                "transaction_info": {"source": "url"},
+                "a_field_a_later_sdk_adds": tenant_url,
+            }
+        )
+
+    (event,) = _sentry_events(
+        an_event_with_every_kind_of_field,
+        **_app_sentry_options(),
+        **_app_sentry_hooks(),
+    )
+
+    # red today: extra, tags, user, the tenant context, threads and the unknown field reach the transport
+    assert path_key not in repr(event), event
+    assert not {"extra", "tags", "user", "threads", "a_field_a_later_sdk_adds"} & set(
+        event
+    )
+    # 805de971ad6d: a mapping argument keeps its keys and its values, scrubbed
+    assert event["logentry"]["params"] == {"host": "https://tenant.example.com"}
+    assert event["transaction"] == redaction.UNROUTED
+    assert event["contexts"] == {"trace": {"trace_id": "a" * 32, "span_id": "b" * 16}}
+
+
+def test_sentry_event_hook_never_raises_on_odd_shapes():
+    """A hook that raises makes the SDK drop the event: an error would go unseen."""
+    event = {
+        "exception": "x",
+        "breadcrumbs": [],
+        "request": "y",
+        "contexts": 3,
+        "logentry": 4,
+        "message": 5,
+        "transaction": "t",
+    }
+    assert redaction.scrub_sentry_event(event, {}) == {
+        "transaction": redaction.UNROUTED
+    }
+
+
+def test_sentry_init_in_app_turns_on_only_events_and_breadcrumbs():
+    """Regression guard. before_send and before_breadcrumb see errors and breadcrumbs only: transactions, logs,
+    profiles and attachments leave by other paths, so app.py may not turn one on without changing this list."""
+    assert {kw.arg for kw in _app_sentry_init_keywords()} == {
+        "dsn",
+        "send_default_pii",
+        "include_local_variables",
+        "max_request_body_size",
+        "before_send",
+        "before_breadcrumb",
+        "environment",
+    }
