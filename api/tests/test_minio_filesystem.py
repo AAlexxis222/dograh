@@ -41,7 +41,9 @@ def minio_calls():
 @pytest.fixture(autouse=True)
 def fresh_process(monkeypatch):
     # The once-per-process warning keeps its memory in the module: every test starts clean.
-    monkeypatch.setattr(minio_module, "_POLICY_NOT_CHECKED_WARNED", set(), raising=False)
+    monkeypatch.setattr(
+        minio_module, "_POLICY_NOT_CHECKED_WARNED", set(), raising=False
+    )
 
 
 @pytest.fixture
@@ -100,7 +102,9 @@ def test_start_that_cannot_remove_the_policy_logs_it(minio_calls, errors, failur
     assert "hint=" in line
 
 
-def test_credentials_that_may_not_delete_policies_warn_once(minio_calls, errors, warning_lines):
+def test_credentials_that_may_not_delete_policies_warn_once(
+    minio_calls, errors, warning_lines
+):
     # A least-privilege external MinIO: no ERROR on every build, one WARNING per process.
     minio_calls.delete_policy.side_effect = _s3_error("AccessDenied")
     _fs()
@@ -116,7 +120,9 @@ def test_a_missing_bucket_is_created_before_its_policy_is_removed(minio_calls):
     minio_calls.bucket_exists.return_value = False
     order: list[str] = []
     minio_calls.make_bucket.side_effect = lambda name: order.append("make_bucket")
-    minio_calls.delete_policy.side_effect = lambda name: order.append("delete_bucket_policy")
+    minio_calls.delete_policy.side_effect = lambda name: order.append(
+        "delete_bucket_policy"
+    )
     _fs()
     minio_calls.make_bucket.assert_called_once_with("voice-audio")
     assert order == ["make_bucket", "delete_bucket_policy"]

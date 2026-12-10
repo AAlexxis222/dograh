@@ -49,7 +49,9 @@ def _previous_anonymous_policy(bucket: str) -> str:
 
 @pytest.fixture
 def upgraded_bucket():
-    admin = Minio(ENDPOINT, access_key="minioadmin", secret_key="minioadmin", secure=False)
+    admin = Minio(
+        ENDPOINT, access_key="minioadmin", secret_key="minioadmin", secure=False
+    )
     name = f"n047-{uuid.uuid4().hex[:12]}"
     admin.make_bucket(name)
     admin.set_bucket_policy(name, _previous_anonymous_policy(name))
@@ -60,7 +62,9 @@ def upgraded_bucket():
     admin.remove_bucket(name)
 
 
-async def test_an_upgraded_bucket_is_private_and_presigned_urls_open_it(upgraded_bucket):
+async def test_an_upgraded_bucket_is_private_and_presigned_urls_open_it(
+    upgraded_bucket,
+):
     admin, name = upgraded_bucket
     fs = MinioFileSystem(
         endpoint=ENDPOINT, bucket_name=name, public_endpoint=f"http://{ENDPOINT}"
@@ -83,18 +87,26 @@ async def test_an_upgraded_bucket_is_private_and_presigned_urls_open_it(upgraded
         )
         assert (await http.get(internal)).status_code == 200
 
-        upload = await fs.aget_presigned_put_url("campaigns/1/contacts.csv", expiration=60)
-        put = await http.put(upload, content=b"a,b", headers={"Content-Type": "text/csv"})
+        upload = await fs.aget_presigned_put_url(
+            "campaigns/1/contacts.csv", expiration=60
+        )
+        put = await http.put(
+            upload, content=b"a,b", headers={"Content-Type": "text/csv"}
+        )
         assert put.status_code == 200
     assert admin.stat_object(name, "campaigns/1/contacts.csv").size == 3
 
 
-async def test_a_presigned_url_opens_only_for_the_host_it_was_signed_for(upgraded_bucket):
+async def test_a_presigned_url_opens_only_for_the_host_it_was_signed_for(
+    upgraded_bucket,
+):
     # The proxy in front of MinIO must pass the browser's Host through unchanged.
     _, name = upgraded_bucket
     port = ENDPOINT.rsplit(":", 1)[1]
     fs = MinioFileSystem(
-        endpoint=ENDPOINT, bucket_name=name, public_endpoint=f"http://public.example:{port}"
+        endpoint=ENDPOINT,
+        bucket_name=name,
+        public_endpoint=f"http://public.example:{port}",
     )
     signed = urlsplit(await fs.aget_signed_url("recordings/1.wav", expiration=60))
     target = f"http://{ENDPOINT}{signed.path}?{signed.query}"
