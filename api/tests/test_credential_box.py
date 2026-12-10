@@ -763,3 +763,65 @@ def test_sentry_events_from_app_settings_redact_a_library_error_log_record(
         "formatted": "post to https://tenant.example.com failed with key <redacted:secret>",
         "params": ["<redacted:secret>"],
     }, event["logentry"]
+
+
+def test_sentry_breadcrumbs_from_app_settings_carry_only_listed_data(monkeypatch):
+    """A breadcrumb's data left whole: a log record's extras, boto3's object URL and its signed query."""
+    path_key = base64.urlsafe_b64encode(os.urandom(12)).decode()
+    signature = base64.urlsafe_b64encode(os.urandom(12)).decode()
+    tenant_log = logging.getLogger("api.tests.tenant_client")
+    # alembic's fileConfig (run by the DB fixtures) disables every logger that already exists.
+    monkeypatch.setattr(tenant_log, "disabled", False)
+
+    def a_library_line_and_a_storage_request():
+        previous_level = tenant_log.level
+        tenant_log.setLevel(logging.INFO)
+        try:
+            tenant_log.info(
+                "tenant call done",
+                extra={"tenant_url": f"https://crm.example.com/{path_key}"},
+            )
+        finally:
+            tenant_log.setLevel(previous_level)
+        # The breadcrumb Boto3Integration leaves for each S3 call (sentry_sdk/integrations/boto3.py:59-75).
+        sentry_sdk.add_breadcrumb(
+            type="http",
+            category="httplib",
+            data={
+                "aws.request.url": f"https://minio.internal:9000/recordings/{path_key}.wav",
+                "http.query": f"X-Amz-Signature={signature}",
+                "http.fragment": "",
+                "http.method": "GET",
+                "thread.name": "MainThread",
+            },
+        )
+        sentry_sdk.capture_message("storage failed")
+
+    (event,) = _sentry_events(
+        a_library_line_and_a_storage_request,
+        integrations=[LoggingIntegration()],
+        **_app_sentry_options(),
+        **_app_sentry_hooks(),
+    )
+
+    crumbs = event["breadcrumbs"]["values"]
+    (log_crumb,) = [c for c in crumbs if c.get("category") == "api.tests.tenant_client"]
+    (storage_crumb,) = [c for c in crumbs if c.get("category") == "httplib"]
+    # red today: the log breadcrumb's data is the record's extras, the tenant URL with its path key
+    assert "data" not in log_crumb, log_crumb
+    # red today: aws.request.url keeps the object key and http.query the signature
+    assert storage_crumb["data"] == {
+        "http.method": "GET",
+        "aws.request.url": "https://minio.internal:9000",
+    }, storage_crumb
+    assert path_key not in repr(event) and signature not in repr(event)
+
+
+def test_sentry_breadcrumb_hook_keeps_nothing_unlisted_and_never_raises():
+    """The HTTP integrations call before_breadcrumb from their request path: it must not raise on any shape."""
+    crumb = {
+        "message": 5,
+        "data": ["not", "a", "mapping"],
+        "a_field_a_later_sdk_adds": "x",
+    }
+    assert redaction.scrub_sentry_breadcrumb(crumb, {}) == {}

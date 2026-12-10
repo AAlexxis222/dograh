@@ -242,32 +242,41 @@ def redact_log_record(record: dict) -> None:
     record["message"] = message
 
 
-# Fields of an http breadcrumb that hold the query and the fragment of the request URL.
-_BREADCRUMB_URL_PARTS = ("http.query", "http.fragment")
+# What a breadcrumb may carry to Sentry (before_breadcrumb). A field not listed is
+# dropped, so one that a library or the SDK adds tomorrow does not leave until someone
+# lists it here.
+_BREADCRUMB_FIELDS = ("type", "category", "level", "timestamp")
+# From an http breadcrumb's data: method, status and reason, as recorded.
+_BREADCRUMB_DATA_FIELDS = ("http.method", "http.response.status_code", "reason")
+# The request URL, kept as its origin only: httpx, aiohttp and http.client write "url",
+# boto3 writes "aws.request.url".
+_BREADCRUMB_URL_FIELDS = ("url", "aws.request.url")
 
 
 def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
-    """Sentry ``before_breadcrumb``: the message is redacted like a log line and a URL keeps only its origin.
+    """Sentry ``before_breadcrumb``: a new breadcrumb with only the listed fields, its message through scrub_text.
 
-    The HTTP client integrations record each outgoing request with its whole URL,
-    query and fragment (a tenant key among them). A library log breadcrumb's
-    message is the stdlib record as logged, before any log sink's redaction runs
-    (uvicorn's WebSocket accept line carries the socket's ``?token=``). ``data``
-    is copied, not edited: the HTTP integrations hand over their span's own dict.
+    Dropped, among others: the query and fragment of an http breadcrumb, a log record's
+    extras (a log breadcrumb's data), a Redis key, a database user. The integration's own
+    data dict is not touched. Never raises: the HTTP integrations call it from their
+    request path.
     """
+    kept = {key: crumb[key] for key in _BREADCRUMB_FIELDS if key in crumb}
+    if isinstance(crumb.get("message"), str):
+        kept["message"] = scrub_text(crumb["message"])
     data = crumb.get("data")
     if isinstance(data, Mapping):
-        data = {
-            key: value
-            for key, value in data.items()
-            if key not in _BREADCRUMB_URL_PARTS
-        }
-        if "url" in data:
-            data["url"] = url_origin(data["url"])
-        crumb["data"] = data
-    if isinstance(crumb.get("message"), str):
-        crumb["message"] = scrub_text(crumb["message"])
-    return crumb
+        kept_data = {key: data[key] for key in _BREADCRUMB_DATA_FIELDS if key in data}
+        kept_data.update(
+            {
+                key: url_origin(data[key])
+                for key in _BREADCRUMB_URL_FIELDS
+                if key in data
+            }
+        )
+        if kept_data:
+            kept["data"] = kept_data
+    return kept
 
 
 def scrub_sentry_event(event: dict, hint: dict) -> dict:
@@ -290,7 +299,9 @@ def scrub_sentry_event(event: dict, hint: dict) -> dict:
             if isinstance(logentry.get(key), str):
                 logentry[key] = scrub_text(logentry[key])
         if logentry.get("params"):
-            logentry["params"] = [scrub_text(str(param)) for param in logentry["params"]]
+            logentry["params"] = [
+                scrub_text(str(param)) for param in logentry["params"]
+            ]
     request = event.get("request")
     if isinstance(request, dict):
         # The ASGI integration attaches the raw query string of every request: a
