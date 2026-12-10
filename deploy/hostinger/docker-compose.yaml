@@ -77,9 +77,9 @@ services:
       MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:-minioadmin}"
       MINIO_API_CORS_ALLOW_ORIGIN: "*"
     # No host ports. Browsers fetch audio via Traefik at
-    # https://${PUBLIC_HOST}/voice-audio/... (objects are public-read,
-    # unsigned URLs — no presign/host-signature to break). For console
-    # admin, port-forward 9001 over SSH instead of publishing it.
+    # https://${PUBLIC_HOST}/voice-audio/... with presigned URLs: the bucket has
+    # no policy, and Traefik passes the Host header the signature covers through
+    # unchanged. For console admin, port-forward 9001 over SSH instead of publishing it.
     volumes:
       - minio-data:/data
     healthcheck:
