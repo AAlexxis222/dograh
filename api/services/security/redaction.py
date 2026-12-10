@@ -211,6 +211,17 @@ def redact(text: str, secrets: Iterable[str] | None = None) -> str:
     return text
 
 
+def scrub_text(text: str) -> str:
+    """Text bound for Sentry, or a traceback bound for a log sink: every URL cut to its origin, then redacted.
+
+    The only function that composes origins_only and redact (a test keeps it so). The
+    order is the point: redact writes "<redacted...>" markers and the URL pattern stops
+    at "<", so redacting first left the rest of a URL's path and query after the marker
+    (c156f595dc3e).
+    """
+    return redact(origins_only(text), secret_values())
+
+
 def redact_log_record(record: dict) -> None:
     """loguru patcher: redact the message and fold the exception into it.
 
@@ -222,18 +233,13 @@ def redact_log_record(record: dict) -> None:
     exception text also keeps only the origin of each URL in it: a library's
     error carries the whole tenant URL, a key in its path included.
     """
-    secrets = secret_values()
-    message = redact(record["message"], secrets)
+    message = redact(record["message"], secret_values())
     exception = record["exception"]
     if exception is not None:
         rendered = "".join(traceback.format_exception(*exception))
-        message = f"{message}\n{origins_only(redact(rendered, secrets)).rstrip()}"
+        message = f"{message}\n{scrub_text(rendered).rstrip()}"
         record["exception"] = None
     record["message"] = message
-
-
-def _scrub(text: str) -> str:
-    return origins_only(redact(text, secret_values()))
 
 
 # Fields of an http breadcrumb that hold the query and the fragment of the request URL.
@@ -260,7 +266,7 @@ def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
             data["url"] = url_origin(data["url"])
         crumb["data"] = data
     if isinstance(crumb.get("message"), str):
-        crumb["message"] = _scrub(crumb["message"])
+        crumb["message"] = scrub_text(crumb["message"])
     return crumb
 
 
@@ -275,16 +281,16 @@ def scrub_sentry_event(event: dict, hint: dict) -> dict:
     """
     for exception in (event.get("exception") or {}).get("values") or ():
         if isinstance(exception.get("value"), str):
-            exception["value"] = _scrub(exception["value"])
+            exception["value"] = scrub_text(exception["value"])
     if isinstance(event.get("message"), str):
-        event["message"] = _scrub(event["message"])
+        event["message"] = scrub_text(event["message"])
     logentry = event.get("logentry")
     if isinstance(logentry, dict):
         for key in ("message", "formatted"):
             if isinstance(logentry.get(key), str):
-                logentry[key] = _scrub(logentry[key])
+                logentry[key] = scrub_text(logentry[key])
         if logentry.get("params"):
-            logentry["params"] = [_scrub(str(param)) for param in logentry["params"]]
+            logentry["params"] = [scrub_text(str(param)) for param in logentry["params"]]
     request = event.get("request")
     if isinstance(request, dict):
         # The ASGI integration attaches the raw query string of every request: a

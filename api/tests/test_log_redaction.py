@@ -1,6 +1,9 @@
+import ast
 import json
 import logging
 import re
+import sys
+from pathlib import Path
 
 import httpx
 import httpx2
@@ -528,3 +531,88 @@ def test_the_secret_set_is_computed_on_first_use_when_nothing_refreshed_it(monke
     monkeypatch.setattr(redaction, "active_secret_values", lambda: {"canary-secret-xyz"})
     monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
     assert redaction.secret_values() == ("canary-secret-xyz",)
+
+
+# Each text holds a URL whose path or query carries something redact rewrites, then
+# more path: redact's "<redacted...>" marker stopped the URL pattern there and the rest
+# of the URL stayed (c156f595dc3e).
+URLS_THAT_REDACT_FIRST_BREAKS = [
+    (
+        "GET https://user:pass@crm.example.com/x/TAILPATHKEY failed",
+        "GET https://crm.example.com failed",
+    ),
+    (
+        "Client error for url 'https://hooks.example.com/612345678/TAILPATHKEY/run'",
+        "Client error for url 'https://hooks.example.com'",
+    ),
+    (
+        f"POST https://mcp.example.com/{CANARY_KEY}/mcp/TAILPATHKEY failed",
+        "POST https://mcp.example.com failed",
+    ),
+    (
+        "GET https://crm.example.com/q?from=%2B34612345678&sig2=TAILPATHKEY failed",
+        "GET https://crm.example.com failed",
+    ),
+]
+
+
+@pytest.mark.parametrize(("text", "expected"), URLS_THAT_REDACT_FIRST_BREAKS)
+def test_sentry_exception_text_keeps_only_url_origins_whatever_redact_rewrites(
+    monkeypatch, text, expected
+):
+    monkeypatch.setattr(redaction, "_secret_values", ())
+    event = redaction.scrub_sentry_event(
+        {"exception": {"values": [{"type": "RuntimeError", "value": text}]}}, {}
+    )
+    (value,) = event["exception"]["values"]
+    assert value["value"] == expected
+
+
+@pytest.mark.parametrize(("text", "expected"), URLS_THAT_REDACT_FIRST_BREAKS)
+def test_exception_text_of_a_log_record_keeps_only_url_origins_whatever_redact_rewrites(
+    monkeypatch, text, expected
+):
+    monkeypatch.setattr(redaction, "_secret_values", ())
+    try:
+        raise RuntimeError(text)
+    except RuntimeError:
+        exception = sys.exc_info()
+    record = {"message": "request failed", "exception": exception}
+
+    redaction.redact_log_record(record)
+
+    assert "TAILPATHKEY" not in record["message"], record["message"]
+    assert record["message"].endswith(f"RuntimeError: {expected}"), record["message"]
+
+
+API_DIR = Path(__file__).resolve().parents[1]
+
+
+def _called_names(node: ast.AST) -> set[str]:
+    return {
+        call.func.id if isinstance(call.func, ast.Name) else call.func.attr
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call) and isinstance(call.func, (ast.Name, ast.Attribute))
+    }
+
+
+def test_redact_and_origins_only_are_composed_only_by_scrub_text():
+    """c156f595dc3e: the two chained in the wrong order left the rest of a URL; one function owns the order.
+
+    Limits: an alias (from ... import redact as r) and a composition split across two
+    functions are not seen.
+    """
+    offenders = []
+    for path in sorted(API_DIR.rglob("*.py")):
+        relative = path.relative_to(API_DIR)
+        if relative.parts[0] == "tests":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                continue
+            name = getattr(node, "name", "<lambda>")
+            if (relative.as_posix(), name) == ("services/security/redaction.py", "scrub_text"):
+                continue
+            if {"redact", "origins_only"} <= _called_names(node):
+                offenders.append(f"{relative.as_posix()}::{name}")
+    assert offenders == []
