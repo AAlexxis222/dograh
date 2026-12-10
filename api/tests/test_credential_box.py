@@ -548,6 +548,10 @@ def _sentry_events(action, **options) -> list[dict]:
         auto_enabling_integrations=False,
         **options,
     )
+    # As the app does: setup_logging computes the secret set before app.py starts Sentry.
+    # The previous set is put back in the finally, so no later test reads this file's key.
+    previous_secret_values = redaction._secret_values
+    redaction.refresh_secret_values()
     try:
         with (
             sentry_sdk.isolation_scope()
@@ -559,6 +563,7 @@ def _sentry_events(action, **options) -> list[dict]:
         # tracking, monitor) for the rest of the pytest session.
         sentry_sdk.get_client().close()
         sentry_sdk.get_global_scope().set_client(None)
+        redaction._secret_values = previous_secret_values
     return transport.events
 
 

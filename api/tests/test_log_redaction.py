@@ -10,6 +10,7 @@ from loguru import logger
 from api import logging_config
 from api.errors import failure
 from api.errors.failure import redact_credentials, redact_failure_message
+from api.services.security import redaction
 from api.services.security.redaction import known_secret_values, redact
 
 CANARY_KEY = "sk-live-ABCDEF1234567890"
@@ -305,6 +306,8 @@ def real_logging(monkeypatch):
         for lg in [logging.getLogger(name)]
     }
 
+    # setup_logging recomputes the secret set; monkeypatch puts the previous one back afterwards.
+    monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
     monkeypatch.setattr(logging_config, "ENVIRONMENT", "local")
     monkeypatch.setattr(logging_config, "LOG_FILE_PATH", None)
     monkeypatch.setattr(logging_config, "_logging_initialized", False)
@@ -500,3 +503,28 @@ def test_two_tokens_glued_together_are_both_redacted(monkeypatch):
     out = redact(f"a={first}{second} b", secrets=())
     assert not _token_parts_left(first, out) and not _token_parts_left(second, out), out
     assert out == "a=<redacted:credential_token><redacted:credential_token> b"
+
+
+def test_sentry_breadcrumb_hook_reuses_the_secret_set(monkeypatch):
+    """273348812f68, 364c79bda7d5: with Sentry on every INFO line is also a breadcrumb; the hook must not rescan the environment."""
+    calls = []
+
+    def counting_active_secret_values():
+        calls.append(1)
+        return {"canary-secret-xyz"}
+
+    monkeypatch.setattr(redaction, "active_secret_values", counting_active_secret_values)
+    monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
+    redaction.refresh_secret_values()  # what setup_logging does, once
+    for i in range(5):
+        crumb = redaction.scrub_sentry_breadcrumb(
+            {"message": f"line {i} carries canary-secret-xyz"}, {}
+        )
+        assert crumb["message"] == f"line {i} carries <redacted:secret>"
+    assert len(calls) == 1
+
+
+def test_the_secret_set_is_computed_on_first_use_when_nothing_refreshed_it(monkeypatch):
+    monkeypatch.setattr(redaction, "active_secret_values", lambda: {"canary-secret-xyz"})
+    monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
+    assert redaction.secret_values() == ("canary-secret-xyz",)

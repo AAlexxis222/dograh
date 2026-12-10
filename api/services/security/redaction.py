@@ -102,10 +102,10 @@ def active_secret_values() -> set[str]:
     """Secret values this process holds in memory right now, for log redaction.
 
     Today: the values of secret-named environment variables and each credential
-    master key with its derived forms (VOZ-AC-B6-16). The log patcher
-    binds this set once, at ``setup_logging``, so a secret loaded later (the
-    decrypted database credentials of VOZ-N0-24) is not redacted until the
-    credential box rebuilds that binding with a refreshed set.
+    master key with its derived forms (VOZ-AC-B6-16).
+    refresh_secret_values computes this set once (setup_logging calls it), so a
+    secret loaded later (the decrypted database credentials of VOZ-N0-24) is not
+    redacted until something calls refresh_secret_values again.
     """
     values = {
         value
@@ -140,6 +140,30 @@ def known_secret_values() -> tuple[str, ...]:
     """Secret values held by this process, longest first, so a secret that is a
     prefix of another cannot leave the tail of the longer one in clear."""
     return tuple(sorted(active_secret_values(), key=len, reverse=True))
+
+
+# The secret set the log patcher and the Sentry hooks redact with. Nothing on a hot
+# path reads the environment: with Sentry on, every log line at INFO or above is also
+# a breadcrumb, and the scan costs ~130 us (273348812f68).
+_secret_values: tuple[str, ...] | None = None
+
+
+def refresh_secret_values() -> tuple[str, ...]:
+    """Recompute the secret set the log patcher and the Sentry hooks use, and return it.
+
+    setup_logging calls it once. It is the one place to call again when this
+    process loads a secret later: logs and Sentry see the new set together.
+    """
+    global _secret_values
+    _secret_values = known_secret_values()
+    return _secret_values
+
+
+def secret_values() -> tuple[str, ...]:
+    """The set of the last refresh_secret_values; computed now if nothing refreshed it yet."""
+    if _secret_values is None:
+        return refresh_secret_values()
+    return _secret_values
 
 
 def mask_phone(number: str | None) -> str:
@@ -187,7 +211,7 @@ def redact(text: str, secrets: Iterable[str] | None = None) -> str:
     return text
 
 
-def redact_log_record(record: dict, secrets: Iterable[str] | None = None) -> None:
+def redact_log_record(record: dict) -> None:
     """loguru patcher: redact the message and fold the exception into it.
 
     loguru renders traceback source lines at format time, after any patcher
@@ -198,6 +222,7 @@ def redact_log_record(record: dict, secrets: Iterable[str] | None = None) -> Non
     exception text also keeps only the origin of each URL in it: a library's
     error carries the whole tenant URL, a key in its path included.
     """
+    secrets = secret_values()
     message = redact(record["message"], secrets)
     exception = record["exception"]
     if exception is not None:
@@ -208,7 +233,7 @@ def redact_log_record(record: dict, secrets: Iterable[str] | None = None) -> Non
 
 
 def _scrub(text: str) -> str:
-    return origins_only(redact(text))
+    return origins_only(redact(text, secret_values()))
 
 
 # Fields of an http breadcrumb that hold the query and the fragment of the request URL.

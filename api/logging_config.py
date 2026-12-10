@@ -1,4 +1,3 @@
-import functools
 import logging
 import os
 import sys
@@ -17,7 +16,7 @@ from api.constants import (
 )
 from api.enums import Environment
 from api.errors.failure import origins_only
-from api.services.security.redaction import known_secret_values, redact_log_record
+from api.services.security.redaction import redact_log_record, refresh_secret_values
 from api.utils.worker import get_worker_id, is_worker_process
 
 # Track if logging has been initialized
@@ -76,13 +75,12 @@ def enrich_log_record(record):
     extra["classification_mode"] = "fallback"
 
 
-def patch_log_record(record, secrets=None):
-    """Single loguru patcher: run context and classification, then redaction.
-
-    ``secrets`` is the longest-first secret set; ``setup_logging`` binds it once
-    so the hot path never scans ``os.environ``."""
+def patch_log_record(record):
+    """Single loguru patcher: run context and classification, then redaction with
+    the secret set setup_logging computed (refresh_secret_values), so the hot path
+    never scans os.environ."""
     enrich_log_record(record)
-    redact_log_record(record, secrets)
+    redact_log_record(record)
 
 
 def setup_logging():
@@ -108,9 +106,10 @@ def setup_logging():
 
     # Configure the shared core so ALL logger references (including ones imported
     # before this runs) get the same run and ownership metadata.
+    refresh_secret_values()
     loguru.logger.configure(
         extra={"run_id": None},
-        patcher=functools.partial(patch_log_record, secrets=known_secret_values()),
+        patcher=patch_log_record,
     )
     patched = loguru.logger
 
