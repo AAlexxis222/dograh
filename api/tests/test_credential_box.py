@@ -652,10 +652,14 @@ def test_sentry_events_from_app_settings_carry_no_request_body_or_unredacted_exc
     assert message_event["message"] == "retrying https://hooks.example.com"
 
 
-def test_sentry_events_from_app_settings_carry_no_query_token_of_a_library_log_line():
+def test_sentry_events_from_app_settings_carry_no_query_token_of_a_library_log_line(
+    monkeypatch,
+):
     """44b56d5585d7: a stdlib log record becomes a breadcrumb before any log redaction runs."""
     access_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
     uvicorn_log = logging.getLogger("uvicorn.error")
+    # alembic's fileConfig (run by the DB fixtures) disables every logger that already exists.
+    monkeypatch.setattr(uvicorn_log, "disabled", False)
 
     def socket_session_with_an_error():
         previous_level = uvicorn_log.level
@@ -727,11 +731,16 @@ def test_sentry_events_from_app_settings_carry_no_query_string_of_the_inbound_re
     }, event["request"]
 
 
-def test_sentry_events_from_app_settings_redact_a_library_error_log_record():
+def test_sentry_events_from_app_settings_redact_a_library_error_log_record(
+    monkeypatch,
+):
     """5f561dfc0fd4: a stdlib ERROR record reaches Sentry as a logentry (template, rendered text, arguments)."""
+    sdk_log = logging.getLogger("mcp.client.streamable_http")
+    # alembic's fileConfig (run by the DB fixtures) disables every logger that already exists.
+    monkeypatch.setattr(sdk_log, "disabled", False)
 
     def library_error():
-        logging.getLogger("mcp.client.streamable_http").error(
+        sdk_log.error(
             "post to https://tenant.example.com/T01/PATHKEY/mcp failed with key %s",
             KEY,  # the credential master key this file's fixture loads
         )
