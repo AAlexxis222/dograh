@@ -1,10 +1,12 @@
-"""VOZ-N0-44 (f73cc6e06cfe): INFO and above never carry the values of a function call's arguments.
+"""VOZ-N0-44 (f73cc6e06cfe) and VOZ-N0-46 (32e9aa664148): no log line, at any level, carries text built from what the caller says.
 
-They are built from what the caller says (names, phone numbers, emails), and a cell logs at INFO
-(api/services/runtime/cell_startup.py: DEBUG is the level that may log caller text).
+That text reaches the engine as a function call's arguments, as the end-call reason the engine keeps as the call's
+disposition, and as what variable extraction returns (names, phone numbers, emails). LOG_LEVEL defaults to DEBUG
+(api/constants.py), so a DEBUG line leaks as much as an INFO one: log lines carry names, lengths and types only.
 
-Limit of the AST test: it sees logger.<level>(...) calls only. logger.opt(...).info(...), logger.log("INFO", ...)
-and a value copied to another name first (args = params.arguments; logger.info(f"{args}")) escape it.
+Limit of the AST test: it sees logger.<level>(...) calls only, and only the attribute and variable names it lists.
+logger.opt(...).info(...), logger.log("INFO", ...) and a value copied to another name first
+(args = params.arguments; logger.info(f"{args}")) escape it.
 """
 
 import ast
@@ -31,61 +33,86 @@ from api.services.workflow.pipecat_engine_variable_extractor import (
 from api.services.workflow.tools import knowledge_base, transfer_resolver
 
 API_DIR = Path(__file__).resolve().parents[1]
-_INFO_OR_ABOVE = {"info", "success", "warning", "error", "critical", "exception"}
+_LEVELS = {
+    "trace",
+    "debug",
+    "info",
+    "success",
+    "warning",
+    "error",
+    "critical",
+    "exception",
+}
 CALLER_ARGUMENTS = {"caller_name": "Ada Lovelace", "email": "ada@example.com"}
 
+# Calls whose result says nothing about the value passed to them: its names, its length or its type.
+_SAFE_WRAPPERS = {"argument_names", "len", "type"}
+# What holds caller text in api/: a function call's arguments, the engine's gathered context, the end-call reason once
+# it is the call's disposition (and, unmapped, the workflow's disposition code), and what variable extraction returns.
+_CALLER_TEXT_ATTRIBUTES = {"arguments", "_gathered_context"}
+_CALLER_TEXT_NAMES = {
+    "call_disposition",
+    "recorded_disposition",
+    "disposition",
+    "disposition_code",
+    "extracted",
+    "extracted_data",
+}
 
-_NAMES_ONLY = "argument_names"  # the helper that reduces arguments to their names
 
-
-def _is_names_only_call(node: ast.AST) -> bool:
+def _is_safe_wrapper_call(node: ast.AST) -> bool:
     return isinstance(node, ast.Call) and (
-        (isinstance(node.func, ast.Name) and node.func.id == _NAMES_ONLY)
-        or (isinstance(node.func, ast.Attribute) and node.func.attr == _NAMES_ONLY)
+        (isinstance(node.func, ast.Name) and node.func.id in _SAFE_WRAPPERS)
+        or (isinstance(node.func, ast.Attribute) and node.func.attr == "argument_names")
     )
 
 
-def _reads_arguments(call: ast.Call) -> bool:
-    """Whether the call's arguments read any <x>.arguments other than as a direct argument of argument_names."""
+def _is_caller_text(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Attribute) and node.attr in _CALLER_TEXT_ATTRIBUTES
+    ) or (isinstance(node, ast.Name) and node.id in _CALLER_TEXT_NAMES)
+
+
+def _reads_caller_text(call: ast.Call) -> bool:
+    """Whether the call's arguments read caller text other than as a direct argument of a safe wrapper."""
     allowed = {
         id(arg)
         for inner in ast.walk(call)
-        if _is_names_only_call(inner)
+        if _is_safe_wrapper_call(inner)
         for arg in inner.args
     }
     return any(
-        isinstance(part, ast.Attribute)
-        and part.attr == "arguments"
-        and id(part) not in allowed
+        _is_caller_text(part) and id(part) not in allowed
         for value in [*call.args, *(keyword.value for keyword in call.keywords)]
         for part in ast.walk(value)
     )
 
 
-def _argument_values_logged(path: Path) -> list[str]:
-    """logger.<info or above>(...) sites in one module whose arguments read <x>.arguments."""
+def _caller_text_logged(path: Path) -> list[str]:
+    """logger.<any level>(...) sites in one module whose arguments read caller text."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     return [
         f"{path.relative_to(API_DIR).as_posix()}:{node.lineno}"
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
-        and node.func.attr in _INFO_OR_ABOVE
+        and node.func.attr in _LEVELS
         and isinstance(node.func.value, ast.Name)
         and node.func.value.id == "logger"
-        and _reads_arguments(node)
+        and _reads_caller_text(node)
     ]
 
 
-def test_no_log_at_info_or_above_writes_function_call_argument_values():
+def test_no_log_at_any_level_writes_caller_text():
     sites = [
         site
         for path in sorted(API_DIR.rglob("*.py"))
         # relative to api/: a checkout under a folder named "tests" must not exclude every file
         if "tests" not in path.relative_to(API_DIR).parts
-        for site in _argument_values_logged(path)
+        for site in _caller_text_logged(path)
     ]
-    # red today: pipecat_engine.py:461, :580 and pipecat_engine_custom_tools.py:410, :439, :488, :680
+    # red at ec1bb437 (the N0-44 squash tree): db/workflow_client.py:1092, services/workflow/pipecat_engine.py:677, :712,
+    # :1400, :1441 and services/workflow/pipecat_engine_variable_extractor.py:134
     assert sites == []
 
 
