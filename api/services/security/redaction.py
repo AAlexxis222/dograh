@@ -244,7 +244,8 @@ def redact_log_record(record: dict) -> None:
 # dropped, so one that a library or the SDK adds tomorrow does not leave until someone
 # lists it here.
 _BREADCRUMB_FIELDS = ("type", "category", "level", "timestamp")
-# From an http breadcrumb's data: method, status and reason, as recorded.
+# From an http breadcrumb's data: method, status and reason. The method and status are
+# kept as recorded; the reason is free text and goes through scrub_text.
 _BREADCRUMB_DATA_FIELDS = ("http.method", "http.response.status_code", "reason")
 # The request URL, kept as its origin only: httpx, aiohttp and http.client write "url",
 # boto3 writes "aws.request.url".
@@ -265,6 +266,8 @@ def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
     data = crumb.get("data")
     if isinstance(data, Mapping):
         kept_data = {key: data[key] for key in _BREADCRUMB_DATA_FIELDS if key in data}
+        if isinstance(kept_data.get("reason"), str):
+            kept_data["reason"] = scrub_text(kept_data["reason"])
         kept_data.update(
             {
                 key: url_origin(data[key])

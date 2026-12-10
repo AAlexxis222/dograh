@@ -829,6 +829,37 @@ def test_sentry_breadcrumb_hook_keeps_nothing_unlisted_and_never_raises():
     assert redaction.scrub_sentry_breadcrumb(crumb, {}) == {}
 
 
+def test_sentry_breadcrumb_reason_text_goes_through_the_scrubber():
+    """The allowlisted ``reason`` is free text: a library may fill it with an error string."""
+    path_key = base64.urlsafe_b64encode(os.urandom(12)).decode()
+    provider_key = "sk-" + os.urandom(12).hex()
+
+    def a_breadcrumb_with_free_text_reason():
+        sentry_sdk.add_breadcrumb(
+            type="http",
+            category="httplib",
+            data={
+                "http.method": "POST",
+                "reason": f"upstream refused {provider_key} at https://crm.example.com/{path_key}",
+            },
+        )
+        sentry_sdk.capture_message("call failed")
+
+    (event,) = _sentry_events(
+        a_breadcrumb_with_free_text_reason,
+        **_app_sentry_options(),
+        **_app_sentry_hooks(),
+    )
+
+    (crumb,) = event["breadcrumbs"]["values"]
+    # red before the fix: reason left as recorded, the key and the URL path in clear
+    assert crumb["data"] == {
+        "http.method": "POST",
+        "reason": "upstream refused <redacted:key> at https://crm.example.com",
+    }, crumb
+    assert provider_key not in repr(event) and path_key not in repr(event)
+
+
 def test_sentry_events_from_app_settings_carry_only_method_and_origin_of_the_inbound_request():
     """b7ff92d21a86: request.url carried the path (a public link token) and request.headers the devops secret."""
     link_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
