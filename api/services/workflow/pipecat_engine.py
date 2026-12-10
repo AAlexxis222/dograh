@@ -677,7 +677,7 @@ class PipecatEngine:
                     logger.warning(
                         f"Variable extraction for node {node.name} returned "
                         f"{type(extracted_data).__name__} instead of dict, "
-                        f"skipping update. Data: {extracted_data}"
+                        "skipping update"
                     )
                     return None
                 requested_names = {variable.name for variable in extraction_variables}
@@ -710,7 +710,8 @@ class PipecatEngine:
                 )
                 extracted_variables.update(extracted_data)
                 logger.debug(
-                    f"Variable extraction completed for node: {node.name}. Extracted: {extracted_data}"
+                    f"Variable extraction completed for node: {node.name}. "
+                    f"Extracted: {argument_names(extracted_data)}"
                 )
                 return extracted_data
             except Exception as e:

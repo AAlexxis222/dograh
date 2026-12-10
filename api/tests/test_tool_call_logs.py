@@ -16,13 +16,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 from loguru import logger
+from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.utils.enums import EndTaskReason
 from sqlalchemy.exc import OperationalError
 
 from api.db.workflow_client import WorkflowClient
-from api.services.workflow import pipecat_engine
+from api.services.workflow import pipecat_engine, pipecat_engine_variable_extractor
+from api.services.workflow.dto import ExtractionVariableDTO
 from api.services.workflow.pipecat_engine import PipecatEngine
 from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
+from api.services.workflow.pipecat_engine_variable_extractor import (
+    VariableExtractionManager,
+)
 from api.services.workflow.tools import knowledge_base, transfer_resolver
 
 API_DIR = Path(__file__).resolve().parents[1]
@@ -329,3 +334,86 @@ async def test_failed_disposition_code_write_logs_its_length_not_the_end_call_re
     _assert_disposition_length_without_its_text(text)
     assert "to workflow 7: OperationalError" in text, text
     session.rollback.assert_awaited_once()  # the failure is still handled
+
+
+_COLLECT_CALLER_NAME = SimpleNamespace(
+    name="Collect caller name",
+    extraction_enabled=True,
+    extraction_prompt="",
+    extraction_variables=[
+        ExtractionVariableDTO(name="caller_name", type="string", prompt="Caller name")
+    ],
+)
+
+
+async def _extraction_logs(extracted: object) -> tuple[PipecatEngine, str]:
+    engine = PipecatEngine(workflow=None, call_context_vars={})
+    engine._variable_extraction_manager = SimpleNamespace(
+        _perform_extraction=AsyncMock(return_value=extracted)
+    )
+    text = await _logged_by(
+        engine._perform_variable_extraction_if_needed(
+            _COLLECT_CALLER_NAME, run_in_background=False
+        ),
+        level="TRACE",
+    )
+    return engine, text
+
+
+async def test_variable_extraction_logs_the_extracted_names_not_their_values():
+    """Final pass of VOZ-N0-44 (pipecat_engine.py:713): the extracted values went to DEBUG, the default level."""
+    engine, text = await _extraction_logs({"caller_name": "Ada Lovelace"})
+
+    # red today: "Variable extraction completed for node: ... Extracted: {'caller_name': 'Ada Lovelace'}"
+    assert "Ada Lovelace" not in text, text
+    assert "Extracted: argument_keys=['caller_name']" in text, text
+    assert engine._gathered_context["extracted_variables"] == {
+        "caller_name": "Ada Lovelace"
+    }  # run data
+
+
+async def test_variable_extraction_that_is_not_a_mapping_logs_its_type_not_its_content():
+    """Final pass of VOZ-N0-44 (pipecat_engine.py:680): a result that is not a mapping went to WARNING in full."""
+    engine, text = await _extraction_logs(["Ada Lovelace"])
+
+    # red today: "... skipping update. Data: ['Ada Lovelace']"
+    assert "Ada Lovelace" not in text, text
+    assert "returned list instead of dict" in text, text
+    assert "extracted_variables" not in engine._gathered_context  # skipped, as before
+
+
+@pytest.mark.parametrize(
+    ("llm_output", "logged_shape"),
+    [
+        ('{"caller_name": "Ada Lovelace"}', "argument_keys=['caller_name']"),
+        ('["Ada Lovelace"]', "argument_type=list"),
+        ("Ada Lovelace asked to cancel", "argument_keys=['raw']"),
+    ],
+    ids=["object", "array", "not_json"],
+)
+async def test_extractor_logs_the_shape_of_what_it_parsed_not_its_values(
+    llm_output, logged_shape
+):
+    """The same values were logged one call down, by the extractor itself (pipecat_engine_variable_extractor.py:134)."""
+    llm = SimpleNamespace(
+        run_inference=AsyncMock(return_value=llm_output), model_name="test-model"
+    )
+    engine = SimpleNamespace(
+        context=LLMContext(),
+        active_agent=SimpleNamespace(variable_extraction_llm=llm),
+    )
+    manager = VariableExtractionManager(engine)
+
+    with patch.object(
+        pipecat_engine_variable_extractor, "ensure_tracing", return_value=False
+    ):
+        text = await _logged_by(
+            manager._perform_extraction(
+                _COLLECT_CALLER_NAME.extraction_variables, None
+            ),
+            level="TRACE",
+        )
+
+    # red today: "Extracted variables: {'caller_name': 'Ada Lovelace'}" (and the list, and {'raw': ...})
+    assert "Ada Lovelace" not in text, text
+    assert f"Extracted variables: {logged_shape}" in text, text
