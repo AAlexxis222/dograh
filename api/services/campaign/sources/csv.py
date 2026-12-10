@@ -66,8 +66,18 @@ class CSVSyncService(CampaignSourceSyncService):
                 response.raise_for_status()
                 csv_content = response.text
             except httpx.HTTPError as e:
-                logger.error(f"Failed to download CSV file: {e} for url: {signed_url}")
-                raise ValueError(f"Failed to download CSV file from storage: {str(e)}")
+                # The URL is presigned (a credential): log and return the key and the failure only.
+                status = (
+                    e.response.status_code
+                    if isinstance(e, httpx.HTTPStatusError)
+                    else None
+                )
+                logger.error(
+                    f"Failed to download CSV file {file_key}: {type(e).__name__} status={status}"
+                )
+                raise ValueError(
+                    f"Failed to download CSV file from storage ({type(e).__name__})"
+                ) from None
 
         return self._parse_csv(csv_content)
 
