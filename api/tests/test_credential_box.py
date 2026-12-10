@@ -919,6 +919,30 @@ def test_sentry_events_from_app_settings_carry_no_field_outside_the_allowlist():
                     "trace": {"trace_id": "a" * 32, "span_id": "b" * 16},
                     "tenant": {"url": tenant_url},
                 },
+                "exception": {
+                    "values": [
+                        {
+                            "type": "ValueError",
+                            "stacktrace": {
+                                "frames": [
+                                    {
+                                        "function": "f",
+                                        "vars": {"url": tenant_url},
+                                        "a_frame_field_a_later_sdk_adds": tenant_url,
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                },
+                "breadcrumbs": {
+                    "values": [
+                        {
+                            "message": tenant_url,
+                            "data": {"url": tenant_url, "x": path_key},
+                        }
+                    ]
+                },
                 "threads": {
                     "values": [
                         {
@@ -951,6 +975,29 @@ def test_sentry_events_from_app_settings_carry_no_field_outside_the_allowlist():
     assert event["logentry"]["params"] == {"host": "https://tenant.example.com"}
     assert event["transaction"] == redaction.UNROUTED
     assert event["contexts"] == {"trace": {"trace_id": "a" * 32, "span_id": "b" * 16}}
+    # a frame keeps its position, never its locals or a field nobody listed
+    assert event["exception"] == {
+        "values": [
+            {"type": "ValueError", "stacktrace": {"frames": [{"function": "f"}]}}
+        ]
+    }
+    # the breadcrumbs of the event itself pass the breadcrumb allowlist again
+    assert event["breadcrumbs"] == {
+        "values": [
+            {
+                "message": "https://tenant.example.com",
+                "data": {"url": "https://tenant.example.com"},
+            }
+        ]
+    }
+
+
+def test_sentry_event_hook_drops_a_request_method_that_is_not_text():
+    """The method is kept as text only: any other shape would carry whatever it holds."""
+    request = {"method": {"nested": "value"}, "url": "https://h.example.com/path-key"}
+    assert redaction.scrub_sentry_event({"request": request}, {}) == {
+        "request": {"url": "https://h.example.com"}
+    }
 
 
 def test_sentry_event_hook_never_raises_on_odd_shapes():
