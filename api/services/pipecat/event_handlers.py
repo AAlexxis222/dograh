@@ -361,9 +361,9 @@ def register_event_handlers(
                     workflow_run.workflow_id, disposition_code
                 )
             except Exception as e:
+                # An error that escapes may chain the failed commit, whose parameters hold the code.
                 logger.error(
-                    f"Error storing disposition code in workflow: {e}",
-                    exc_info=True,
+                    f"Error storing disposition code in workflow: {type(e).__name__}"
                 )
 
         # Clean up engine resources (including voicemail detector)

@@ -8,6 +8,7 @@ and a value copied to another name first (args = params.arguments; logger.info(f
 """
 
 import ast
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -15,7 +16,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 from loguru import logger
+from pipecat.utils.enums import EndTaskReason
+from sqlalchemy.exc import OperationalError
 
+from api.db.workflow_client import WorkflowClient
+from api.services.workflow import pipecat_engine
 from api.services.workflow.pipecat_engine import PipecatEngine
 from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
 from api.services.workflow.tools import knowledge_base, transfer_resolver
@@ -235,3 +240,92 @@ async def test_knowledge_base_call_with_a_payload_that_is_not_a_mapping_still_an
     (result,) = result_callback.await_args.args
     assert (result["chunks"], result["query"], result["total_results"]) == ([], "", 0)
     assert "error" in result
+
+
+END_CALL_REASON = "caller Ada Lovelace (ada@example.com) asked to cancel"
+
+
+def _engine_with_end_call_reason(final_extraction=None) -> PipecatEngine:
+    """A real engine after end_call_handler stored the LLM-written reason as the call's disposition."""
+    engine = PipecatEngine(workflow=None, call_context_vars={})
+    engine.set_call_disposition(END_CALL_REASON)
+    engine.call_worker = SimpleNamespace(queue_frame=AsyncMock())
+    engine._mark_run_ending_by_intent = AsyncMock()
+    engine.retire_agents = AsyncMock()
+    engine.perform_final_variable_extraction = final_extraction or AsyncMock()
+    return engine
+
+
+def _assert_disposition_length_without_its_text(text: str) -> None:
+    assert "Ada Lovelace" not in text and "ada@example.com" not in text, text
+    assert f"disposition_chars={len(END_CALL_REASON)}" in text, text
+
+
+async def test_finishing_run_logs_the_disposition_length_not_the_end_call_reason():
+    """32e9aa664148: the end-call reason, kept as the call's disposition, went to INFO in 'Finishing run'."""
+    engine = _engine_with_end_call_reason()
+
+    text = await _logged_by(
+        engine._end_call(EndTaskReason.END_CALL.value), level="TRACE"
+    )
+
+    # red today: "... disposition: caller Ada Lovelace (ada@example.com) asked to cancel queueing frame ..."
+    _assert_disposition_length_without_its_text(text)
+    assert f"Finishing run with call status: {EndTaskReason.END_CALL.value}" in text
+    engine.call_worker.queue_frame.assert_awaited_once()  # the call still ends
+    assert engine._gathered_context["call_disposition"] == END_CALL_REASON  # run data
+
+
+async def test_final_extraction_timeout_logs_the_disposition_length_not_its_text(
+    monkeypatch,
+):
+    """32e9aa664148: the same disposition went to WARNING when the final extraction timed out."""
+    monkeypatch.setattr(pipecat_engine, "FINAL_EXTRACTION_TIMEOUT_SECONDS", 0.01)
+
+    async def never_finishes():
+        await asyncio.sleep(5)
+
+    engine = _engine_with_end_call_reason(final_extraction=never_finishes)
+
+    text = await _logged_by(
+        engine._end_call(EndTaskReason.END_CALL.value), level="TRACE"
+    )
+
+    # red today: "... keeping the recorded disposition 'caller Ada Lovelace (ada@example.com) asked to cancel'"
+    _assert_disposition_length_without_its_text(text)
+    assert (
+        f"keeping the recorded disposition (disposition_chars={len(END_CALL_REASON)})"
+        in text
+    ), text
+
+
+async def test_failed_disposition_code_write_logs_its_length_not_the_end_call_reason():
+    """An unmapped end-call reason is the run's mapped_call_disposition; a failed write logged it at ERROR."""
+    session = AsyncMock()
+    result = MagicMock()
+    result.scalars.return_value.first.return_value = SimpleNamespace(
+        call_disposition_codes=None
+    )
+    session.execute = AsyncMock(return_value=result)
+    # A SQLAlchemy error quotes the statement's parameters: the code list, with the reason in it.
+    session.commit = AsyncMock(
+        side_effect=OperationalError(
+            "UPDATE workflows SET call_disposition_codes=$1::JSON WHERE workflows.id = $2::INTEGER",
+            (f'{{"disposition_codes": ["{END_CALL_REASON}"]}}', 7),
+            Exception("connection reset"),
+        )
+    )
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    with patch("api.db.workflow_client.BaseDBClient.__init__", return_value=None):
+        client = WorkflowClient()
+    client.async_session = MagicMock(return_value=session)
+
+    text = await _logged_by(
+        client.add_call_disposition_code(7, END_CALL_REASON), level="TRACE"
+    )
+
+    # red today: "Failed to add disposition code 'caller Ada Lovelace (ada@example.com) asked to cancel' to workflow 7: ..."
+    _assert_disposition_length_without_its_text(text)
+    assert "to workflow 7: OperationalError" in text, text
+    session.rollback.assert_awaited_once()  # the failure is still handled

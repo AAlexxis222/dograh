@@ -1400,7 +1400,7 @@ class PipecatEngine:
                 logger.warning(
                     f"Final extraction did not finish within "
                     f"{FINAL_EXTRACTION_TIMEOUT_SECONDS}s; keeping the recorded "
-                    f"disposition '{call_disposition}'"
+                    f"disposition (disposition_chars={len(call_disposition)})"
                 )
             if should_extract_disposition:
                 self.refine_call_disposition(
@@ -1438,10 +1438,13 @@ class PipecatEngine:
         # write, of the finished context, is enough. Hangup strategies read
         # only keys recorded at call setup or at transfer time, never the
         # terminal extraction.
+        disposition = self._gathered_context.get(
+            CALL_DISPOSITION_CONTEXT_KEY, call_disposition
+        )
+        # May hold the end-call reason (caller speech): its length only.
         logger.info(
-            f"Finishing run with call status: {call_status}, disposition: "
-            f"{self._gathered_context.get(CALL_DISPOSITION_CONTEXT_KEY, call_disposition)} "
-            f"queueing frame {frame_to_push}"
+            f"Finishing run with call status: {call_status}, "
+            f"disposition_chars={len(disposition)} queueing frame {frame_to_push}"
         )
         await self.call_worker.queue_frame(frame_to_push)
 

@@ -1090,6 +1090,7 @@ class WorkflowClient(BaseDBClient):
             except Exception as e:
                 await session.rollback()
                 logger.error(
-                    f"Failed to add disposition code '{disposition_code}' "
-                    f"to workflow {workflow_id}: {e}"
+                    "Failed to add a disposition code "
+                    f"(disposition_chars={len(disposition_code)}) to workflow "
+                    f"{workflow_id}: {type(e).__name__}"
                 )
