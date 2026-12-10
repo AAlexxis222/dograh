@@ -15,9 +15,11 @@ completion flag, and ``gathered_context`` entries.
 """
 
 import asyncio
-from unittest.mock import patch
+import copy
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from loguru import logger
 from pipecat.tests.mock_transport import MockTransport
 from pipecat.transports.base_transport import TransportParams
 
@@ -316,3 +318,69 @@ async def test_run_pipeline_reads_configuration_from_frozen_snapshot(
         engines[0].call_monitor.max_call_duration_seconds
         == ORGANIZATION_MAX_CALL_DURATION
     )
+
+
+# --- VOZ-N0-44 (e6311ff9cc3c): the pre-call fetch URL reaches the log as its origin only ---
+
+PRE_CALL_FETCH_URL = "https://crm.example.com/hooks/PATHKEY123?access_key=AK-QUERY456"
+
+
+@pytest.fixture
+async def pre_call_fetch_run_setup(db_session, async_session):
+    definition = copy.deepcopy(WORKFLOW_DEFINITION)
+    definition["nodes"][0]["data"].update(
+        pre_call_fetch_mode="always", pre_call_fetch_url=PRE_CALL_FETCH_URL
+    )
+    return await create_workflow_run_rows(
+        db_session,
+        async_session,
+        workflow_definition=definition,
+        name_prefix="Pre-call Fetch Log",
+        provider_id_suffix="pre-call-fetch-log",
+    )
+
+
+class _StopAfterPreCallFetch(Exception):
+    """Raised where the logs buffer is built, the line right after the pre-call fetch fires."""
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_pre_call_fetch_log_keeps_only_the_origin(
+    pre_call_fetch_run_setup,
+):
+    workflow_run, user, workflow = pre_call_fetch_run_setup
+    fetch = AsyncMock(return_value={})
+    transport = MockTransport(
+        TransportParams(
+            audio_in_enabled=True,
+            audio_out_enabled=True,
+            audio_out_end_silence_secs=0,
+        )
+    )
+    lines = []
+    sink = logger.add(lambda message: lines.append(str(message)), level="INFO")
+    try:
+        with (
+            patch_run_pipeline_externals([]),
+            patch("api.services.pipecat.run_pipeline.execute_pre_call_fetch", fetch),
+            patch(
+                "api.services.pipecat.run_pipeline.InMemoryLogsBuffer",
+                side_effect=_StopAfterPreCallFetch,
+            ),
+            pytest.raises(_StopAfterPreCallFetch),
+        ):
+            await _run_pipeline(
+                transport=transport,
+                workflow_id=workflow.id,
+                workflow_run_id=workflow_run.id,
+                user_id=user.id,
+                audio_config=create_audio_config(WorkflowRunMode.SMALLWEBRTC.value),
+                user_provider_id=user.provider_id,
+            )
+    finally:
+        logger.remove(sink)
+    # The request itself still goes to the whole URL.
+    assert fetch.call_args.kwargs["url"] == PRE_CALL_FETCH_URL
+    (line,) = [ln for ln in lines if "Pre-call fetch enabled" in ln]
+    assert "firing request to https://crm.example.com" in line, line
+    assert "PATHKEY123" not in line and "AK-QUERY456" not in line, line  # red today

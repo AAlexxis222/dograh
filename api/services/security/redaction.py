@@ -1,19 +1,26 @@
-"""Redaction for loguru log records: secrets and phone numbers never reach a sink.
+"""Redaction for loguru log records and Sentry: secrets and phone numbers never reach a sink.
 
-Scope: log records only. Sentry's ``before_send`` and traces are a follow-up.
+Scope: log records, and Sentry's events and breadcrumbs (``scrub_sentry_event``
+and ``scrub_sentry_breadcrumb``, wired in api/app.py next to
+max_request_body_size="never"). Sentry traces are not sent (no sample rate).
 Sentry's auto-enabled LoguruIntegration receives a message-only event (no
 structured frames) because the redacted traceback is folded into ``message``;
-that is the privacy-first choice, since the raw exception values would
-otherwise reach Sentry unredacted.
+an unhandled exception or a library's own log record reaches Sentry as raised,
+so ``scrub_sentry_event`` redacts those values too.
 """
 
 import base64
 import os
 import re
 import traceback
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
-from api.errors.failure import fold_for_gate, redact_credentials
+from api.errors.failure import (
+    fold_for_gate,
+    origins_only,
+    redact_credentials,
+    url_origin,
+)
 from api.services.security import credential_box
 
 _PHONE = "<redacted:phone>"
@@ -144,6 +151,17 @@ def mask_phone(number: str | None) -> str:
     return f"***{text[-4:]}" if len(text) > 4 else "***"
 
 
+def argument_names(arguments: object) -> str:
+    """What a log at INFO may say about a function call's arguments: their names, never their values.
+
+    The values come from what the caller says. Never raises: the line sits before each handler's try, and a payload
+    that is not a mapping (a list, a JSON text) logs only its type name.
+    """
+    if isinstance(arguments, Mapping):
+        return f"argument_keys={list(arguments.keys())}"
+    return f"argument_type={type(arguments).__name__}"
+
+
 def redact(text: str, secrets: Iterable[str] | None = None) -> str:
     """Redact ``text``. ``secrets`` must be ordered longest first (the output of
     ``known_secret_values``); ``None`` reads them now. Hot paths compute them
@@ -176,12 +194,77 @@ def redact_log_record(record: dict, secrets: Iterable[str] | None = None) -> Non
     has run, so redacting only ``record["message"]`` leaves a secret that sits
     in a ``raise`` line. Rendering the traceback here, redacting it and
     clearing ``record["exception"]`` keeps the formatted prefix (timestamp,
-    level, run_id, file:line) out of the redaction's reach in every sink.
+    level, run_id, file:line) out of the redaction's reach in every sink. The
+    exception text also keeps only the origin of each URL in it: a library's
+    error carries the whole tenant URL, a key in its path included.
     """
     message = redact(record["message"], secrets)
     exception = record["exception"]
     if exception is not None:
         rendered = "".join(traceback.format_exception(*exception))
-        message = f"{message}\n{redact(rendered, secrets).rstrip()}"
+        message = f"{message}\n{origins_only(redact(rendered, secrets)).rstrip()}"
         record["exception"] = None
     record["message"] = message
+
+
+def _scrub(text: str) -> str:
+    return origins_only(redact(text))
+
+
+# Fields of an http breadcrumb that hold the query and the fragment of the request URL.
+_BREADCRUMB_URL_PARTS = ("http.query", "http.fragment")
+
+
+def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
+    """Sentry ``before_breadcrumb``: the message is redacted like a log line and a URL keeps only its origin.
+
+    The HTTP client integrations record each outgoing request with its whole URL,
+    query and fragment (a tenant key among them). A library log breadcrumb's
+    message is the stdlib record as logged, before any log sink's redaction runs
+    (uvicorn's WebSocket accept line carries the socket's ``?token=``). ``data``
+    is copied, not edited: the HTTP integrations hand over their span's own dict.
+    """
+    data = crumb.get("data")
+    if isinstance(data, Mapping):
+        data = {
+            key: value
+            for key, value in data.items()
+            if key not in _BREADCRUMB_URL_PARTS
+        }
+        if "url" in data:
+            data["url"] = url_origin(data["url"])
+        crumb["data"] = data
+    if isinstance(crumb.get("message"), str):
+        crumb["message"] = _scrub(crumb["message"])
+    return crumb
+
+
+def scrub_sentry_event(event: dict, hint: dict) -> dict:
+    """Sentry ``before_send``: the exception values and the message of an event go
+    through the log redaction and keep only the origin of each URL, and the
+    inbound request loses its query string.
+
+    Our own log lines are redacted by the loguru patcher before Sentry sees them;
+    an unhandled exception and a library's log record are not. A logging event
+    carries its message under ``logentry`` (template, rendered text, arguments).
+    """
+    for exception in (event.get("exception") or {}).get("values") or ():
+        if isinstance(exception.get("value"), str):
+            exception["value"] = _scrub(exception["value"])
+    if isinstance(event.get("message"), str):
+        event["message"] = _scrub(event["message"])
+    logentry = event.get("logentry")
+    if isinstance(logentry, dict):
+        for key in ("message", "formatted"):
+            if isinstance(logentry.get(key), str):
+                logentry[key] = _scrub(logentry[key])
+        if logentry.get("params"):
+            logentry["params"] = [_scrub(str(param)) for param in logentry["params"]]
+    request = event.get("request")
+    if isinstance(request, dict):
+        # The ASGI integration attaches the raw query string of every request: a
+        # socket's ?token= or ?api_key=, the caller's numbers on the Vonage answer
+        # URL. Removed, not redacted: the log redaction's query pattern needs the
+        # leading "?" or "&" that a bare query string does not have.
+        request.pop("query_string", None)
+    return event

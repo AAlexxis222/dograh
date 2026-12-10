@@ -8,6 +8,7 @@ from sqlalchemy.orm import load_only, selectinload
 
 from api.db.base_client import BaseDBClient
 from api.db.credentials_at_rest import seal, unseal
+from api.db.filters import require_scope
 from api.db.models import WorkflowDefinitionModel, WorkflowModel, WorkflowRunModel
 
 
@@ -496,28 +497,6 @@ class WorkflowClient(BaseDBClient):
             result = await session.execute(query)
             return result.scalars().all()
 
-    async def get_all_workflows(
-        self, user_id: int = None, organization_id: int = None, status: str = None
-    ) -> list[WorkflowModel]:
-        async with self.async_session() as session:
-            query = select(WorkflowModel).options(
-                selectinload(WorkflowModel.current_definition)
-            )
-
-            if organization_id:
-                # Filter by organization_id when provided
-                query = query.where(WorkflowModel.organization_id == organization_id)
-            elif user_id:
-                # Fallback to user_id for backwards compatibility
-                query = query.where(WorkflowModel.user_id == user_id)
-
-            # Filter by status if provided
-            if status:
-                query = query.where(WorkflowModel.status == status)
-
-            result = await session.execute(query)
-            return result.scalars().all()
-
     async def list_workflows_for_model_configuration_migration(
         self, organization_id: int
     ) -> list[WorkflowModel]:
@@ -586,7 +565,7 @@ class WorkflowClient(BaseDBClient):
                 raise
 
     async def get_all_workflows_for_listing(
-        self, organization_id: int = None, status: str = None
+        self, organization_id: int, status: str | None = None
     ) -> list[WorkflowModel]:
         """Get workflows with only the columns needed for listing.
 
@@ -594,12 +573,18 @@ class WorkflowClient(BaseDBClient):
         workflow_definition, template_context_variables, etc.
 
         Args:
-            organization_id: Filter by organization ID
+            organization_id: The caller's organization; required, None raises ValueError
             status: Filter by status (active/archived)
 
         Returns:
             List of WorkflowModel with only id, name, status, created_at loaded
         """
+        require_scope(
+            "listing",
+            "workflow_client.get_all_workflows_for_listing",
+            "list",
+            organization_id=organization_id,
+        )
         async with self.async_session() as session:
             query = select(WorkflowModel).options(
                 load_only(
@@ -612,8 +597,7 @@ class WorkflowClient(BaseDBClient):
                 )
             )
 
-            if organization_id:
-                query = query.where(WorkflowModel.organization_id == organization_id)
+            query = query.where(WorkflowModel.organization_id == organization_id)
 
             if status:
                 query = query.where(WorkflowModel.status == status)
@@ -621,23 +605,28 @@ class WorkflowClient(BaseDBClient):
             result = await session.execute(query)
             return result.scalars().all()
 
-    async def get_workflow_counts(self, organization_id: int = None) -> dict[str, int]:
+    async def get_workflow_counts(self, organization_id: int) -> dict[str, int]:
         """Get workflow counts by status.
 
         Args:
-            organization_id: Filter by organization ID
+            organization_id: The caller's organization; required, None raises ValueError
 
         Returns:
             Dict with 'total', 'active', 'archived' counts
         """
+        require_scope(
+            "counts",
+            "workflow_client.get_workflow_counts",
+            "count",
+            organization_id=organization_id,
+        )
         async with self.async_session() as session:
             query = select(
                 WorkflowModel.status,
                 func.count(WorkflowModel.id).label("count"),
             )
 
-            if organization_id:
-                query = query.where(WorkflowModel.organization_id == organization_id)
+            query = query.where(WorkflowModel.organization_id == organization_id)
 
             query = query.group_by(WorkflowModel.status)
 
@@ -782,8 +771,16 @@ class WorkflowClient(BaseDBClient):
             The updated WorkflowModel
 
         Raises:
-            ValueError: If the workflow with the given ID is not found
+            ValueError: If the workflow with the given ID is not found, or if
+                neither organization_id nor user_id is given
         """
+        require_scope(
+            "update",
+            "workflow_client.update_workflow",
+            "update",
+            organization_id=organization_id,
+            user_id=user_id,
+        )
         async with self.async_session() as session:
             query = (
                 select(WorkflowModel)
@@ -791,9 +788,9 @@ class WorkflowClient(BaseDBClient):
                 .where(WorkflowModel.id == workflow_id)
             )
 
-            if organization_id:
+            if organization_id is not None:
                 query = query.where(WorkflowModel.organization_id == organization_id)
-            elif user_id:
+            else:
                 query = query.where(WorkflowModel.user_id == user_id)
 
             result = await session.execute(query)
@@ -851,14 +848,20 @@ class WorkflowClient(BaseDBClient):
     async def get_workflow_name(
         self, workflow_id: int, user_id: int = None, organization_id: int = None
     ) -> Optional[str]:
-        """Get just the workflow name by ID"""
+        """Get just the workflow name by ID; neither organization_id nor user_id raises ValueError"""
+        require_scope(
+            "name",
+            "workflow_client.get_workflow_name",
+            "read",
+            organization_id=organization_id,
+            user_id=user_id,
+        )
         async with self.async_session() as session:
             query = select(WorkflowModel.name).where(WorkflowModel.id == workflow_id)
 
-            if organization_id:
-                # Filter by organization_id when provided
+            if organization_id is not None:
                 query = query.where(WorkflowModel.organization_id == organization_id)
-            elif user_id:
+            else:
                 # Fallback to user_id for backwards compatibility
                 query = query.where(WorkflowModel.user_id == user_id)
 

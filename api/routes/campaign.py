@@ -20,7 +20,7 @@ from api.schemas.campaign import (
     TrafficSplitRequest,
     TrafficSplitResponse,
 )
-from api.services.auth.depends import get_user
+from api.services.auth.depends import get_user, get_user_with_selected_organization
 from api.services.campaign.runner import campaign_runner_service
 from api.services.campaign.source_sync import CampaignSourceSyncService
 from api.services.campaign.source_sync_factory import get_sync_service
@@ -661,7 +661,7 @@ async def get_campaigns(
 @router.get("/{campaign_id}")
 async def get_campaign(
     campaign_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(get_user_with_selected_organization),
 ) -> CampaignResponse:
     """Get campaign details"""
     campaign = await db_client.get_campaign(campaign_id, user.selected_organization_id)
@@ -688,7 +688,7 @@ async def get_campaign(
 @router.post("/{campaign_id}/start")
 async def start_campaign(
     campaign_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(get_user_with_selected_organization),
 ) -> CampaignResponse:
     """Start campaign execution"""
     # Block start if the org has no telephony configuration at all.
@@ -738,7 +738,7 @@ async def start_campaign(
 @router.post("/{campaign_id}/pause")
 async def pause_campaign(
     campaign_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(get_user_with_selected_organization),
 ) -> CampaignResponse:
     """Pause campaign execution"""
     # Verify campaign exists and belongs to organization
@@ -775,7 +775,7 @@ async def pause_campaign(
 async def update_campaign(
     campaign_id: int,
     request: UpdateCampaignRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(get_user_with_selected_organization),
 ) -> CampaignResponse:
     """Update campaign settings (name, retry config, max concurrency, schedule)"""
     campaign = await db_client.get_campaign(campaign_id, user.selected_organization_id)
@@ -964,7 +964,7 @@ class RedialCampaignRequest(BaseModel):
 async def redial_campaign(
     campaign_id: int,
     request: RedialCampaignRequest,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(get_user_with_selected_organization),
 ) -> CampaignResponse:
     """Create a new campaign that re-dials unique subscribers from a completed
     campaign whose latest call resulted in voicemail, no-answer, or busy.
@@ -1048,7 +1048,7 @@ async def redial_campaign(
 @router.post("/{campaign_id}/resume")
 async def resume_campaign(
     campaign_id: int,
-    user: UserModel = Depends(get_user),
+    user: UserModel = Depends(get_user_with_selected_organization),
 ) -> CampaignResponse:
     """Resume a paused campaign"""
     # Block resume if the org has no telephony configuration at all.

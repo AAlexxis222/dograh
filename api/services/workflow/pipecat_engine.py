@@ -60,6 +60,7 @@ import time
 from loguru import logger
 
 from api.services.managed_model_services import MPS_CORRELATION_ID_CONTEXT_KEY
+from api.services.security.redaction import argument_names
 from api.services.workflow import pipecat_engine_callbacks as engine_callbacks
 from api.services.workflow.answer_handling import (
     ANSWER_DECIDED_REASONS,
@@ -83,9 +84,7 @@ from api.services.workflow.pipecat_engine_context_composer import (
 from api.services.workflow.pipecat_engine_context_summarizer import (
     ContextSummarizationManager,
 )
-from api.services.workflow.pipecat_engine_custom_tools import (
-    CustomToolManager,
-)
+from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
 from api.services.workflow.pipecat_engine_variable_extractor import (
     VariableExtractionManager,
 )
@@ -458,7 +457,10 @@ class PipecatEngine:
             logger.info(
                 f"Function: {name} -> transitioning to node: {transition_to_node}"
             )
-            logger.info(f"Arguments: {function_call_params.arguments}")
+            logger.info(
+                "Function call arguments received "
+                f"{argument_names(function_call_params.arguments)}"
+            )
 
             try:
                 # Perform variable extraction before transitioning to new node
@@ -577,8 +579,13 @@ class PipecatEngine:
 
         async def retrieve_kb_func(function_call_params: FunctionCallParams) -> None:
             logger.info("LLM Function Call EXECUTED: retrieve_from_knowledge_base")
-            logger.info(f"Arguments: {function_call_params.arguments}")
+            logger.info(
+                "Function call arguments received "
+                f"{argument_names(function_call_params.arguments)}"
+            )
 
+            # Bound before the try: the except reads it, and a payload that is not a mapping raises before it is set.
+            query = ""
             try:
                 query = function_call_params.arguments.get("query", "")
                 organization_id = await self._get_organization_id()

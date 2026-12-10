@@ -9,6 +9,7 @@ from api.constants import (
     SENTRY_DSN,
 )
 from api.logging_config import ENVIRONMENT, setup_logging
+from api.services.security.redaction import scrub_sentry_breadcrumb, scrub_sentry_event
 
 # Set up logging and get the listener for cleanup
 setup_logging()
@@ -20,6 +21,22 @@ if SENTRY_DSN and (
     sentry_sdk.init(
         dsn=SENTRY_DSN,
         send_default_pii=False,
+        # Frame locals never leave the process: decrypt holds the credential master
+        # key and other frames hold decrypted credentials. The log sinks keep
+        # diagnose=False for the same reason (logging_config.py).
+        include_local_variables=False,
+        # No request body: a tool or telephony configuration carries tenant
+        # credentials, under header names Sentry's denylist does not know.
+        max_request_body_size="never",
+        # Exception values and messages go through the log redaction: an
+        # unhandled exception reaches Sentry as raised. The inbound request's
+        # query string is dropped: a socket's ?token= rides in it.
+        before_send=scrub_sentry_event,
+        # An outgoing request's breadcrumb keeps only the origin of its URL: the
+        # HTTP client integrations record its path, query and fragment. A
+        # breadcrumb's message is redacted like a log line: a library's log
+        # record reaches it before any log redaction runs.
+        before_breadcrumb=scrub_sentry_breadcrumb,
         environment=ENVIRONMENT,
     )
     print(f"Sentry initialized in environment: {ENVIRONMENT}")

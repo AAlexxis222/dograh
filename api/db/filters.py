@@ -255,3 +255,23 @@ def apply_workflow_run_filters(
         base_query = base_query.where(and_(*filter_conditions))
 
     return base_query
+
+
+def require_scope(kind: str, where: str, action: str, **scope: int | None) -> None:
+    """Refuse a query with no tenant scope: every value of ``scope`` is None.
+
+    The one wording of the refusal (code=workflow_<kind>_unscoped) for the workflow
+    and workflow run clients, so the runbook greps one shape; ``where`` is
+    "<client module>.<method>"; ``scope`` names the accepted filters, e.g.
+    ``organization_id`` alone, or ``organization_id`` and ``user_id`` where
+    either is enough.
+    """
+    if any(value is not None for value in scope.values()):
+        return
+    names = " and ".join(scope)
+    verb = "is" if len(scope) == 1 else "are"
+    raise ValueError(
+        f"code=workflow_{kind}_unscoped where={where} "
+        f"reason={names} {verb} None, which would {action} every organization's workflows "
+        "hint=pass the caller's selected organization (routes: get_user_with_selected_organization)"
+    )

@@ -17,7 +17,9 @@ from api.errors.failure import (
     failure_metadata_for_processor,
     log_failure,
     mark_failure_reported,
+    origins_only,
     redact_failure_message,
+    url_origin,
 )
 from api.services.configuration.registry import REGISTRY, ServiceType
 
@@ -507,3 +509,55 @@ def test_marking_an_exception_that_rejects_attributes_is_survivable():
 
     # Losing the mark costs a duplicate line; it must never raise.
     assert failure_already_reported(exc) is False
+
+
+def test_origins_only_cuts_every_url_to_its_origin():
+    text = (
+        "connect failed for url 'https://mcp.example.com/s/PATHKEY1/mcp?access_key=AK1' "
+        "after wss://voice.example.com:8443/v1/PATHKEY2/stream and http://[::1]:9000/x"
+    )
+    assert origins_only(text) == (
+        "connect failed for url 'https://mcp.example.com' "
+        "after wss://voice.example.com:8443 and http://[::1]:9000"
+    )
+    assert origins_only("no url here") == "no url here"
+    # A log line must never raise, whatever it is given.
+    assert url_origin(5) == "[REDACTED]"
+    assert url_origin(object()) == "[REDACTED]"
+    # What sticks to the URL goes with it (RUL-r1-3 reverses B15): a URL ends only at whitespace, a quote, "<" or ">".
+    assert origins_only("url=https://h.example.com/KEY,status=500") == (
+        "url=https://h.example.com"
+    )
+    assert origins_only("(see https://h.example.com/KEY); retrying") == (
+        "(see https://h.example.com retrying"
+    )
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # a "," or ";" inside the path or query: the rest of the URL reached the log
+        (
+            "ConnectError for 'https://hooks.example.com/v1/batch,SECRETPATHVALUE/run'",
+            "ConnectError for 'https://hooks.example.com'",
+        ),
+        (
+            "url=https://api.example.com/x?ids=1,2&sig2=SECRETQUERYVALUE",
+            "url=https://api.example.com",
+        ),
+        ("https://h.example/a;key=SECRETMATRIX", "https://h.example"),
+        # repr() writes a newline before the URL as the two characters "\n": a word character before the scheme
+        (
+            repr(
+                RuntimeError(
+                    "connect failed:\nhttps://mcp.example.com/sk-live-PATHKEY/mcp"
+                )
+            ),
+            "RuntimeError('connect failed:\\nhttps://mcp.example.com')",
+        ),
+    ],
+    ids=["comma_in_path", "comma_in_query", "semicolon_matrix", "repr_newline"],
+)
+def test_origins_only_cuts_the_whole_url_whatever_it_holds_or_follows(text, expected):
+    # red today: the URL ends at the first "," or ";", and needs a word boundary before its scheme
+    assert origins_only(text) == expected

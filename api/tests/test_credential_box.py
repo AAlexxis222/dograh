@@ -1,11 +1,21 @@
 """VOZ-N0-23: the credential_box AEAD envelope and the single registry of secret surfaces."""
 
+import ast
 import base64
+import logging
 import os
+from pathlib import Path
 
+import httpx
 import pytest
+import sentry_sdk
+from sentry_sdk.integrations._wsgi_common import request_body_within_bounds
+from sentry_sdk.integrations.httpx import HttpxIntegration
+from sentry_sdk.integrations.logging import LoggingIntegration
+from sentry_sdk.transport import Transport
 
 from api.services.security import credential_box as cb
+from api.services.security import redaction
 
 KEY = base64.b64encode(os.urandom(32)).decode()
 OTHER_KEY = base64.b64encode(os.urandom(32)).decode()
@@ -478,3 +488,273 @@ def test_key_configured_and_is_token(monkeypatch):
     )
     monkeypatch.setenv(cb.ENV, " , ")
     assert not cb.key_configured()
+
+
+APP_PY = Path(__file__).resolve().parents[1] / "app.py"
+
+
+def _app_sentry_init_keywords() -> list[ast.keyword]:
+    tree = ast.parse(APP_PY.read_text(encoding="utf-8"))
+    (call,) = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "init"
+        and getattr(node.func.value, "id", None) == "sentry_sdk"
+    ]
+    return call.keywords
+
+
+def _app_sentry_options() -> dict:
+    """The literal options app.py passes to sentry_sdk.init.
+
+    dsn and environment are names, not literals, so they are left out.
+    """
+    return {
+        kw.arg: kw.value.value
+        for kw in _app_sentry_init_keywords()
+        if isinstance(kw.value, ast.Constant)
+    }
+
+
+def _app_sentry_hooks() -> dict:
+    """The before_* functions app.py passes to sentry_sdk.init, taken from where they live (redaction)."""
+    return {
+        kw.arg: getattr(redaction, kw.value.id)
+        for kw in _app_sentry_init_keywords()
+        if kw.arg.startswith("before_")
+    }
+
+
+class _CapturedEvents(Transport):
+    def __init__(self):
+        super().__init__()
+        self.events = []
+
+    def capture_envelope(self, envelope):
+        event = envelope.get_event()
+        if event is not None:
+            self.events.append(event)
+
+
+def _sentry_events(action, **options) -> list[dict]:
+    """The events Sentry would send while action() runs, with no default integration."""
+    transport = _CapturedEvents()
+    sentry_sdk.init(
+        dsn="https://public@sentry.invalid/1",
+        transport=transport,
+        default_integrations=False,
+        auto_enabling_integrations=False,
+        **options,
+    )
+    try:
+        with (
+            sentry_sdk.isolation_scope()
+        ):  # no breadcrumb leaks in from, or out to, another test
+            action()
+        sentry_sdk.flush()
+    finally:
+        # Close before dropping it: a live client may keep threads (session
+        # tracking, monitor) for the rest of the pytest session.
+        sentry_sdk.get_client().close()
+        sentry_sdk.get_global_scope().set_client(None)
+    return transport.events
+
+
+def _frames_of_a_captured_decrypt_failure(**options) -> list[dict]:
+    def decrypt_failure():
+        token = cb.encrypt(b"sk-secret", aad=b"organization_configurations:7:value:$.k")
+        try:
+            cb.decrypt(token, aad=b"organization_configurations:8:value:$.k")
+        except cb.CredentialUnreadable:
+            sentry_sdk.capture_exception()
+
+    (event,) = _sentry_events(decrypt_failure, **options)
+    return [
+        frame
+        for value in event["exception"]["values"]
+        for frame in value["stacktrace"]["frames"]
+    ]
+
+
+def test_sentry_events_from_app_settings_carry_no_frame_locals():
+    frames = _frames_of_a_captured_decrypt_failure(**_app_sentry_options())
+    assert any(frame["function"] == "decrypt" for frame in frames)
+    # red before the fix: decrypt's frame shipped its locals, the master key
+    # among them
+    assert [frame["function"] for frame in frames if frame.get("vars")] == []
+
+
+def test_sentry_with_frame_locals_would_carry_the_master_key():
+    """Control: the probe above does see the leak it guards against."""
+    frames = _frames_of_a_captured_decrypt_failure(include_local_variables=True)
+    (decrypt,) = [frame for frame in frames if frame["function"] == "decrypt"]
+    assert "key" in decrypt["vars"]
+
+
+def test_sentry_events_from_app_settings_carry_no_url_path_or_query_of_an_outgoing_request():
+    """f39437edb1a7: the httpx integration records each request as an http breadcrumb, path and query in clear."""
+
+    def failed_tool_request():
+        backend = httpx.MockTransport(lambda request: httpx.Response(500))
+        with httpx.Client(transport=backend) as client:
+            client.post(
+                "https://hooks.example.com/T01/B02/SECRETPATHKEY?token=SECRETQUERY#SECRETFRAGMENT"
+            )
+        sentry_sdk.capture_message("tool call failed")
+
+    (event,) = _sentry_events(
+        failed_tool_request,
+        integrations=[HttpxIntegration()],
+        **_app_sentry_options(),
+        **_app_sentry_hooks(),
+    )
+
+    (crumb,) = event["breadcrumbs"]["values"]
+    # red today: {'url': 'https://hooks.example.com/T01/B02/SECRETPATHKEY', 'http.query': 'token=SECRETQUERY', ...}
+    assert crumb["data"]["url"] == "https://hooks.example.com", crumb
+    assert "http.query" not in crumb["data"] and "http.fragment" not in crumb["data"]
+    assert "SECRET" not in repr(crumb), crumb
+    assert crumb["data"]["http.method"] == "POST"
+
+
+def test_sentry_events_from_app_settings_carry_no_request_body_or_unredacted_exception_text():
+    """fca6c2c8119b: request bodies were attached and exception values reached Sentry as raised."""
+    bodies_read = []
+    path_key = (
+        "PATH" + "KEY"
+    )  # built here: the frames' source context must not carry the value we look for
+    provider_key = "sk-live-" + "SECRETVALUE123"
+
+    def failing_route():
+        # The gate every request integration (starlette, fastapi, flask) asks before it reads a body.
+        bodies_read.append(request_body_within_bounds(sentry_sdk.get_client(), 10))
+        try:
+            raise RuntimeError(
+                f"POST https://hooks.example.com/T01/{path_key} failed with key {provider_key}"
+            )
+        except RuntimeError:
+            sentry_sdk.capture_exception()
+        sentry_sdk.capture_message(f"retrying https://hooks.example.com/T01/{path_key}")
+
+    exception_event, message_event = _sentry_events(
+        failing_route, **_app_sentry_options(), **_app_sentry_hooks()
+    )
+
+    # red today: max_request_body_size defaults to "medium", so a small JSON body is attached
+    assert bodies_read == [False]
+    (value,) = [v["value"] for v in exception_event["exception"]["values"]]
+    # red today: the value reaches Sentry as raised, path key and provider key in clear
+    assert value == "POST https://hooks.example.com failed with key <redacted:key>", (
+        value
+    )
+    assert message_event["message"] == "retrying https://hooks.example.com"
+
+
+def test_sentry_events_from_app_settings_carry_no_query_token_of_a_library_log_line(
+    monkeypatch,
+):
+    """44b56d5585d7: a stdlib log record becomes a breadcrumb before any log redaction runs."""
+    access_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    uvicorn_log = logging.getLogger("uvicorn.error")
+    # alembic's fileConfig (run by the DB fixtures) disables every logger that already exists.
+    monkeypatch.setattr(uvicorn_log, "disabled", False)
+
+    def socket_session_with_an_error():
+        previous_level = uvicorn_log.level
+        uvicorn_log.setLevel(logging.INFO)
+        try:
+            # uvicorn's accept line for the signaling socket: the path with its query
+            uvicorn_log.info(
+                '%s - "WebSocket %s" [accepted]',
+                "127.0.0.1:50000",
+                f"/api/v1/ws/signaling/1/2?token={access_token}",
+            )
+        finally:
+            uvicorn_log.setLevel(previous_level)
+        sentry_sdk.capture_message("WebSocket error")
+
+    (event,) = _sentry_events(
+        socket_session_with_an_error,
+        integrations=[LoggingIntegration()],
+        **_app_sentry_options(),
+        **_app_sentry_hooks(),
+    )
+
+    (crumb,) = [
+        crumb
+        for crumb in event["breadcrumbs"]["values"]
+        if crumb.get("category") == "uvicorn.error"
+    ]
+    # red today: the breadcrumb message carries ?token=<access token> in clear
+    assert access_token not in repr(crumb), crumb
+    assert crumb["message"].startswith(
+        '127.0.0.1:50000 - "WebSocket /api/v1/ws/signaling/1/2?token=[REDACTED]'
+    ), crumb
+
+
+def test_sentry_events_from_app_settings_carry_no_query_string_of_the_inbound_request():
+    """b7ff92d21a86: the ASGI integration attaches the raw query string of every request to its events.
+
+    The event is built the way SentryAsgiMiddleware's event processor fills it
+    (sentry_sdk/integrations/_asgi_common.py): the unit tests do not mount it.
+    """
+    access_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    headers = {"host": "api.example.com", "user-agent": "pytest"}
+
+    def error_inside_the_signaling_socket():
+        sentry_sdk.capture_event(
+            {
+                "message": "WebSocket error",
+                "level": "error",
+                "request": {
+                    "url": "wss://api.example.com/api/v1/ws/signaling/1/2",
+                    "method": "GET",
+                    "query_string": f"token={access_token}&from=%2B34612345678",
+                    "headers": dict(headers),
+                },
+            }
+        )
+
+    (event,) = _sentry_events(
+        error_inside_the_signaling_socket,
+        **_app_sentry_options(),
+        **_app_sentry_hooks(),
+    )
+
+    # red today: request.query_string reaches Sentry with the access token and the number
+    assert event["request"] == {
+        "url": "wss://api.example.com/api/v1/ws/signaling/1/2",
+        "method": "GET",
+        "headers": headers,
+    }, event["request"]
+
+
+def test_sentry_events_from_app_settings_redact_a_library_error_log_record(
+    monkeypatch,
+):
+    """5f561dfc0fd4: a stdlib ERROR record reaches Sentry as a logentry (template, rendered text, arguments)."""
+    sdk_log = logging.getLogger("mcp.client.streamable_http")
+    # alembic's fileConfig (run by the DB fixtures) disables every logger that already exists.
+    monkeypatch.setattr(sdk_log, "disabled", False)
+
+    def library_error():
+        sdk_log.error(
+            "post to https://tenant.example.com/T01/PATHKEY/mcp failed with key %s",
+            KEY,  # the credential master key this file's fixture loads
+        )
+
+    (event,) = _sentry_events(
+        library_error,
+        integrations=[LoggingIntegration()],
+        **_app_sentry_options(),
+        **_app_sentry_hooks(),
+    )
+
+    # red if scrub_sentry_event skips the logentry: template, text and argument carry both keys
+    assert event["logentry"] == {
+        "message": "post to https://tenant.example.com failed with key %s",
+        "formatted": "post to https://tenant.example.com failed with key <redacted:secret>",
+        "params": ["<redacted:secret>"],
+    }, event["logentry"]

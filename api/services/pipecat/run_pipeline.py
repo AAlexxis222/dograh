@@ -9,7 +9,7 @@ from loguru import logger
 
 from api.db import db_client
 from api.enums import WorkflowRunMode
-from api.errors.failure import mark_failure_reported
+from api.errors.failure import mark_failure_reported, url_origin
 from api.schemas.answer_supervisor import resolve_answer_supervisor_config
 from api.schemas.turn_configuration import (
     DEFAULT_HYBRID_HOLD_MS,
@@ -955,7 +955,7 @@ async def _run_pipeline_impl(
         logger.info(
             f"Pre-call fetch enabled for {call_direction or 'unknown'} workflow "
             f"run {workflow_run_id}, "
-            f"firing request to {start_node.pre_call_fetch_url}"
+            f"firing request to {url_origin(start_node.pre_call_fetch_url)}"
         )
         pre_call_fetch_task = asyncio.create_task(
             execute_pre_call_fetch(

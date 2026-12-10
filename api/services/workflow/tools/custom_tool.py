@@ -15,7 +15,7 @@ from api.errors.failure import (
     classify_exception,
     classify_http_response,
     log_failure,
-    redact_failure_message,
+    url_origin,
 )
 from api.services.configuration.masking import mask_key
 from api.services.security.egress_guard import ToolUrlBlocked, guard_egress
@@ -336,7 +336,7 @@ async def execute_http_tool(
             endpoint; live calls omit this so configured templates are resolved.
         organization_id: Organization ID for credential lookup
         include_request_headers: Include a client-safe header preview in the result.
-            Headers supplied by a stored credential are masked.
+            Every header value is masked: static headers are a registered secret surface.
 
     Returns:
         Result dict with response data or error
@@ -355,9 +355,7 @@ async def execute_http_tool(
     # Get headers from config
     headers = dict(config.get("headers", {}) or {})
 
-    # Add auth header if credential is configured. Keep track of which headers
-    # came from the credential so only those values are masked in test previews.
-    credential_headers: dict[str, str] = {}
+    # Add the auth header if a credential is configured.
     credential_uuid = config.get("credential_uuid")
     if credential_uuid and organization_id:
         try:
@@ -365,8 +363,7 @@ async def execute_http_tool(
                 credential_uuid, organization_id
             )
             if credential:
-                credential_headers = build_auth_header(credential)
-                headers.update(credential_headers)
+                headers.update(build_auth_header(credential))
                 logger.debug(f"Applied credential '{credential.name}' to tool request")
             else:
                 log_failure(
@@ -400,13 +397,15 @@ async def execute_http_tool(
         # headers from before the format was switched, or set by a credential
         # shared with a JSON tool, would make the server misread the body.
         headers = _without_content_type(headers)
-        credential_headers = _without_content_type(credential_headers)
 
     request_headers: dict[str, str] = {}
     if include_request_headers:
-        request_headers = {str(name): str(value) for name, value in headers.items()}
-        for header_name, header_value in credential_headers.items():
-            request_headers[header_name] = mask_key(str(header_value))
+        # Every value is a stored secret: the static headers are a registered secret
+        # surface (secret_surfaces.py, tools config.headers.*) and the rest come from
+        # the credential. Masked like every other tool response.
+        request_headers = {
+            str(name): mask_key(str(value)) for name, value in headers.items()
+        }
 
     _rendered_url: str | None = None
     _request_body_preview: Any = None
@@ -506,7 +505,7 @@ async def execute_http_tool(
 
     logger.info(
         f"Executing custom tool '{tool.name}' ({tool.tool_uuid}): "
-        f"{method} {redact_failure_message(url)}"
+        f"{method} {url_origin(url)}"
     )
     if preset_arguments:
         logger.debug(

@@ -538,7 +538,7 @@ async def test_tool_test_returns_masked_effective_request_headers(monkeypatch):
                 "status_code": 200,
                 "data": {"ok": True},
                 "request_headers": {
-                    "X-Tenant": "acme",
+                    "X-Tenant": "****************",
                     "Authorization": "****************oken",
                 },
             }
@@ -550,7 +550,7 @@ async def test_tool_test_returns_masked_effective_request_headers(monkeypatch):
     )
 
     assert resp.request_headers == {
-        "X-Tenant": "acme",
+        "X-Tenant": "****************",
         "Authorization": "****************oken",
     }
 

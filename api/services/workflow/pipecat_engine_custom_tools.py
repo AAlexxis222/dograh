@@ -21,7 +21,7 @@ from api.db import db_client
 from api.enums import ToolCategory, WorkflowRunMode
 from api.services.pipecat.audio_playback import play_audio_loop
 from api.services.pipecat.speech_playback import PlaybackOutcome, SpeechPlayback
-from api.services.security.redaction import mask_phone
+from api.services.security.redaction import argument_names, mask_phone
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.external_pbx import resolve_external_pbx_field_mappings
 from api.services.telephony.factory import get_telephony_provider_for_run
@@ -407,7 +407,10 @@ class CustomToolManager:
 
         async def calculate_func(function_call_params: FunctionCallParams) -> None:
             logger.info("LLM Function Call EXECUTED: safe_calculator")
-            logger.info(f"Arguments: {function_call_params.arguments}")
+            logger.info(
+                "Function call arguments received "
+                f"{argument_names(function_call_params.arguments)}"
+            )
             try:
                 expr = function_call_params.arguments.get("expression", "")
                 result = safe_calculator(expr)
@@ -436,7 +439,10 @@ class CustomToolManager:
             function_call_params: FunctionCallParams,
         ) -> None:
             logger.info(f"HTTP Tool EXECUTED: {function_name}")
-            logger.info(f"Arguments: {function_call_params.arguments}")
+            logger.info(
+                "Function call arguments received "
+                f"{argument_names(function_call_params.arguments)}"
+            )
 
             try:
                 # Queue custom message before executing the API call
@@ -485,7 +491,10 @@ class CustomToolManager:
             function_call_params: FunctionCallParams,
         ) -> None:
             logger.info(f"MCP Tool EXECUTED: {function_name}")
-            logger.info(f"Arguments: {function_call_params.arguments}")
+            logger.info(
+                "Function call arguments received "
+                f"{argument_names(function_call_params.arguments)}"
+            )
             try:
                 result = await session.call(
                     function_name, function_call_params.arguments or {}
@@ -527,7 +536,10 @@ class CustomToolManager:
                     raw_reason = function_call_params.arguments.get("reason")
                     reason = raw_reason.strip() if isinstance(raw_reason, str) else ""
                     if reason:
-                        logger.info(f"End call reason: {reason}")
+                        # Written by the LLM from what the caller said: its length only (RUL-r1-2).
+                        logger.info(
+                            f"End call reason given: reason_chars={len(reason)}"
+                        )
                         self._engine.set_call_disposition(reason)
                     else:
                         logger.info(
@@ -679,7 +691,7 @@ class CustomToolManager:
             logger.info(f"Transfer Call Tool EXECUTED: {function_name}")
             logger.info(
                 "Transfer call arguments received "
-                f"argument_keys={list((function_call_params.arguments or {}).keys())}"
+                f"{argument_names(function_call_params.arguments)}"
             )
 
             try:

@@ -295,8 +295,9 @@ async def _perform_retrieval(
                 }
                 chunks.append(chunk_info)
 
+        # The query is built from what the caller says: its length only, never its text (RUL-r1-2).
         logger.info(
-            f"Knowledge base retrieval: query='{query}', "
+            f"Knowledge base retrieval: query_chars={len(str(query))}, "
             f"results={len(chunks)}, "
             f"document_filter={document_uuids}"
         )

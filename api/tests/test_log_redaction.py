@@ -2,6 +2,8 @@ import json
 import logging
 import re
 
+import httpx
+import httpx2
 import pytest
 from loguru import logger
 
@@ -292,7 +294,14 @@ def real_logging(monkeypatch):
     saved_root = (root.handlers[:], root.level)
     saved_named = {
         name: (lg.handlers[:], lg.level, lg.propagate)
-        for name in ("uvicorn", "uvicorn.error", "uvicorn.access", "mcp")
+        for name in (
+            "uvicorn",
+            "uvicorn.error",
+            "uvicorn.access",
+            "mcp",
+            "httpx",
+            "httpx2",
+        )
         for lg in [logging.getLogger(name)]
     }
 
@@ -383,6 +392,66 @@ def test_secret_set_is_computed_once_at_setup(capsys, monkeypatch, real_logging)
     assert "canary-secret-xyz" not in out
     assert out.count("<redacted:secret>") == 5
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("client", [httpx, httpx2])
+def test_http_client_request_lines_never_reach_the_log(
+    capsys, monkeypatch, real_logging, client
+):
+    """VOZ-N0-44 (e6311ff9cc3c): httpx logs every request at INFO with its whole URL, a key in the path included."""
+    monkeypatch.setattr(logging_config, "SERIALIZE_LOG_OUTPUT", False)
+    monkeypatch.setattr(logging_config, "LOG_LEVEL", "INFO")  # the cell's level
+    logging_config.setup_logging()
+    request_log = client._client.logger  # where the library writes "HTTP Request: ..."
+    # alembic's fileConfig (run by the DB fixtures) disables every logger that already exists.
+    monkeypatch.setattr(request_log, "disabled", False)
+    request_log.info(
+        'HTTP Request: GET https://api.example.com/v1/PATHKEY123/x "HTTP/1.1 200 OK"'
+    )
+    request_log.warning("http client warning still reaches the log")
+    logger.complete()
+
+    out = capsys.readouterr().out
+    assert "http client warning still reaches the log" in out, out
+    # red today: basicConfig(level=INFO) lets the request line through
+    assert "PATHKEY123" not in out, (request_log.name, out)
+
+
+def test_library_records_and_exception_text_reach_the_log_with_urls_cut_to_their_origin(
+    capsys, monkeypatch, real_logging
+):
+    """VOZ-N0-44 (96ce34b8d450): the MCP SDK logs its own failures with the whole server URL, a path key included."""
+    monkeypatch.setattr(logging_config, "SERIALIZE_LOG_OUTPUT", False)
+    logging_config.setup_logging()
+    sdk_log = logging.getLogger("mcp.client.streamable_http")
+    # alembic's fileConfig (run by the DB fixtures) disables every logger that already exists.
+    monkeypatch.setattr(sdk_log, "disabled", False)
+    sdk_log.warning(
+        "Session termination failed: 401 for url 'https://mcp.example.com/s/WARNKEY/mcp'"
+    )
+    try:
+        raise RuntimeError(
+            "Client error '401 Unauthorized' for url 'https://mcp.example.com/s/TRACEKEY/mcp'"
+        )
+    except RuntimeError:
+        sdk_log.exception("Error in post_writer")
+    try:
+        raise RuntimeError("POST https://hooks.example.com/T01/OWNKEY failed")
+    except RuntimeError:
+        logger.exception("own line keeps its text: https://docs.example.com/guide")
+    logger.complete()
+
+    out = capsys.readouterr().out
+    # red today: the library line and both tracebacks carry the whole URL
+    assert "WARNKEY" not in out and "TRACEKEY" not in out, out
+    assert "OWNKEY" not in out, out
+    assert "Session termination failed: 401 for url 'https://mcp.example.com'" in out, (
+        out
+    )
+    assert "Error in post_writer" in out, out
+    assert "for url 'https://mcp.example.com'" in out, out
+    # The message of our own loguru line is not touched: its caller chose what it logs.
+    assert "own line keeps its text: https://docs.example.com/guide" in out, out
 
 
 def _token(monkeypatch, key_id="k1", plaintext=b"canary-plaintext"):

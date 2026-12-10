@@ -7,7 +7,11 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from api.db.base_client import BaseDBClient
 from api.db.credentials_at_rest import unseal
-from api.db.filters import apply_workflow_run_filters, get_workflow_run_order_clause
+from api.db.filters import (
+    apply_workflow_run_filters,
+    get_workflow_run_order_clause,
+    require_scope,
+)
 from api.db.models import (
     OrganizationModel,
     UserModel,
@@ -17,8 +21,8 @@ from api.db.models import (
 )
 from api.enums import CallType, StorageBackend, WorkflowRunMode
 from api.schemas.workflow import WorkflowRunResponseSchema
-from api.services.configuration.credential_refs import check_no_credential_values
 from api.services import public_links
+from api.services.configuration.credential_refs import check_no_credential_values
 from api.services.workflow.run_usage_response import format_public_cost_info
 from api.utils.recording_artifacts import get_recording_storage_key
 
@@ -329,6 +333,13 @@ class WorkflowRunClient(BaseDBClient):
         sort_by: Optional[str] = None,
         sort_order: Optional[str] = "desc",
     ) -> tuple[list[WorkflowRunResponseSchema], int]:
+        require_scope(
+            "runs",
+            "workflow_run_client.get_workflow_runs_by_workflow_id",
+            "list the runs of",
+            organization_id=organization_id,
+            user_id=user_id,
+        )
         async with self.async_session() as session:
             # Build base query
             base_query = (
@@ -337,12 +348,11 @@ class WorkflowRunClient(BaseDBClient):
                 .where(WorkflowRunModel.workflow_id == workflow_id)
             )
 
-            if organization_id:
-                # Filter by organization_id when provided
+            if organization_id is not None:
                 base_query = base_query.where(
                     WorkflowModel.organization_id == organization_id
                 )
-            elif user_id:
+            else:
                 # Fallback to user_id for backwards compatibility
                 base_query = base_query.where(WorkflowModel.user_id == user_id)
 

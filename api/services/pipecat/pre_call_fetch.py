@@ -17,7 +17,7 @@ from api.errors.failure import (
     classify_exception,
     classify_http_response,
     log_failure,
-    redact_failure_message,
+    url_origin,
 )
 from api.services.security.egress_guard import EgressBlocked, guard_egress
 from api.services.workflow.initial_context import merge_external_initial_context
@@ -137,7 +137,7 @@ async def execute_pre_call_fetch(
                 workflow_id=workflow_id,
             )
 
-    logger.info(f"Pre-call fetch: POST {redact_failure_message(url)}")
+    logger.info(f"Pre-call fetch: POST {url_origin(url)}")
 
     try:
         # The tenant sets this URL: the guard decides where the request may go. With the guard off the
