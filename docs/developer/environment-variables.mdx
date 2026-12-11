@@ -174,10 +174,10 @@ Roll it out in two steps so no call is dropped:
 
 Setting `TELEPHONY_WS_TOKEN_ENFORCE` without a secret does nothing at all — the check is skipped entirely rather than rejecting every connection.
 
-The same secret also signs the Telnyx call-events webhook URL (`/api/v1/telephony/telnyx/events/{workflow_run_id}?token=…`), which the events route verifies before any database lookup. Unlike the media socket, that token rides in a query string: Telnyx preserves query strings on webhook POSTs. It is a bearer credential with no expiry and appears in full in access logs — the same caveat below applies.
+The same secret also signs the Telnyx call-events webhook URL (`/api/v1/telephony/telnyx/events/{workflow_run_id}?token=…`), which the events route verifies before any database lookup. Unlike the media socket, that token rides in a query string: Telnyx preserves query strings on webhook POSTs. It is a bearer credential with no expiry and appears in full in nginx access logs (the `api` service's access lines name the route template, never the path or the query), the same caveat below applies.
 
 <Note>
-The signed URL is a bearer credential, and it is not hidden: the token appears in full in the `api` and nginx access logs, and in carrier-side request logs (Twilio's debugger, Telnyx's request inspector). Anyone who can read those logs can open the media socket for a run that is still in `initialized`. Treat log access as socket access.
+The signed URL is a bearer credential, and it is not hidden: the token appears in full in the nginx access logs (the `api` service's access and WebSocket lines name the route template, never the path or the query), and in carrier-side request logs (Twilio's debugger, Telnyx's request inspector). Anyone who can read those logs can open the media socket for a run that is still in `initialized`. Treat log access as socket access.
 </Note>
 
 ---

@@ -2,13 +2,23 @@ import ast
 import json
 import logging
 import re
+import socket
 import sys
+import threading
+import time
 from pathlib import Path
 
 import httpx
 import httpx2
 import pytest
+import uvicorn
+from fastapi import FastAPI, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
+from starlette.applications import Starlette
+from starlette.responses import PlainTextResponse
+from starlette.routing import Route
+from websockets.sync.client import connect as ws_connect
 
 from api import logging_config
 from api.errors import failure
@@ -297,7 +307,7 @@ def real_logging(monkeypatch):
     root = logging.getLogger()
     saved_root = (root.handlers[:], root.level)
     saved_named = {
-        name: (lg.handlers[:], lg.level, lg.propagate)
+        name: (lg.handlers[:], lg.level, lg.propagate, lg.filters[:])
         for name in (
             "uvicorn",
             "uvicorn.error",
@@ -322,9 +332,10 @@ def real_logging(monkeypatch):
     core.extra.clear()
     core.extra.update(saved_extra)
     root.handlers[:], root.level = saved_root
-    for name, (handlers, level, propagate) in saved_named.items():
+    for name, (handlers, level, propagate, filters) in saved_named.items():
         lg = logging.getLogger(name)
         lg.handlers[:], lg.level, lg.propagate = handlers, level, propagate
+        lg.filters[:] = filters
 
 
 def _log_failure_and_read(capsys):
@@ -516,7 +527,9 @@ def test_sentry_breadcrumb_hook_reuses_the_secret_set(monkeypatch):
         calls.append(1)
         return {"canary-secret-xyz"}
 
-    monkeypatch.setattr(redaction, "active_secret_values", counting_active_secret_values)
+    monkeypatch.setattr(
+        redaction, "active_secret_values", counting_active_secret_values
+    )
     monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
     redaction.refresh_secret_values()  # what setup_logging does, once
     for i in range(5):
@@ -528,7 +541,9 @@ def test_sentry_breadcrumb_hook_reuses_the_secret_set(monkeypatch):
 
 
 def test_the_secret_set_is_computed_on_first_use_when_nothing_refreshed_it(monkeypatch):
-    monkeypatch.setattr(redaction, "active_secret_values", lambda: {"canary-secret-xyz"})
+    monkeypatch.setattr(
+        redaction, "active_secret_values", lambda: {"canary-secret-xyz"}
+    )
     monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
     assert redaction.secret_values() == ("canary-secret-xyz",)
 
@@ -592,7 +607,8 @@ def _called_names(node: ast.AST) -> set[str]:
     return {
         call.func.id if isinstance(call.func, ast.Name) else call.func.attr
         for call in ast.walk(node)
-        if isinstance(call, ast.Call) and isinstance(call.func, (ast.Name, ast.Attribute))
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, (ast.Name, ast.Attribute))
     }
 
 
@@ -608,11 +624,137 @@ def test_redact_and_origins_only_are_composed_only_by_scrub_text():
         if relative.parts[0] == "tests":
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            if not isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+            ):
                 continue
             name = getattr(node, "name", "<lambda>")
-            if (relative.as_posix(), name) == ("services/security/redaction.py", "scrub_text"):
+            if (relative.as_posix(), name) == (
+                "services/security/redaction.py",
+                "scrub_text",
+            ):
                 continue
             if {"redact", "origins_only"} <= _called_names(node):
                 offenders.append(f"{relative.as_posix()}::{name}")
     assert offenders == []
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_uvicorn_request_lines_name_the_route_template_never_the_path(
+    capsys, monkeypatch, real_logging
+):
+    """44b56d5585d7, 21eae2338f30: uvicorn's access and WebSocket lines carried the path and the query (the public
+    download link token, the carrier media socket token) into every log sink."""
+    import base64
+    import os
+
+    link_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    socket_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    mount_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    monkeypatch.setattr(logging_config, "SERIALIZE_LOG_OUTPUT", False)
+    monkeypatch.setattr(logging_config, "LOG_LEVEL", "INFO")  # the cell's level
+    logging_config.setup_logging()
+    for name in ("uvicorn.access", "uvicorn.error"):
+        # alembic's fileConfig (run by the DB fixtures) disables every logger that already exists.
+        monkeypatch.setattr(logging.getLogger(name), "disabled", False)
+
+    app = FastAPI()
+
+    @app.get("/api/v1/public/download/workflow/{token}/{artifact_type}")
+    def download(token: str, artifact_type: str):
+        return {"ok": True}
+
+    @app.websocket("/api/v1/telephony/ws/{workflow_run_id}/{token}")
+    async def media(websocket: WebSocket, workflow_run_id: int, token: str):
+        await websocket.accept()
+        await websocket.close()
+
+    @app.get("/api/v1/public/signaling/{session_token}")
+    def signaling(session_token: str):
+        raise RuntimeError("signaling store unavailable")
+
+    async def mounted_endpoint(request):
+        return PlainTextResponse("ok")
+
+    # A mounted sub-app, as api/app.py mounts the MCP app.
+    mounted = Starlette(routes=[Route("/{session_token}", mounted_endpoint)])
+    app.mount("/api/v1/mcp", mounted)
+    # As in api/app.py: CORS added first, RequestScopeForLogs last (the outermost).
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"])
+    app.add_middleware(logging_config.RequestScopeForLogs)
+    port = _free_port()
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app, host="127.0.0.1", port=port, log_config=None, log_level="info"
+        )
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        for _ in range(50):
+            if server.started:
+                break
+            time.sleep(0.1)
+        base = f"127.0.0.1:{port}"
+        httpx.get(
+            f"http://{base}/api/v1/public/download/workflow/{link_token}/recording?sig={link_token}"
+        )
+        httpx.get(f"http://{base}/api/v1/unknown/{link_token}")
+        httpx.get(f"http://{base}/api/v1/public/signaling/{link_token}")
+        httpx.options(
+            f"http://{base}/api/v1/public/download/workflow/{link_token}/recording",
+            headers={
+                "Origin": "https://embed.example.com",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        httpx.get(f"http://{base}/api/v1/mcp/{mount_token}?token={mount_token}")
+        with ws_connect(
+            f"ws://{base}/api/v1/telephony/ws/7/{socket_token}?token={socket_token}"
+        ):
+            pass
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+    logger.complete()
+
+    out = capsys.readouterr().out
+    for token in (link_token, socket_token, mount_token):
+        assert token not in out, out
+    assert (
+        '"GET /api/v1/public/download/workflow/{token}/{artifact_type} HTTP/1.1" 200'
+        in out
+    ), out
+    assert '"GET <unrouted> HTTP/1.1" 404' in out, out
+    assert (
+        '"WebSocket /api/v1/telephony/ws/{workflow_run_id}/{token}" [accepted]' in out
+    ), out
+    # An unhandled exception: ServerErrorMiddleware sends the 500 from outside
+    # RequestScopeForLogs, and the scope is still set (the variable is not reset).
+    assert '"GET /api/v1/public/signaling/{session_token} HTTP/1.1" 500' in out, out
+    # Accepted cost: the CORS middleware answers a preflight before any route matches.
+    assert '"OPTIONS <unrouted> HTTP/1.1" 200' in out, out
+    # A mounted app: the template of its own innermost route, or <unrouted> with a
+    # Starlette whose router does not set scope["route"] (Task 0 Step 7 records the
+    # version). Never the real path segment or the query (the loop above checks it).
+    assert (
+        '"GET /{session_token} HTTP/1.1" 200' in out
+        or '"GET <unrouted> HTTP/1.1" 200' in out
+    ), out
+
+
+def test_the_app_exposes_each_request_scope_to_the_route_template_filter():
+    from api.app import app
+
+    assert logging_config.RequestScopeForLogs in [m.cls for m in app.user_middleware]
+
+
+def test_the_app_exposes_each_request_scope_to_the_route_template_filter():
+    from api.app import app
+
+    assert logging_config.RequestScopeForLogs in [m.cls for m in app.user_middleware]

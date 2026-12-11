@@ -1,3 +1,4 @@
+import contextvars
 import logging
 import os
 import sys
@@ -16,7 +17,11 @@ from api.constants import (
 )
 from api.enums import Environment
 from api.errors.failure import origins_only
-from api.services.security.redaction import redact_log_record, refresh_secret_values
+from api.services.security.redaction import (
+    UNROUTED,
+    redact_log_record,
+    refresh_secret_values,
+)
 from api.utils.worker import get_worker_id, is_worker_process
 
 # Track if logging has been initialized
@@ -50,6 +55,60 @@ class InterceptHandler(logging.Handler):
         loguru.logger.patch(lambda r: r.update(name=record.name)).opt(
             exception=record.exc_info
         ).log(level, origins_only(record.getMessage()))
+
+
+# The ASGI scope of the request being served, set by RequestScopeForLogs. uvicorn writes
+# its access and WebSocket lines from inside the send() the app calls, so in the request's
+# context, after Starlette's router has put the matched route into that same scope.
+_request_scope: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "request_scope", default=None
+)
+
+
+class RequestScopeForLogs:
+    """ASGI middleware: the scope of the request being served, for RouteTemplateFilter.
+
+    The variable is not reset when the request ends. Under uvicorn each request runs in
+    its own task and its context dies with it; a reset would empty the variable before
+    ServerErrorMiddleware, outside this middleware, sends the 500 of an unhandled
+    exception, and that line would lose its route template. Under TestClient or
+    httpx.ASGITransport the scope stays in the caller's context until the next request.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        _request_scope.set(scope)
+        await self.app(scope, receive, send)
+
+
+class RouteTemplateFilter(logging.Filter):
+    """uvicorn's access and WebSocket lines name a request by its route template, never by its path or query.
+
+    The path carries capability tokens (public download links, the carrier media socket,
+    embed and signaling sessions) and the query carries socket tokens (VOZ-N0-45). Set on
+    the uvicorn loggers, not on a handler, so every handler gets the rewritten line: the
+    log sinks through InterceptHandler and Sentry's breadcrumbs. Every string argument
+    that starts with "/" becomes the template of the innermost route the router matched
+    (for a mounted app, the sub-app's own route, without the mount prefix: composing it
+    with root_path would log the real values of a mount with parameters), or UNROUTED
+    when there is none (a 404, a CORS preflight a middleware answers, a line outside a
+    request).
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            route = (_request_scope.get() or {}).get("route")
+            template = getattr(route, "path", None) or UNROUTED
+            record.args = tuple(
+                template if isinstance(arg, str) and arg.startswith("/") else arg
+                for arg in record.args
+            )
+        return True
+
+
+route_template_filter = RouteTemplateFilter()
 
 
 def enrich_log_record(record):
@@ -171,12 +230,13 @@ def setup_logging():
     # Set level to INFO to avoid debug logs from libraries
     logging.basicConfig(handlers=[InterceptHandler()], level=logging.INFO, force=True)
 
-    # Specifically intercept uvicorn loggers with INFO level
+    # Specifically intercept uvicorn loggers with INFO level; their request lines name the route template, never the path (RouteTemplateFilter).
     for logger_name in ["uvicorn", "uvicorn.error", "uvicorn.access"]:
         logging_logger = logging.getLogger(logger_name)
         logging_logger.handlers = [InterceptHandler()]
         logging_logger.setLevel(logging.INFO)
         logging_logger.propagate = False
+        logging_logger.addFilter(route_template_filter)
 
     # Library loggers kept at WARNING: the MCP SDK logs a line per request lifecycle event, and httpx/httpx2 log
     # every request at INFO with its whole URL, a tenant key in the path included (VOZ-N0-44). Failures still

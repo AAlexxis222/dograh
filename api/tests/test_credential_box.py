@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 import sentry_sdk
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sentry_sdk.integrations._wsgi_common import request_body_within_bounds
 from sentry_sdk.integrations.fastapi import FastApiIntegration
@@ -18,6 +18,7 @@ from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.starlette import StarletteIntegration
 from sentry_sdk.transport import Transport
 
+from api import logging_config
 from api.services.security import credential_box as cb
 from api.services.security import redaction
 
@@ -1033,3 +1034,61 @@ def test_sentry_init_in_app_turns_on_only_events_and_breadcrumbs():
         "before_breadcrumb",
         "environment",
     }
+
+
+def test_sentry_breadcrumb_of_a_uvicorn_request_line_names_the_route_template():
+    """44b56d5585d7: the breadcrumb Sentry makes of uvicorn's line carried the path, a capability token in it."""
+    link_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    access_log = logging.getLogger("uvicorn.access")
+    app = FastAPI()
+
+    @app.get("/api/v1/public/download/workflow/{token}/{artifact_type}")
+    def download(request: Request, token: str, artifact_type: str):
+        # The line uvicorn writes for this request (uvicorn/protocols/http/h11_impl.py:473-480),
+        # from inside the request as uvicorn does.
+        access_log.info(
+            '%s - "%s %s HTTP/%s" %d',
+            "127.0.0.1:50000",
+            "GET",
+            f"{request.url.path}?{request.url.query}",
+            "1.1",
+            200,
+        )
+        sentry_sdk.capture_message("storage unavailable")
+        return {}
+
+    app.add_middleware(logging_config.RequestScopeForLogs)
+
+    def a_public_link_request():
+        previous_level, previous_disabled = access_log.level, access_log.disabled
+        access_log.setLevel(logging.INFO)
+        access_log.disabled = False
+        access_log.addFilter(
+            logging_config.route_template_filter
+        )  # what setup_logging does
+        try:
+            with TestClient(app) as client:
+                client.get(
+                    f"/api/v1/public/download/workflow/{link_token}/recording?sig={link_token}"
+                )
+        finally:
+            access_log.removeFilter(logging_config.route_template_filter)
+            access_log.setLevel(previous_level)
+            access_log.disabled = previous_disabled
+
+    (event,) = _sentry_events(
+        a_public_link_request,
+        integrations=[LoggingIntegration()],
+        **_app_sentry_options(),
+        **_app_sentry_hooks(),
+    )
+
+    (crumb,) = [
+        c
+        for c in event["breadcrumbs"]["values"]
+        if c.get("category") == "uvicorn.access"
+    ]
+    assert link_token not in repr(event), crumb
+    assert crumb["message"] == (
+        '127.0.0.1:50000 - "GET /api/v1/public/download/workflow/{token}/{artifact_type} HTTP/1.1" 200'
+    ), crumb
