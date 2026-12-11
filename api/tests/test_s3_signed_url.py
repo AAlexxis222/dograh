@@ -98,6 +98,7 @@ async def test_minio_is_never_built_on_request_in_an_s3_deployment(signing):
         params={"key": "campaigns/7/contacts.csv", "storage_backend": "minio"},
     )
     assert resp.status_code == 400
+    assert resp.json()["detail"]["code"] == "storage_backend_mismatch"
     assert signing.picked == []
 
 
@@ -114,6 +115,28 @@ async def test_an_org_recording_is_signed_on_its_rows_backend(signing, requested
     assert resp.status_code == 200
     assert signing.picked == ["minio"]
     signing.db.get_recording_by_recording_id.assert_awaited_once_with("abc123", 7)
+
+
+async def test_an_org_recording_without_a_row_is_signed_on_the_current_backend(signing):
+    resp = await signing.http.get(
+        "/s3/signed-url", params={"key": "recordings/7/abc123/greeting.wav"}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["url"] == "https://current.example/signed"
+    assert signing.picked == []
+
+
+async def test_an_org_recording_row_refuses_a_request_for_another_backend(signing):
+    signing.db.get_recording_by_recording_id.return_value = SimpleNamespace(
+        storage_backend="s3"
+    )
+    resp = await signing.http.get(
+        "/s3/signed-url",
+        params={"key": "recordings/7/abc123/greeting.wav", "storage_backend": "minio"},
+    )
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["code"] == "storage_backend_mismatch"
+    assert signing.picked == []
 
 
 async def test_a_run_on_the_current_backend_uses_the_shared_storage(signing):
