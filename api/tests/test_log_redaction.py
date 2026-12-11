@@ -752,9 +752,3 @@ def test_the_app_exposes_each_request_scope_to_the_route_template_filter():
     from api.app import app
 
     assert logging_config.RequestScopeForLogs in [m.cls for m in app.user_middleware]
-
-
-def test_the_app_exposes_each_request_scope_to_the_route_template_filter():
-    from api.app import app
-
-    assert logging_config.RequestScopeForLogs in [m.cls for m in app.user_middleware]
