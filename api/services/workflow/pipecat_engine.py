@@ -2135,8 +2135,7 @@ class PipecatEngine:
                 await session.start_managed()
         except Exception as e:
             logger.warning(
-                f"Failed to open MCP sessions; call proceeds without MCP tools: {e}",
-                exc_info=True,
+                f"Failed to open MCP sessions; call proceeds without MCP tools: {e}"
             )
 
     async def close_mcp_sessions(self) -> None:

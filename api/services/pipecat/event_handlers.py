@@ -275,7 +275,7 @@ def register_event_handlers(
                 )
             )
         except Exception as e:
-            logger.error(f"Error recording circuit breaker failure: {e}", exc_info=True)
+            logger.error(f"Error recording circuit breaker failure: {e}")
 
     async def dispose_call(reason: str, error: ErrorFrame | None = None) -> None:
         """Dispose of a call whose pipeline asked to stop.
@@ -378,8 +378,7 @@ def register_event_handlers(
                     integration_logs.update(session_logs)
             except Exception as e:
                 logger.error(
-                    f"Error finalizing integration runtime session '{runtime_session.name}': {e}",
-                    exc_info=True,
+                    f"Error finalizing integration runtime session '{runtime_session.name}': {e}"
                 )
 
         if call_events_session is not None:
@@ -457,7 +456,7 @@ def register_event_handlers(
                     f"Saved {len(feedback_events)} feedback events to workflow run logs"
                 )
             except Exception as e:
-                logger.error(f"Error saving realtime feedback logs: {e}", exc_info=True)
+                logger.error(f"Error saving realtime feedback logs: {e}")
         else:
             logger.info("Logs buffer is empty, skipping save")
 
@@ -470,7 +469,8 @@ def register_event_handlers(
                     logs=logs_update,
                 )
             except Exception as e:
-                logger.error(f"Error saving workflow run logs: {e}", exc_info=True)
+                # The failed write's parameters hold the transcript.
+                logger.error(f"Error saving workflow run logs: {type(e).__name__}")
 
         # Upload artifacts straight from the in-memory buffers so nothing has
         # to cross a process/host boundary via temp files. Must complete
@@ -516,7 +516,7 @@ def register_event_handlers(
                 transcript_text=transcript_text,
             )
         except Exception as e:
-            logger.error(f"Error uploading call artifacts: {e}", exc_info=True)
+            logger.error(f"Error uploading call artifacts: {e}")
 
         # Combined task: runs integrations (including QA), then calculates
         # cost (so QA token usage is captured in usage_info)
