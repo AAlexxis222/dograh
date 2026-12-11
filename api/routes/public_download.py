@@ -14,6 +14,7 @@ from loguru import logger
 from api.db import db_client
 from api.errors.knob_refusal import KnobRefusal
 from api.services import public_links
+from api.services.runtime.durations import SIGNED_URL_MAX_S
 from api.services.storage import get_storage_for_backend
 from api.utils.recording_artifacts import (
     get_recording_storage_backend,
@@ -23,8 +24,6 @@ from api.utils.recording_artifacts import (
 router = APIRouter(prefix="/public/download")
 
 _WHERE = "GET /public/download/workflow/{token}/{artifact_type}"
-# Longest life of the storage URL a link redirects to; a link closer to its deadline gets less.
-_SIGNED_URL_MAX_S = 3600
 
 
 def _link_refused(code: str, reason: str, hint: str) -> HTTPException:
@@ -131,13 +130,12 @@ async def download_workflow_artifact(
         logger.error(f"Invalid storage backend: {workflow_run.storage_backend}")
         raise HTTPException(status_code=500, detail="Storage configuration error")
 
-    # 4. Generate a signed URL that does not outlive the link: whole seconds (S3's ExpiresIn), at most an hour, at
-    # least one. MinIO (development only) ignores the expiration and hands out a permanent URL.
+    # 4. Generate a signed URL that does not outlive the link: whole seconds, at most SIGNED_URL_MAX_S, at least one.
     seconds_left = int((workflow_run.public_access_expires_at - now).total_seconds())
     try:
         signed_url = await storage.aget_signed_url(
             file_path=file_path,
-            expiration=max(1, min(_SIGNED_URL_MAX_S, seconds_left)),
+            expiration=max(1, min(SIGNED_URL_MAX_S, seconds_left)),
             force_inline=inline,
         )
     except Exception as e:

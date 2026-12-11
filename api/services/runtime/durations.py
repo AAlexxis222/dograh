@@ -1,4 +1,5 @@
-"""Single source of call/slot/drain/grace durations (VOZ-AC-B3-55) and of the public link TTL (VOZ-N0-30).
+"""Single source of call/slot/drain/grace durations (VOZ-AC-B3-55), of the public link TTL (VOZ-N0-30) and of the
+longest presigned storage URL (VOZ-N0-47).
 
 Two knobs are written. The cell ceiling: every call/slot/drain/grace duration derives from it and is asserted at
 startup of each role. ``PUBLIC_LINK_TTL_H``: how long a public download link lives, independent of the ceiling
@@ -24,6 +25,8 @@ DEFAULT_PUBLIC_LINK_TTL_H = 72
 # Largest PUBLIC_LINK_TTL_H: ten years. Fixed, not derived from the clock (a bound taken from "now" at startup would
 # shrink while the process runs); with it, mint time + TTL fits a date for any clock before year 9989.
 MAX_PUBLIC_LINK_TTL_H = 87600
+# Longest life of a presigned storage URL the API hands out: GET /s3/signed-url and the public link redirect.
+SIGNED_URL_MAX_S = 3600
 # Default max_call_duration of a workflow; the cell ceiling cannot be lower (max_call_duration <= ceiling).
 DEFAULT_MAX_CALL_DURATION_S = 300
 _CEILING_HINT = (

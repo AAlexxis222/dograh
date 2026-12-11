@@ -11,6 +11,7 @@ from api.db import db_client
 from api.enums import StorageBackend
 from api.errors.knob_refusal import KnobRefusal
 from api.services.auth.depends import get_user
+from api.services.runtime.durations import SIGNED_URL_MAX_S
 from api.services.storage import get_storage_for_backend, storage_fs
 
 
@@ -227,6 +228,8 @@ async def get_signed_url(
       are authorized via the workflow run they belong to.
     * Superusers can request any key.
     """
+    # One cap for every presigned storage URL the API hands out (the public link redirect uses it too).
+    expires_in = max(1, min(SIGNED_URL_MAX_S, expires_in))
 
     # ------------------------------------------------------------------
     # 1. Authorize

@@ -147,3 +147,31 @@ async def test_a_run_on_the_current_backend_uses_the_shared_storage(signing):
     assert resp.status_code == 200
     assert resp.json()["url"] == "https://current.example/signed"
     assert signing.picked == []
+
+
+@pytest.mark.parametrize(
+    "asked, granted",
+    [(604800, 3600), (3601, 3600), (600, 600), (0, 1), (-30, 1)],
+    ids=["a-week", "just-over", "within", "zero", "negative"],
+)
+async def test_expires_in_is_capped_like_the_public_link(signing, asked, granted):
+    # "within" is a regression case.
+    signing.db.get_workflow_run.return_value = SimpleNamespace(
+        id=5, storage_backend="s3"
+    )
+    resp = await signing.http.get(
+        "/s3/signed-url", params={"key": "transcripts/5.txt", "expires_in": asked}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["expires_in"] == granted
+    assert signing.current.aget_signed_url.await_args.kwargs["expiration"] == granted
+
+
+def test_the_signed_url_and_the_public_link_share_one_cap():
+    from api.routes import public_download
+    from api.services.runtime import durations
+
+    assert durations.SIGNED_URL_MAX_S == 3600
+    assert public_download.SIGNED_URL_MAX_S is durations.SIGNED_URL_MAX_S
+    assert s3_signed_url.SIGNED_URL_MAX_S is durations.SIGNED_URL_MAX_S
+    assert not hasattr(public_download, "_SIGNED_URL_MAX_S")
