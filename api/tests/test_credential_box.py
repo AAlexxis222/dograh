@@ -827,6 +827,11 @@ def test_sentry_breadcrumb_hook_keeps_nothing_unlisted_and_never_raises():
         "a_field_a_later_sdk_adds": "x",
     }
     assert redaction.scrub_sentry_breadcrumb(crumb, {}) == {}
+    # a reason that is not text does not leave, as a message that is not text does not
+    crumb = {"data": {"http.method": "GET", "reason": 5}}
+    assert redaction.scrub_sentry_breadcrumb(crumb, {}) == {
+        "data": {"http.method": "GET"}
+    }
 
 
 def test_sentry_breadcrumb_reason_text_goes_through_the_scrubber():

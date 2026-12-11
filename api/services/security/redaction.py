@@ -255,6 +255,9 @@ _BREADCRUMB_URL_FIELDS = ("url", "aws.request.url")
 def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
     """Sentry ``before_breadcrumb``: a new breadcrumb with only the listed fields, its message through scrub_text.
 
+    The ``reason`` of an http breadcrumb goes through scrub_text too; a reason that is
+    not text is dropped.
+
     Dropped, among others: the query and fragment of an http breadcrumb, a log record's
     extras (a log breadcrumb's data), a Redis key, a database user. The integration's own
     data dict is not touched. Never raises: the HTTP integrations call it from their
@@ -268,6 +271,8 @@ def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
         kept_data = {key: data[key] for key in _BREADCRUMB_DATA_FIELDS if key in data}
         if isinstance(kept_data.get("reason"), str):
             kept_data["reason"] = scrub_text(kept_data["reason"])
+        else:
+            kept_data.pop("reason", None)
         kept_data.update(
             {
                 key: url_origin(data[key])
