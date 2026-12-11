@@ -23,6 +23,11 @@ from pipecat.utils.enums import EndTaskReason
 from sqlalchemy.exc import OperationalError
 
 from api.db.workflow_client import WorkflowClient
+from api.services.pipecat import event_handlers
+from api.services.pipecat.event_handlers import register_event_handlers
+from api.services.pipecat.termination_funnel_processor import (
+    TerminationFunnelProcessor,
+)
 from api.services.workflow import pipecat_engine, pipecat_engine_variable_extractor
 from api.services.workflow.dto import ExtractionVariableDTO
 from api.services.workflow.pipecat_engine import PipecatEngine
@@ -444,3 +449,114 @@ async def test_extractor_logs_the_shape_of_what_it_parsed_not_its_values(
     # red today: "Extracted variables: {'caller_name': 'Ada Lovelace'}" (and the list, and {'raw': ...})
     assert "Ada Lovelace" not in text, text
     assert f"Extracted variables: {logged_shape}" in text, text
+
+
+class _EventSource:
+    """Keeps the handlers register_event_handlers puts on a task or a transport."""
+
+    def __init__(self):
+        self.handlers = {}
+
+    def event_handler(self, name):
+        def register(handler):
+            self.handlers[name] = handler
+            return handler
+
+        return register
+
+
+def _stub_call_end(monkeypatch) -> SimpleNamespace:
+    """Stub what on_pipeline_finished calls outside the engine; a test makes one of them fail."""
+    stubs = SimpleNamespace(
+        get_workflow_run_by_id=AsyncMock(
+            return_value=SimpleNamespace(workflow_id=7, campaign_id=48)
+        ),
+        add_call_disposition_code=AsyncMock(),
+        update_workflow_run=AsyncMock(),
+        record_and_evaluate=AsyncMock(),
+        upload_workflow_run_artifacts=AsyncMock(),
+        enqueue_job=AsyncMock(),
+    )
+    for name in (
+        "get_workflow_run_by_id",
+        "add_call_disposition_code",
+        "update_workflow_run",
+    ):
+        monkeypatch.setattr(event_handlers.db_client, name, getattr(stubs, name))
+    monkeypatch.setattr(
+        event_handlers.circuit_breaker,
+        "record_and_evaluate",
+        stubs.record_and_evaluate,
+    )
+    for name in ("upload_workflow_run_artifacts", "enqueue_job"):
+        monkeypatch.setattr(event_handlers, name, getattr(stubs, name))
+    monkeypatch.setattr(event_handlers, "notify_campaign_call_completed", AsyncMock())
+    monkeypatch.setattr(event_handlers, "_capture_call_event", AsyncMock())
+    return stubs
+
+
+def _logs_buffer(**overrides) -> SimpleNamespace:
+    return SimpleNamespace(
+        **{
+            "contains_user_speech": lambda: False,
+            "is_empty": True,
+            "generate_transcript_text": lambda include_end_timestamps=False: "",
+            **overrides,
+        }
+    )
+
+
+async def _pipeline_finished(
+    gathered_context: dict, logs_buffer=None, integration_sessions=None
+) -> None:
+    task = _EventSource()
+    task.wait_for_observers = AsyncMock()
+    task.turn_trace_observer = None
+    engine = SimpleNamespace(
+        record_call_tags=lambda tags: None,
+        get_gathered_context=AsyncMock(return_value=gathered_context),
+        cleanup=AsyncMock(),
+    )
+    register_event_handlers(
+        task=task,
+        transport=_EventSource(),
+        workflow_run_id=88,
+        engine=engine,
+        audio_buffer=SimpleNamespace(stop_recording=AsyncMock()),
+        in_memory_logs_buffer=logs_buffer or _logs_buffer(),
+        transcript_log_coordinator=SimpleNamespace(flush=AsyncMock()),
+        pipeline_metrics_aggregator=SimpleNamespace(
+            get_all_usage_metrics_serialized=lambda: {}
+        ),
+        termination_funnel=TerminationFunnelProcessor(),
+        audio_config=SimpleNamespace(pipeline_sample_rate=16000),
+        integration_runtime_sessions=integration_sessions,
+    )
+    await task.handlers["on_pipeline_finished"](task, None)
+
+
+async def test_failed_disposition_code_write_at_call_end_logs_its_length_not_the_end_call_reason(
+    monkeypatch,
+):
+    """d9b4dd9310b0, 5a727292fa2e: on_pipeline_finished's ERROR line for that write had no test and no length."""
+    stubs = _stub_call_end(monkeypatch)
+    commit_error = OperationalError(
+        "UPDATE workflows SET call_disposition_codes=$1::JSON WHERE workflows.id = $2::INTEGER",
+        (f'["{END_CALL_REASON}"]', 7),
+        Exception("connection reset"),
+    )
+    # The rollback after the failed commit fails too: the error that escapes chains the commit error.
+    rollback_error = RuntimeError(f"rollback failed while storing '{END_CALL_REASON}'")
+    rollback_error.__cause__ = commit_error
+    stubs.add_call_disposition_code.side_effect = rollback_error
+
+    text = await _logged_by(
+        _pipeline_finished({"mapped_call_disposition": END_CALL_REASON}),
+        level="TRACE",
+    )
+
+    # red today: "Error storing disposition code in workflow: RuntimeError" (no length);
+    # red with the base line ({e}, exc_info=True): the end-call reason itself
+    _assert_disposition_length_without_its_text(text)
+    assert "RuntimeError" in text, text
+    stubs.enqueue_job.assert_awaited_once()  # the call end goes on
