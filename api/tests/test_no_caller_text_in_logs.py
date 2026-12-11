@@ -602,3 +602,34 @@ async def test_an_error_text_with_braces_keeps_its_line_and_the_call_end_goes_on
 
     assert f"{logged}: {BRACED_ERROR}" in text, text
     stubs.enqueue_job.assert_awaited_once()
+
+
+async def test_failed_logs_write_at_call_end_logs_the_error_type_not_the_transcript(
+    monkeypatch,
+):
+    """8cf827a26365, 26ef63681394: the failed write's parameters hold the transcript and broke the log call itself."""
+    stubs = _stub_call_end(monkeypatch)
+
+    def fail_the_logs_write(**kwargs):
+        if "logs" in kwargs:
+            raise OperationalError(
+                "UPDATE workflow_runs SET logs=$1::JSON WHERE workflow_runs.id = $2::INTEGER",
+                (
+                    f'{{"realtime_feedback_events": [{{"text": "{END_CALL_REASON}"}}]}}',
+                    88,
+                ),
+                Exception("connection reset"),
+            )
+
+    stubs.update_workflow_run.side_effect = fail_the_logs_write
+    logs_buffer = _logs_buffer(
+        is_empty=False, get_events=lambda: [{"text": END_CALL_REASON}]
+    )
+
+    text = await _logged_by(_pipeline_finished({}, logs_buffer), level="TRACE")
+
+    # red today: KeyError('"realtime_feedback_events"') escapes; without exc_info, {e} logs the transcript
+    assert "Ada Lovelace" not in text and "ada@example.com" not in text, text
+    assert "Error saving workflow run logs: OperationalError" in text, text
+    stubs.upload_workflow_run_artifacts.assert_awaited_once()  # the call end goes on
+    stubs.enqueue_job.assert_awaited_once()
