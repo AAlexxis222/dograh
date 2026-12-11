@@ -2,6 +2,7 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from loguru import logger
 
 from api.enums import ToolCategory
 from api.services.workflow.pipecat_engine import PipecatEngine
@@ -59,7 +60,13 @@ async def test_engine_opens_and_closes_mcp_sessions(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_open_mcp_sessions_swallows_db_error(monkeypatch):
+@pytest.mark.parametrize(
+    "message",
+    # 8e11440ccf1f: with exc_info, loguru formatted the rendered line again and braces raised from the except
+    ["db down", 'upstream answered {"error": "unauthorized"}'],
+    ids=["plain", "braces"],
+)
+async def test_open_mcp_sessions_swallows_db_error(monkeypatch, message):
     engine = PipecatEngine.__new__(PipecatEngine)
     engine._active_agent = stub_agent_runtime()
     engine._retired_agents = []
@@ -75,13 +82,19 @@ async def test_open_mcp_sessions_swallows_db_error(monkeypatch):
     monkeypatch.setattr(
         db_client,
         "get_tools_by_uuids",
-        AsyncMock(side_effect=RuntimeError("db down")),
+        AsyncMock(side_effect=RuntimeError(message)),
     )
     engine._get_organization_id = AsyncMock(return_value=42)
+    lines = []
+    sink = logger.add(lambda line: lines.append(str(line)), level="WARNING")
 
     # Must NOT raise
-    await engine._open_mcp_sessions()
+    try:
+        await engine._open_mcp_sessions()
+    finally:
+        logger.remove(sink)
     assert engine.active_agent.mcp_sessions == {}
+    assert f"call proceeds without MCP tools: {message}" in "".join(lines), lines
 
 
 @pytest.mark.asyncio
