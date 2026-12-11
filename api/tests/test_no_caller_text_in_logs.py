@@ -560,3 +560,45 @@ async def test_failed_disposition_code_write_at_call_end_logs_its_length_not_the
     _assert_disposition_length_without_its_text(text)
     assert "RuntimeError" in text, text
     stubs.enqueue_job.assert_awaited_once()  # the call end goes on
+
+
+BRACED_ERROR = 'upstream answered {"error": "unauthorized"}'
+
+
+@pytest.mark.parametrize(
+    ("site", "logged"),
+    [
+        ("circuit_breaker", "Error recording circuit breaker failure"),
+        ("integration", "Error finalizing integration runtime session 'tuner'"),
+        ("feedback_events", "Error saving realtime feedback logs"),
+        ("artifacts_upload", "Error uploading call artifacts"),
+    ],
+)
+async def test_an_error_text_with_braces_keeps_its_line_and_the_call_end_goes_on(
+    monkeypatch, site, logged
+):
+    """9ac4747d0b4f: loguru has no exc_info; passing it makes loguru format the rendered message again."""
+    stubs = _stub_call_end(monkeypatch)
+    error = ValueError(BRACED_ERROR)
+    gathered_context, logs_buffer, sessions = {}, None, None
+    if site == "circuit_breaker":
+        gathered_context = {"call_status": EndTaskReason.PIPELINE_ERROR.value}
+        stubs.record_and_evaluate.side_effect = error
+    elif site == "integration":
+        sessions = [
+            SimpleNamespace(name="tuner", on_call_finished=AsyncMock(side_effect=error))
+        ]
+    elif site == "feedback_events":
+        logs_buffer = _logs_buffer(
+            is_empty=False, get_events=MagicMock(side_effect=error)
+        )
+    else:
+        stubs.upload_workflow_run_artifacts.side_effect = error
+
+    # red today: KeyError('"error"') escapes the except block and on_pipeline_finished stops there
+    text = await _logged_by(
+        _pipeline_finished(gathered_context, logs_buffer, sessions), level="TRACE"
+    )
+
+    assert f"{logged}: {BRACED_ERROR}" in text, text
+    stubs.enqueue_job.assert_awaited_once()
