@@ -150,6 +150,20 @@ async def test_a_run_on_the_current_backend_uses_the_shared_storage(signing):
     assert signing.picked == []
 
 
+async def test_a_backend_that_cannot_be_built_gives_a_handled_500(signing):
+    # e.g. minio-py refusing a bucket-style AWS host as MINIO_PUBLIC_ENDPOINT.
+    signing.db.get_workflow_run.return_value = SimpleNamespace(
+        id=5, storage_backend="minio"
+    )
+    refused = ValueError("invalid Amazon AWS host dograh-voice-audio.s3.amazonaws.com")
+    with patch.object(s3_signed_url, "storage_for", side_effect=refused):
+        resp = await signing.http.get(
+            "/s3/signed-url", params={"key": "transcripts/5.txt"}
+        )
+    assert resp.status_code == 500
+    assert resp.json()["detail"] == "Failed to generate signed URL"
+
+
 @pytest.mark.parametrize(
     "asked, granted",
     [(604800, 3600), (3601, 3600), (600, 600), (0, 1), (-30, 1)],
