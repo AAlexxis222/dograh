@@ -15,9 +15,12 @@ from api.constants import (
     SERIALIZE_LOG_OUTPUT,
 )
 from api.enums import Environment
-from api.errors.failure import origins_only
 from api.services.observability.route_template import route_template_filter
-from api.services.security.redaction import redact_log_record, refresh_secret_values
+from api.services.security.redaction import (
+    redact_log_record,
+    refresh_secret_values,
+    scrub_text,
+)
 from api.utils.worker import get_worker_id, is_worker_process
 
 # Track if logging has been initialized
@@ -35,8 +38,9 @@ class InterceptHandler(logging.Handler):
     """
     Intercept standard library logging calls and redirect them to loguru.
     This allows us to capture uvicorn and other library logs through loguru.
-    A library line keeps only the origin of each URL in it: the MCP SDK and the HTTP clients write the whole
-    tenant URL, a key in its path included (RUL-r1-4).
+    A library line goes through scrub_text, which keeps only the origin of each URL in it: the MCP SDK and the HTTP
+    clients write the whole tenant URL, a key in its path included (RUL-r1-4). The loguru patcher redacts it again;
+    redacting a redacted text leaves it as it is.
     """
 
     def emit(self, record):
@@ -50,7 +54,7 @@ class InterceptHandler(logging.Handler):
         # This preserves the logger name (e.g., "uvicorn.access") in the logs
         loguru.logger.patch(lambda r: r.update(name=record.name)).opt(
             exception=record.exc_info
-        ).log(level, origins_only(record.getMessage()))
+        ).log(level, scrub_text(record.getMessage()))
 
 
 def enrich_log_record(record):
