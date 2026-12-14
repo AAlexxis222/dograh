@@ -53,11 +53,17 @@ class MinioFileSystem(BaseFileSystem):
             )
 
         public = urlsplit(public_endpoint)
-        if public.path.strip("/") or public.query or public.fragment:
+        if (
+            public.path.strip("/")
+            or public.query
+            or public.fragment
+            or public.username is not None
+            or public.password is not None
+        ):
             raise ValueError(
                 "code=minio_public_endpoint_not_origin where=MinioFileSystem.__init__ "
-                f"reason=MINIO_PUBLIC_ENDPOINT {public_endpoint!r} has a path, query or fragment, "
-                "and URLs are signed for scheme://host[:port] only "
+                f"reason=MINIO_PUBLIC_ENDPOINT {public_endpoint!r} has a path, query, fragment "
+                "or userinfo, and URLs are signed for scheme://host[:port] only "
                 "hint=set MINIO_PUBLIC_ENDPOINT to the origin browsers use; the proxy serves the "
                 "bucket at /<bucket>/ on that origin"
             )
@@ -68,8 +74,9 @@ class MinioFileSystem(BaseFileSystem):
             endpoint, access_key=access_key, secret_key=secret_key, secure=secure
         )
         # Signers only: with a fixed region, presigning makes no request.
+        # The signature covers the host as written, and browsers send it lowercase.
         self._public_signer = Minio(
-            public.netloc,
+            public.netloc.lower(),
             access_key=access_key,
             secret_key=secret_key,
             secure=public.scheme == "https",
