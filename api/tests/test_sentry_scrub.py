@@ -21,6 +21,7 @@ from sentry_sdk.integrations.loguru import DEFAULT_FORMAT, LoguruBreadcrumbHandl
 from sentry_sdk.integrations.starlette import StarletteIntegration
 from sentry_sdk.transport import Transport
 
+from api import logging_config
 from api.services.observability import route_template
 from api.services.security import credential_box as cb
 from api.services.security import redaction, sentry_scrub
@@ -245,8 +246,9 @@ def test_sentry_events_from_app_settings_carry_no_query_token_of_a_library_log_l
     ]
     # red today: the breadcrumb message carries ?token=<access token> in clear
     assert access_token not in repr(crumb), crumb
+    # 1cbd72435059: nor the client address, the end user's IP behind the proxy
     assert crumb["message"].startswith(
-        '127.0.0.1:50000 - "WebSocket /api/v1/ws/signaling/1/2?token=[REDACTED]'
+        '"WebSocket /api/v1/ws/signaling/1/2?token=[REDACTED]'
     ), crumb
 
 
@@ -635,8 +637,9 @@ def test_sentry_breadcrumb_of_a_uvicorn_request_line_names_the_route_template():
         if c.get("category") == "uvicorn.access"
     ]
     assert link_token not in repr(event), crumb
+    # 1cbd72435059: the client address, the end user's IP behind the proxy, does not leave
     assert crumb["message"] == (
-        '127.0.0.1:50000 - "GET /api/v1/public/download/workflow/{token}/{artifact_type} HTTP/1.1" 200'
+        '"GET /api/v1/public/download/workflow/{token}/{artifact_type} HTTP/1.1" 200'
     ), crumb
 
 
@@ -710,3 +713,56 @@ def test_sentry_breadcrumb_of_a_redacted_loguru_line_keeps_no_url_path(
     ]
     assert crumbs, event
     assert "TAILPATHKEY" not in repr(crumbs), crumbs
+
+
+def test_sentry_breadcrumbs_of_a_forwarded_uvicorn_request_line_carry_no_client_address():
+    """1cbd72435059: as in the app, a uvicorn line reaches Sentry twice: as a logging breadcrumb and, forwarded by
+    InterceptHandler, as a loguru breadcrumb whose message has loguru's prefix before the address."""
+    access_log = logging.getLogger("uvicorn.access")
+
+    def a_request():
+        saved = (
+            access_log.handlers[:],
+            access_log.level,
+            access_log.propagate,
+            access_log.disabled,
+        )
+        # What setup_logging does; alembic's fileConfig (run by the DB fixtures) disables the logger.
+        access_log.handlers[:] = [logging_config.InterceptHandler()]
+        access_log.setLevel(logging.INFO)
+        access_log.propagate = False
+        access_log.disabled = False
+        handler_id = _loguru_breadcrumbs_on()
+        try:
+            access_log.info(
+                '%s - "%s %s HTTP/%s" %d',
+                "203.0.113.7:50123",
+                "GET",
+                "/api/v1/health",
+                "1.1",
+                200,
+            )
+        finally:
+            logger.remove(handler_id)
+            access_log.handlers[:] = saved[0]
+            access_log.setLevel(saved[1])
+            access_log.propagate, access_log.disabled = saved[2], saved[3]
+        sentry_sdk.capture_message("storage unavailable")
+
+    (event,) = _sentry_events(
+        a_request,
+        integrations=[LoggingIntegration()],
+        **_app_sentry_options(),
+        **_app_sentry_hooks(),
+    )
+
+    crumbs = [
+        crumb
+        for crumb in event["breadcrumbs"]["values"]
+        if crumb.get("category") == "uvicorn.access"
+    ]
+    assert len(crumbs) == 2, crumbs  # one from logging, one from loguru
+    for crumb in crumbs:
+        assert "203.0.113.7" not in crumb["message"], crumb
+        assert "50123" not in crumb["message"], crumb
+        assert crumb["message"].rstrip() == '"GET /api/v1/health HTTP/1.1" 200', crumb
