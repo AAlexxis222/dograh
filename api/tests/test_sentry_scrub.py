@@ -12,17 +12,23 @@ import pytest
 import sentry_sdk
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from loguru import logger
 from sentry_sdk.integrations._wsgi_common import request_body_within_bounds
 from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sentry_sdk.integrations.httpx import HttpxIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
+from sentry_sdk.integrations.loguru import DEFAULT_FORMAT, LoguruBreadcrumbHandler
 from sentry_sdk.integrations.starlette import StarletteIntegration
 from sentry_sdk.transport import Transport
 
 from api.services.observability import route_template
 from api.services.security import credential_box as cb
 from api.services.security import redaction, sentry_scrub
-from api.tests.test_log_redaction import URLS_THAT_REDACT_FIRST_BREAKS
+from api.tests.test_log_redaction import (
+    LINES_REDACTED_BEFORE_THEY_ARE_CUT,
+    URL_PATH_SECRET,
+    URLS_THAT_REDACT_FIRST_BREAKS,
+)
 
 KEY = base64.b64encode(os.urandom(32)).decode()
 
@@ -663,3 +669,44 @@ def test_sentry_exception_text_keeps_only_url_origins_whatever_redact_rewrites(
     )
     (value,) = event["exception"]["values"]
     assert value["value"] == expected
+
+
+def _loguru_breadcrumbs_on() -> int:
+    """The breadcrumb sink LoguruIntegration.setup_once adds to loguru (sentry_sdk/integrations/loguru.py).
+
+    setup_once runs once a process, so a test adds the sink itself and removes it after.
+    """
+    return logger.add(
+        LoguruBreadcrumbHandler(level=logging.INFO),
+        level=logging.INFO,
+        format=DEFAULT_FORMAT,
+    )
+
+
+@pytest.mark.parametrize("text", LINES_REDACTED_BEFORE_THEY_ARE_CUT)
+def test_sentry_breadcrumb_of_a_redacted_loguru_line_keeps_no_url_path(
+    monkeypatch, text
+):
+    """eb2bde192864: the loguru patcher redacts a line before Sentry's loguru sink makes it a breadcrumb."""
+    # Secret-named, so the refresh in _sentry_events puts it in the secret set.
+    monkeypatch.setenv("HOOK_PATH_SECRET", URL_PATH_SECRET)
+
+    def a_loguru_line():
+        handler_id = _loguru_breadcrumbs_on()
+        try:
+            logger.patch(redaction.redact_log_record).info(text)
+        finally:
+            logger.remove(handler_id)
+        sentry_sdk.capture_message("request failed")
+
+    (event,) = _sentry_events(
+        a_loguru_line, **_app_sentry_options(), **_app_sentry_hooks()
+    )
+
+    crumbs = [
+        crumb
+        for crumb in event.get("breadcrumbs", {}).get("values", [])
+        if crumb.get("type") == "log"
+    ]
+    assert crumbs, event
+    assert "TAILPATHKEY" not in repr(crumbs), crumbs

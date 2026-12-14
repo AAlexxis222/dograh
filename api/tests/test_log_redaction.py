@@ -2,6 +2,7 @@ import ast
 import json
 import logging
 import re
+import secrets
 import socket
 import sys
 import threading
@@ -567,6 +568,29 @@ def test_exception_text_of_a_log_record_keeps_only_url_origins_whatever_redact_r
 
     assert "TAILPATHKEY" not in record["message"], record["message"]
     assert record["message"].endswith(f"RuntimeError: {expected}"), record["message"]
+
+
+# eb2bde192864: Sentry scrubs the message the loguru patcher already redacted. Besides the
+# texts above, the three of the finding: an environment secret, a phone number and a
+# provider key inside the path of a URL that goes on after them.
+URL_PATH_SECRET = secrets.token_urlsafe(18)
+LINES_REDACTED_BEFORE_THEY_ARE_CUT = [
+    *(text for text, _ in URLS_THAT_REDACT_FIRST_BREAKS),
+    f"calling https://hooks.example.com/{URL_PATH_SECRET}/run/TAILPATHKEY?step=2",
+    "dial https://api.example.com/+34600111222/TAILPATHKEY/next",
+    f"fetch https://api.example.com/{CANARY_KEY}/TAILPATHKEY",
+]
+
+
+@pytest.mark.parametrize("text", LINES_REDACTED_BEFORE_THEY_ARE_CUT)
+def test_scrub_text_cuts_a_url_that_redact_already_marked(monkeypatch, text):
+    monkeypatch.setattr(redaction, "_secret_values", (URL_PATH_SECRET,))
+    redacted = redact(text)
+    assert "<redacted" in redacted, redacted  # a marker inside the URL, before its tail
+
+    scrubbed = redaction.scrub_text(redacted)
+
+    assert "TAILPATHKEY" not in scrubbed, scrubbed
 
 
 API_DIR = Path(__file__).resolve().parents[1]
