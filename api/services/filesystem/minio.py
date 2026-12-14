@@ -98,10 +98,6 @@ class MinioFileSystem(BaseFileSystem):
         """
         try:
             self._ensure_bucket()
-        except Exception as e:
-            self._log_policy_not_removed(e)
-            return
-        try:
             self.client.delete_bucket_policy(self.bucket_name)
         except Exception as e:
             code = e.code if isinstance(e, S3Error) else None
@@ -109,6 +105,8 @@ class MinioFileSystem(BaseFileSystem):
                 # Some MinIO versions answer a delete without a policy with this code.
                 return
             if code == "AccessDenied":
+                # Least-privilege credentials: denied on the bucket check (no s3:ListBucket)
+                # or on the policy removal.
                 self._warn_policy_not_checked()
                 return
             self._log_policy_not_removed(e)
@@ -124,13 +122,14 @@ class MinioFileSystem(BaseFileSystem):
                 raise
 
     def _warn_policy_not_checked(self) -> None:
-        """Credentials that may not delete policies (least-privilege MinIO): once per process."""
+        """Credentials that may not check the bucket or delete its policy: once per process."""
         if self.bucket_name in _POLICY_NOT_CHECKED_WARNED:
             return
         _POLICY_NOT_CHECKED_WARNED.add(self.bucket_name)
         logger.warning(
             "code=minio_bucket_policy_not_checked where=MinioFileSystem.__init__ "
-            "reason=MINIO_ACCESS_KEY may not delete the policy of bucket {} (AccessDenied), so "
+            "reason=MINIO_ACCESS_KEY may not check bucket {} or delete its policy "
+            "(AccessDenied), so "
             "whether it still carries the anonymous policy of older versions is unknown "
             "hint=check it with 'mc anonymous get <alias>/{}' and remove it with "
             "'mc anonymous set none <alias>/{}'; this is written once per process",
