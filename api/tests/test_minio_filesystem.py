@@ -170,6 +170,21 @@ async def test_upload_url_is_a_presigned_put(minio_calls):
     assert parse_qs(parts.query)["X-Amz-Signature"][0]
 
 
+async def test_urls_are_signed_for_the_configured_region(minio_calls):
+    # A MinIO started with MINIO_SITE_REGION refuses URLs signed for any other region.
+    fs = MinioFileSystem(
+        endpoint="minio:9000", public_endpoint=PUBLIC, region="eu-west-1"
+    )
+    urls = [
+        await fs.aget_signed_url("recordings/42.wav"),
+        await fs.aget_signed_url("recordings/42.wav", use_internal_endpoint=True),
+        await fs.aget_presigned_put_url("campaigns/7/contacts.csv"),
+    ]
+    for url in urls:
+        credential = parse_qs(urlsplit(url).query)["X-Amz-Credential"][0]
+        assert credential.endswith("/eu-west-1/s3/aws4_request"), url
+
+
 async def test_urls_are_signed_for_the_lowercase_host_browsers_send(minio_calls):
     fs = MinioFileSystem(
         endpoint="minio:9000", public_endpoint="https://Voice.Example.com"
