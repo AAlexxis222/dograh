@@ -89,7 +89,7 @@ def _is_secret_env_name(name: str) -> bool:
     )
 
 
-def active_secret_values() -> set[str]:
+def _scan_secret_values() -> set[str]:
     """Secret values this process holds in memory right now, for log redaction.
 
     Today: the values of secret-named environment variables and each credential
@@ -127,10 +127,10 @@ def _derived_key_forms(key: str) -> tuple[str, ...]:
     return (key.rstrip("="), urlsafe, urlsafe.rstrip("="), raw.hex(), raw.hex().upper())
 
 
-def known_secret_values() -> tuple[str, ...]:
+def _sorted_secret_values() -> tuple[str, ...]:
     """Secret values held by this process, longest first, so a secret that is a
     prefix of another cannot leave the tail of the longer one in clear."""
-    return tuple(sorted(active_secret_values(), key=len, reverse=True))
+    return tuple(sorted(_scan_secret_values(), key=len, reverse=True))
 
 
 # The secret set the log patcher and the Sentry hooks redact with. Nothing on a hot
@@ -146,7 +146,7 @@ def refresh_secret_values() -> tuple[str, ...]:
     process loads a secret later: logs and Sentry see the new set together.
     """
     global _secret_values
-    _secret_values = known_secret_values()
+    _secret_values = _sorted_secret_values()
     return _secret_values
 
 
@@ -179,10 +179,10 @@ def argument_names(arguments: object) -> str:
 
 def redact(text: str, secrets: Iterable[str] | None = None) -> str:
     """Redact ``text``. ``secrets`` must be ordered longest first (the output of
-    ``known_secret_values``); ``None`` reads them now. Hot paths compute them
-    once and pass them in."""
+    ``secret_values``); ``None`` uses ``secret_values()``, the set the log
+    patcher and the Sentry hooks redact with."""
     if secrets is None:
-        secrets = known_secret_values()
+        secrets = secret_values()
     for value in secrets:
         text = text.replace(value, "<redacted:secret>")
     # A credential_box token (v1:<key_id>:<nonce_b64>:<ct_b64>) is ciphertext, but it

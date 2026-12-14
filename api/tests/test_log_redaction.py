@@ -25,7 +25,7 @@ from api.errors import failure
 from api.errors.failure import redact_credentials, redact_failure_message
 from api.services.observability import route_template
 from api.services.security import redaction, sentry_scrub
-from api.services.security.redaction import known_secret_values, redact
+from api.services.security.redaction import redact
 
 CANARY_KEY = "sk-live-ABCDEF1234567890"
 
@@ -125,13 +125,14 @@ def test_masks_registered_secret_values():
     assert out == "value <redacted:secret> here"
 
 
-def test_known_secret_values_are_longest_first(monkeypatch):
+def test_secret_values_are_longest_first(monkeypatch):
     # A secret that is a prefix of another must not leave the tail in clear.
     monkeypatch.setattr(
-        "api.services.security.redaction.active_secret_values",
+        "api.services.security.redaction._scan_secret_values",
         lambda: ["abcdefgh", "abcdefghTAILTAIL"],
     )
-    values = known_secret_values()
+    monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
+    values = redaction.refresh_secret_values()
     assert values == ("abcdefghTAILTAIL", "abcdefgh")
     assert "TAIL" not in redact("x abcdefghTAILTAIL y", secrets=values)
 
@@ -162,9 +163,7 @@ def test_keeps_urls_without_userinfo():
     assert redact(text, secrets=()) == text
 
 
-def test_active_secret_values_reads_secret_named_env(monkeypatch):
-    from api.services.security.redaction import active_secret_values
-
+def test_secret_values_read_secret_named_env(monkeypatch):
     secret_named = {
         "CANARY_API_KEY": "canary-api-key-value",
         "AWS_SECRET_ACCESS_KEY": "canary-aws-secret-value",
@@ -179,7 +178,8 @@ def test_active_secret_values_reads_secret_named_env(monkeypatch):
     monkeypatch.setenv("CANARY_TOKEN", "short")
     monkeypatch.setenv("CANARY_FLAG", "canary-not-secret")
     monkeypatch.setenv("KEYBOARD_LAYOUT", "canary-not-secret-either")
-    values = active_secret_values()
+    monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
+    values = redaction.refresh_secret_values()
     assert set(secret_named.values()) <= set(values)
     assert "short" not in values
     assert "canary-not-secret" not in values
@@ -213,6 +213,8 @@ def test_each_credential_master_key_is_redacted_alone(monkeypatch):
         "UFJFVklPVVMtQ0FOQVJZLUtFWS0zMi1CWVRFUy0tLS0=",
     )
     monkeypatch.setenv("CREDENTIALS_MASTER_KEY", f"k2={active}, k1={previous}")
+    monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
+    redaction.refresh_secret_values()
     out = redact(f"a={active} b=k1={previous}")
     assert active not in out and previous not in out
     assert "k1=" not in out
@@ -284,7 +286,8 @@ def test_derived_forms_of_a_credential_master_key_are_redacted(monkeypatch):
         raw = os.urandom(32)
     standard = base64.b64encode(raw).decode()
     monkeypatch.setenv("CREDENTIALS_MASTER_KEY", f"k1={standard}")
-    secrets = known_secret_values()
+    monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
+    secrets = redaction.refresh_secret_values()
     forms = {
         "unpadded": standard.rstrip("="),
         "urlsafe": base64.urlsafe_b64encode(raw).decode(),
@@ -392,13 +395,13 @@ def test_stdout_sink_is_asynchronous(monkeypatch, real_logging):
 def test_secret_set_is_computed_once_at_setup(capsys, monkeypatch, real_logging):
     calls = []
 
-    def counting_active_secret_values():
+    def counting_scan():
         calls.append(1)
         return {"canary-secret-xyz"}
 
     monkeypatch.setattr(
-        "api.services.security.redaction.active_secret_values",
-        counting_active_secret_values,
+        "api.services.security.redaction._scan_secret_values",
+        counting_scan,
     )
     monkeypatch.setattr(logging_config, "SERIALIZE_LOG_OUTPUT", False)
     logging_config.setup_logging()
@@ -524,13 +527,11 @@ def test_sentry_breadcrumb_hook_reuses_the_secret_set(monkeypatch):
     """273348812f68, 364c79bda7d5: with Sentry on every INFO line is also a breadcrumb; the hook must not rescan the environment."""
     calls = []
 
-    def counting_active_secret_values():
+    def counting_scan():
         calls.append(1)
         return {"canary-secret-xyz"}
 
-    monkeypatch.setattr(
-        redaction, "active_secret_values", counting_active_secret_values
-    )
+    monkeypatch.setattr(redaction, "_scan_secret_values", counting_scan)
     monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
     redaction.refresh_secret_values()  # what setup_logging does, once
     for i in range(5):
@@ -542,9 +543,7 @@ def test_sentry_breadcrumb_hook_reuses_the_secret_set(monkeypatch):
 
 
 def test_the_secret_set_is_computed_on_first_use_when_nothing_refreshed_it(monkeypatch):
-    monkeypatch.setattr(
-        redaction, "active_secret_values", lambda: {"canary-secret-xyz"}
-    )
+    monkeypatch.setattr(redaction, "_scan_secret_values", lambda: {"canary-secret-xyz"})
     monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
     assert redaction.secret_values() == ("canary-secret-xyz",)
 
