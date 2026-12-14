@@ -766,3 +766,42 @@ def test_sentry_breadcrumbs_of_a_forwarded_uvicorn_request_line_carry_no_client_
         assert "203.0.113.7" not in crumb["message"], crumb
         assert "50123" not in crumb["message"], crumb
         assert crumb["message"].rstrip() == '"GET /api/v1/health HTTP/1.1" 200', crumb
+
+
+def test_sentry_events_keep_the_tree_of_an_exception_group():
+    """913c2ac5e5c8: Sentry rebuilds an exception group (a TaskGroup's failure) and a chain from the mechanism's ids."""
+
+    def a_task_group_failure():
+        try:
+            raise ExceptionGroup(
+                "tasks failed", [ValueError("a"), KeyError("b")]
+            ) from ConnectionError("down")
+        except ExceptionGroup:
+            sentry_sdk.capture_exception()
+
+    tree_fields = ("exception_id", "parent_id", "source", "is_exception_group")
+
+    def tree(event):
+        return [
+            {
+                key: value["mechanism"][key]
+                for key in tree_fields
+                if key in value["mechanism"]
+            }
+            for value in event["exception"]["values"]
+        ]
+
+    # What the SDK writes, with no hook.
+    (written,) = _sentry_events(a_task_group_failure, **_app_sentry_options())
+    (sent,) = _sentry_events(
+        a_task_group_failure, **_app_sentry_options(), **_app_sentry_hooks()
+    )
+
+    assert {node.get("source") for node in tree(written)} == {
+        None,
+        "__cause__",
+        "exceptions[0]",
+        "exceptions[1]",
+    }, tree(written)
+    assert any(node.get("is_exception_group") for node in tree(written)), tree(written)
+    assert tree(sent) == tree(written)
