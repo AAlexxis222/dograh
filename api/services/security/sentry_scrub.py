@@ -7,6 +7,7 @@ whatever the SDK adds later. Every text that leaves goes through ``scrub_text``
 api/tests/test_sentry_scrub.py pins the init options).
 """
 
+import re
 from collections.abc import Iterable, Mapping
 
 from api.errors.failure import url_origin
@@ -98,6 +99,11 @@ _EVENT_FIELDS = (
 )
 _EXCEPTION_FIELDS = ("type", "module")
 _MECHANISM_FIELDS = ("type", "handled")
+# The tree of a chain or an exception group (sentry-sdk 2.38.0 utils.py,
+# exceptions_from_error): an exception's id and its parent's (integers), the group flag,
+# and where it hangs from its parent, a name from the SDK's closed set.
+_MECHANISM_IDS = ("exception_id", "parent_id")
+_MECHANISM_SOURCE = re.compile(r"__cause__|__context__|exceptions\[\d+\]")
 # A frame's position and the source lines around it, read from the file on disk; never
 # its local variables.
 _FRAME_FIELDS = (
@@ -136,12 +142,29 @@ def _values(container: object) -> list:
     return [value for value in values if isinstance(value, Mapping)]
 
 
+def _scrub_mechanism(mechanism: Mapping) -> dict:
+    kept = _pick(mechanism, _MECHANISM_FIELDS)
+    kept.update(
+        {
+            key: mechanism[key]
+            for key in _MECHANISM_IDS
+            if type(mechanism.get(key)) is int
+        }
+    )
+    if mechanism.get("is_exception_group") is True:
+        kept["is_exception_group"] = True
+    source = mechanism.get("source")
+    if isinstance(source, str) and _MECHANISM_SOURCE.fullmatch(source):
+        kept["source"] = source
+    return kept
+
+
 def _scrub_exception(exception: Mapping) -> dict:
     kept = _pick(exception, _EXCEPTION_FIELDS)
     if isinstance(exception.get("value"), str):
         kept["value"] = scrub_text(exception["value"])
     if isinstance(exception.get("mechanism"), Mapping):
-        kept["mechanism"] = _pick(exception["mechanism"], _MECHANISM_FIELDS)
+        kept["mechanism"] = _scrub_mechanism(exception["mechanism"])
     frames = _pick(exception.get("stacktrace"), ("frames",)).get("frames")
     if isinstance(frames, list):
         kept["stacktrace"] = {
