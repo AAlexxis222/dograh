@@ -177,7 +177,7 @@ Setting `TELEPHONY_WS_TOKEN_ENFORCE` without a secret does nothing at all — th
 The same secret also signs the Telnyx call-events webhook URL (`/api/v1/telephony/telnyx/events/{workflow_run_id}?token=…`), which the events route verifies before any database lookup. Unlike the media socket, that token rides in a query string: Telnyx preserves query strings on webhook POSTs. It is a bearer credential with no expiry and appears in full in nginx access logs (the `api` service's access lines name the route template, never the path or the query), the same caveat below applies.
 
 <Note>
-The signed URL is a bearer credential, and it is not hidden: the token appears in full in the nginx access logs (the `api` service's access and WebSocket lines name the route template, never the path or the query), and in carrier-side request logs (Twilio's debugger, Telnyx's request inspector). Anyone who can read those logs can open the media socket for a run that is still in `initialized`. Treat log access as socket access.
+The signed URL is a bearer credential, and it is not hidden: the token appears in full in the nginx access logs, in the `api` service's own INFO lines that write the media socket URL when a call is set up (the Twilio, Telnyx and Cloudonix providers, until those lines mask it), and in carrier-side request logs (Twilio's debugger, Telnyx's request inspector). uvicorn's access and WebSocket lines in the `api` logs do not carry it: they name the route template, never the path or the query. Anyone who can read those logs can open the media socket for a run that is still in `initialized`. Treat log access as socket access.
 </Note>
 
 ---
