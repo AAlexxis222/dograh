@@ -18,7 +18,7 @@ from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.starlette import StarletteIntegration
 from sentry_sdk.transport import Transport
 
-from api import logging_config
+from api.services.observability import route_template
 from api.services.security import credential_box as cb
 from api.services.security import redaction, sentry_scrub
 
@@ -979,7 +979,7 @@ def test_sentry_events_from_app_settings_carry_no_field_outside_the_allowlist():
     )
     # 805de971ad6d: a mapping argument keeps its keys and its values, scrubbed
     assert event["logentry"]["params"] == {"host": "https://tenant.example.com"}
-    assert event["transaction"] == redaction.UNROUTED
+    assert event["transaction"] == route_template.UNROUTED
     assert event["contexts"] == {"trace": {"trace_id": "a" * 32, "span_id": "b" * 16}}
     # a frame keeps its position, never its locals or a field nobody listed
     assert event["exception"] == {
@@ -1018,7 +1018,7 @@ def test_sentry_event_hook_never_raises_on_odd_shapes():
         "transaction": "t",
     }
     assert sentry_scrub.scrub_sentry_event(event, {}) == {
-        "transaction": redaction.UNROUTED
+        "transaction": route_template.UNROUTED
     }
 
 
@@ -1057,14 +1057,14 @@ def test_sentry_breadcrumb_of_a_uvicorn_request_line_names_the_route_template():
         sentry_sdk.capture_message("storage unavailable")
         return {}
 
-    app.add_middleware(logging_config.RequestScopeForLogs)
+    app.add_middleware(route_template.RequestScopeForLogs)
 
     def a_public_link_request():
         previous_level, previous_disabled = access_log.level, access_log.disabled
         access_log.setLevel(logging.INFO)
         access_log.disabled = False
         access_log.addFilter(
-            logging_config.route_template_filter
+            route_template.route_template_filter
         )  # what setup_logging does
         try:
             with TestClient(app) as client:
@@ -1072,7 +1072,7 @@ def test_sentry_breadcrumb_of_a_uvicorn_request_line_names_the_route_template():
                     f"/api/v1/public/download/workflow/{link_token}/recording?sig={link_token}"
                 )
         finally:
-            access_log.removeFilter(logging_config.route_template_filter)
+            access_log.removeFilter(route_template.route_template_filter)
             access_log.setLevel(previous_level)
             access_log.disabled = previous_disabled
 

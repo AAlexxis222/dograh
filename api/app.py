@@ -8,7 +8,8 @@ from api.constants import (
     ENABLE_TELEMETRY,
     SENTRY_DSN,
 )
-from api.logging_config import ENVIRONMENT, RequestScopeForLogs, setup_logging
+from api.logging_config import ENVIRONMENT, setup_logging
+from api.services.observability.route_template import RequestScopeForLogs
 from api.services.security.sentry_scrub import (
     scrub_sentry_breadcrumb,
     scrub_sentry_event,
@@ -306,7 +307,8 @@ def _add_public_embed_cors_middleware() -> None:
 _add_public_embed_cors_middleware()
 
 # uvicorn's access and WebSocket lines name each request by its route template, never by
-# its path (RouteTemplateFilter in api/logging_config.py reads the scope this exposes).
+# its path (RouteTemplateFilter in api/services/observability/route_template.py reads the
+# scope this exposes).
 app.add_middleware(RequestScopeForLogs)
 
 api_router = APIRouter()

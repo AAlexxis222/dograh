@@ -231,8 +231,3 @@ def redact_log_record(record: dict) -> None:
         message = f"{message}\n{scrub_text(rendered).rstrip()}"
         record["exception"] = None
     record["message"] = message
-
-
-# What stands for a request path when no route template is known (Sentry's
-# transaction, uvicorn's request lines in api/logging_config.py).
-UNROUTED = "<unrouted>"

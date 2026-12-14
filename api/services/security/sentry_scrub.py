@@ -10,7 +10,8 @@ api/tests/test_credential_box.py pins the init options).
 from collections.abc import Iterable, Mapping
 
 from api.errors.failure import url_origin
-from api.services.security.redaction import UNROUTED, scrub_text
+from api.services.observability.route_template import UNROUTED
+from api.services.security.redaction import scrub_text
 
 # What a breadcrumb may carry to Sentry (before_breadcrumb). A field not listed is
 # dropped, so one that a library or the SDK adds tomorrow does not leave until someone

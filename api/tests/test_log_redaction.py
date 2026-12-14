@@ -23,6 +23,7 @@ from websockets.sync.client import connect as ws_connect
 from api import logging_config
 from api.errors import failure
 from api.errors.failure import redact_credentials, redact_failure_message
+from api.services.observability import route_template
 from api.services.security import redaction, sentry_scrub
 from api.services.security.redaction import known_secret_values, redact
 
@@ -686,7 +687,7 @@ def test_uvicorn_request_lines_name_the_route_template_never_the_path(
     app.mount("/api/v1/mcp", mounted)
     # As in api/app.py: CORS added first, RequestScopeForLogs last (the outermost).
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"])
-    app.add_middleware(logging_config.RequestScopeForLogs)
+    app.add_middleware(route_template.RequestScopeForLogs)
     port = _free_port()
     server = uvicorn.Server(
         uvicorn.Config(
@@ -751,4 +752,4 @@ def test_uvicorn_request_lines_name_the_route_template_never_the_path(
 def test_the_app_exposes_each_request_scope_to_the_route_template_filter():
     from api.app import app
 
-    assert logging_config.RequestScopeForLogs in [m.cls for m in app.user_middleware]
+    assert route_template.RequestScopeForLogs in [m.cls for m in app.user_middleware]
