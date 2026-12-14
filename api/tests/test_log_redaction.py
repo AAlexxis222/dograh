@@ -608,12 +608,6 @@ def test_redact_and_origins_only_are_composed_only_by_scrub_text():
     assert offenders == []
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 def test_uvicorn_request_lines_name_the_route_template_never_the_path(
     capsys, monkeypatch, real_logging
 ):
@@ -656,19 +650,26 @@ def test_uvicorn_request_lines_name_the_route_template_never_the_path(
     # As in api/app.py: CORS added first, RequestScopeForLogs last (the outermost).
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"])
     app.add_middleware(route_template.RequestScopeForLogs)
-    port = _free_port()
+    # uvicorn serves a socket bound here: a port probed and released could be taken by
+    # another xdist worker before uvicorn binds it.
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
     server = uvicorn.Server(
         uvicorn.Config(
             app, host="127.0.0.1", port=port, log_config=None, log_level="info"
         )
     )
-    thread = threading.Thread(target=server.run, daemon=True)
+    thread = threading.Thread(
+        target=server.run, kwargs={"sockets": [listener]}, daemon=True
+    )
     thread.start()
     try:
         for _ in range(50):
             if server.started:
                 break
             time.sleep(0.1)
+        assert server.started, "uvicorn did not start on the bound socket"
         base = f"127.0.0.1:{port}"
         httpx.get(
             f"http://{base}/api/v1/public/download/workflow/{link_token}/recording?sig={link_token}"
@@ -690,6 +691,7 @@ def test_uvicorn_request_lines_name_the_route_template_never_the_path(
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+        listener.close()
     logger.complete()
 
     out = capsys.readouterr().out
