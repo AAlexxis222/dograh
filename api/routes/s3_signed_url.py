@@ -256,10 +256,17 @@ async def get_signed_url(
         raise HTTPException(status_code=400, detail=_BACKEND_MISMATCH.as_detail())
     try:
         storage = storage_for(recorded)
+    except ValueError as exc:
+        # A configuration minio-py or the builder rejects, e.g. a bucket-style AWS host.
+        logger.error(
+            f"Could not build the {recorded} storage to sign a URL: {type(exc).__name__}"
+        )
+        raise HTTPException(status_code=500, detail="Failed to generate signed URL")
 
-        # ------------------------------------------------------------------
-        # 3. Generate the signed URL
-        # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # 3. Generate the signed URL
+    # ------------------------------------------------------------------
+    try:
         url = await storage.aget_signed_url(
             key, expiration=expires_in, force_inline=inline
         )
