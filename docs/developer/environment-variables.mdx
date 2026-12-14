@@ -107,7 +107,7 @@ Credentials come from the standard `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`
 
 #### S3-compatible servers (MinIO, rustfs, Ceph, ...)
 
-The S3 backend can target any S3-compatible server, not just AWS. Both backends keep the bucket private and issue presigned URLs: the MinIO backend signs for `MINIO_PUBLIC_ENDPOINT` and removes any bucket policy when it starts.
+The S3 backend can target any S3-compatible server, not just AWS. Both backends issue presigned URLs, so the bucket needs no public access: the MinIO backend signs for `MINIO_PUBLIC_ENDPOINT` and removes any bucket policy when it starts. The S3 backend never touches the bucket's policy or ACLs, so a bucket that already carries a public policy stays public: make it private on the server.
 
 To use it, set `ENABLE_AWS_S3=true` and point it at your server with the `S3_*` overrides above. For example, against [rustfs](https://github.com/rustfs/rustfs):
 

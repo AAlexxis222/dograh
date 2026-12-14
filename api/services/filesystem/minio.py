@@ -143,8 +143,8 @@ class MinioFileSystem(BaseFileSystem):
             "code=minio_bucket_policy_not_removed where=MinioFileSystem.__init__ "
             "reason=could not confirm that bucket {} has no policy ({}) "
             "hint=check that MinIO is reachable and MINIO_ACCESS_KEY may delete bucket "
-            "policies, or run 'mc anonymous set none <alias>/{}'; it is retried on the "
-            "next start",
+            "policies, or run 'mc anonymous set none <alias>/{}'; it is retried each "
+            "time the MinIO storage is built",
             self.bucket_name,
             type(error).__name__,
             self.bucket_name,
