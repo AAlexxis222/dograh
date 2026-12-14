@@ -632,6 +632,13 @@ def test_redact_and_origins_only_are_composed_only_by_scrub_text():
     assert offenders == []
 
 
+def _send_as_written(port: int, request: str) -> bytes:
+    """One request sent byte for byte (an HTTP client rewrites its target); the start of the response."""
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+        conn.sendall(request.encode())
+        return conn.recv(1024)
+
+
 def test_uvicorn_request_lines_name_the_route_template_never_the_path(
     capsys, monkeypatch, real_logging
 ):
@@ -643,6 +650,7 @@ def test_uvicorn_request_lines_name_the_route_template_never_the_path(
     link_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
     socket_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
     mount_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    absolute_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
     monkeypatch.setattr(logging_config, "SERIALIZE_LOG_OUTPUT", False)
     monkeypatch.setattr(logging_config, "LOG_LEVEL", "INFO")  # the cell's level
     logging_config.setup_logging()
@@ -681,7 +689,14 @@ def test_uvicorn_request_lines_name_the_route_template_never_the_path(
     port = listener.getsockname()[1]
     server = uvicorn.Server(
         uvicorn.Config(
-            app, host="127.0.0.1", port=port, log_config=None, log_level="info"
+            app,
+            host="127.0.0.1",
+            port=port,
+            log_config=None,
+            log_level="info",
+            # h11 serves an absolute-form target as it comes (f04d08936a7d); it is what
+            # uvicorn picks without httptools, which api/requirements.txt does not list.
+            http="h11",
         )
     )
     thread = threading.Thread(
@@ -712,6 +727,19 @@ def test_uvicorn_request_lines_name_the_route_template_never_the_path(
             f"ws://{base}/api/v1/telephony/ws/7/{socket_token}?token={socket_token}"
         ):
             pass
+        # Absolute-form targets (f04d08936a7d): uvicorn quotes the path to "http%3A//h/...",
+        # which does not start with "/".
+        _send_as_written(
+            port,
+            f"GET http://h/api/v1/public/download/workflow/{absolute_token}/recording"
+            f"?sig={absolute_token} HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+        )
+        _send_as_written(
+            port,
+            f"GET http://h/api/v1/telephony/ws/7/{absolute_token}?token={absolute_token}"
+            " HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        )
     finally:
         server.should_exit = True
         thread.join(timeout=5)
@@ -719,13 +747,16 @@ def test_uvicorn_request_lines_name_the_route_template_never_the_path(
     logger.complete()
 
     out = capsys.readouterr().out
-    for token in (link_token, socket_token, mount_token):
+    for token in (link_token, socket_token, mount_token, absolute_token):
         assert token not in out, out
     assert (
         '"GET /api/v1/public/download/workflow/{token}/{artifact_type} HTTP/1.1" 200'
         in out
     ), out
     assert '"GET <unrouted> HTTP/1.1" 404' in out, out
+    # the two absolute-form requests: no route matches a path that starts with "http:"
+    assert out.count('"GET <unrouted> HTTP/1.1" 404') == 2, out
+    assert '"WebSocket <unrouted>" 403' in out, out
     assert (
         '"WebSocket /api/v1/telephony/ws/{workflow_run_id}/{token}" [accepted]' in out
     ), out
