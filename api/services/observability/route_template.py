@@ -21,6 +21,21 @@ _request_scope: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "request_scope", default=None
 )
 
+# uvicorn's request lines (0.35, protocols/http/ and protocols/websockets/) and where
+# their request target sits among the arguments. A target in absolute form is logged as
+# "http%3A//host/path?query", so it is named by its position, not by its first "/".
+_ACCESS_LINE = '%s - "%s %s HTTP/%s" %d'
+_WEBSOCKET_LINE = '%s - "WebSocket %s"'
+
+
+def _request_target_index(msg: object) -> int | None:
+    """Where the request target sits among a request line's arguments; None for any other record."""
+    if not isinstance(msg, str):
+        return None
+    if msg == _ACCESS_LINE:
+        return 2
+    return 1 if msg.startswith(_WEBSOCKET_LINE) else None
+
 
 class RequestScopeForLogs:
     """ASGI middleware: the scope of the request being served, for RouteTemplateFilter.
@@ -46,8 +61,9 @@ class RouteTemplateFilter(logging.Filter):
     The path carries capability tokens (public download links, the carrier media socket,
     embed and signaling sessions) and the query carries socket tokens (VOZ-N0-45). Set on
     the uvicorn loggers, not on a handler, so every handler gets the rewritten line: the
-    log sinks through InterceptHandler and Sentry's breadcrumbs. Every string argument
-    that starts with "/" becomes the template of the innermost route the router matched
+    log sinks through InterceptHandler and Sentry's breadcrumbs. The request target of a
+    request line, whatever its first character, and every other string argument that
+    starts with "/" become the template of the innermost route the router matched
     (for a mounted app, the sub-app's own route, without the mount prefix: composing it
     with root_path would log the real values of a mount with parameters), or UNROUTED
     when there is none (a 404, a CORS preflight a middleware answers, a line outside a
@@ -58,9 +74,12 @@ class RouteTemplateFilter(logging.Filter):
         if isinstance(record.args, tuple):
             route = (_request_scope.get() or {}).get("route")
             template = getattr(route, "path", None) or UNROUTED
+            target = _request_target_index(record.msg)
             record.args = tuple(
-                template if isinstance(arg, str) and arg.startswith("/") else arg
-                for arg in record.args
+                template
+                if index == target or (isinstance(arg, str) and arg.startswith("/"))
+                else arg
+                for index, arg in enumerate(record.args)
             )
         return True
 
