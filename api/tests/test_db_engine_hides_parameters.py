@@ -8,12 +8,22 @@ passes hide_parameters=True, which closes that at the source for every log site;
 """
 
 import ast
+import json
 from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from sqlalchemy.exc import DBAPIError
+
+from api.db.base_client import BaseDBClient
+from api.services.security.redaction import redact_log_record
 
 API_ROOT = Path(__file__).resolve().parents[1]
 ENGINE_FACTORIES = {"create_engine", "create_async_engine"}
 # Test engines and the migration runner are not application engines.
 OUT_OF_SCOPE_TOP_LEVEL = {"tests", "alembic", ".venv"}
+# A contact field the run's context would hold; no phone shape, so the log redaction does not mask it.
+CALLER_NAME = "Ada Lovelace"
 
 
 def _application_python_files():
@@ -51,3 +61,29 @@ def test_every_application_engine_hides_statement_parameters():
         and not _hides_parameters(node)
     ]
     assert offenders == [], f"engines created without hide_parameters=True: {offenders}"
+
+
+async def test_a_failed_statement_keeps_its_bound_values_out_of_the_error_and_the_log_line(
+    setup_test_database,
+):
+    with patch("api.db.base_client.DATABASE_URL", setup_test_database):
+        client = BaseDBClient()
+    try:
+        with pytest.raises(DBAPIError) as raised:
+            await client.execute_raw_query(
+                "INSERT INTO n046_missing_table (initial_context) VALUES (:context)",
+                {"context": json.dumps({"first_name": CALLER_NAME})},
+            )
+    finally:
+        await client.engine.dispose()
+    error = raised.value
+    record = {
+        "message": f"[run 1] Error in pipeline: {error}",
+        "exception": (type(error), error, error.__traceback__),
+    }
+
+    redact_log_record(record)
+
+    assert "n046_missing_table" in str(error.orig)
+    assert CALLER_NAME not in str(error)
+    assert CALLER_NAME not in record["message"]
