@@ -4,7 +4,7 @@
 event or breadcrumb from an allowlist of fields: what is not listed never leaves,
 whatever the SDK adds later. Every text that leaves goes through ``scrub_text``
 (redaction.py). Sentry traces and logs are not sent (no sample rate, logs off;
-api/tests/test_credential_box.py pins the init options).
+api/tests/test_sentry_scrub.py pins the init options).
 """
 
 from collections.abc import Iterable, Mapping

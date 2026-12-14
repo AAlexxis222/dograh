@@ -24,7 +24,7 @@ from api import logging_config
 from api.errors import failure
 from api.errors.failure import redact_credentials, redact_failure_message
 from api.services.observability import route_template
-from api.services.security import redaction, sentry_scrub
+from api.services.security import redaction
 from api.services.security.redaction import redact
 
 CANARY_KEY = "sk-live-ABCDEF1234567890"
@@ -523,25 +523,6 @@ def test_two_tokens_glued_together_are_both_redacted(monkeypatch):
     assert out == "a=<redacted:credential_token><redacted:credential_token> b"
 
 
-def test_sentry_breadcrumb_hook_reuses_the_secret_set(monkeypatch):
-    """273348812f68, 364c79bda7d5: with Sentry on every INFO line is also a breadcrumb; the hook must not rescan the environment."""
-    calls = []
-
-    def counting_scan():
-        calls.append(1)
-        return {"canary-secret-xyz"}
-
-    monkeypatch.setattr(redaction, "_scan_secret_values", counting_scan)
-    monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
-    redaction.refresh_secret_values()  # what setup_logging does, once
-    for i in range(5):
-        crumb = sentry_scrub.scrub_sentry_breadcrumb(
-            {"message": f"line {i} carries canary-secret-xyz"}, {}
-        )
-        assert crumb["message"] == f"line {i} carries <redacted:secret>"
-    assert len(calls) == 1
-
-
 def test_the_secret_set_is_computed_on_first_use_when_nothing_refreshed_it(monkeypatch):
     monkeypatch.setattr(redaction, "_scan_secret_values", lambda: {"canary-secret-xyz"})
     monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
@@ -569,18 +550,6 @@ URLS_THAT_REDACT_FIRST_BREAKS = [
         "GET https://crm.example.com failed",
     ),
 ]
-
-
-@pytest.mark.parametrize(("text", "expected"), URLS_THAT_REDACT_FIRST_BREAKS)
-def test_sentry_exception_text_keeps_only_url_origins_whatever_redact_rewrites(
-    monkeypatch, text, expected
-):
-    monkeypatch.setattr(redaction, "_secret_values", ())
-    event = sentry_scrub.scrub_sentry_event(
-        {"exception": {"values": [{"type": "RuntimeError", "value": text}]}}, {}
-    )
-    (value,) = event["exception"]["values"]
-    assert value["value"] == expected
 
 
 @pytest.mark.parametrize(("text", "expected"), URLS_THAT_REDACT_FIRST_BREAKS)
