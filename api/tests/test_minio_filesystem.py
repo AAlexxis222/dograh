@@ -170,10 +170,23 @@ async def test_upload_url_is_a_presigned_put(minio_calls):
     assert parse_qs(parts.query)["X-Amz-Signature"][0]
 
 
+async def test_urls_are_signed_for_the_lowercase_host_browsers_send(minio_calls):
+    fs = MinioFileSystem(
+        endpoint="minio:9000", public_endpoint="https://Voice.Example.com"
+    )
+    url = await fs.aget_signed_url("recordings/42.wav")
+    assert urlsplit(url).netloc == "voice.example.com"
+
+
 @pytest.mark.parametrize(
     "endpoint",
-    ["https://voice.example.com/storage", "https://voice.example.com/?x=1"],
-    ids=["path", "query"],
+    [
+        "https://voice.example.com/storage",
+        "https://voice.example.com/?x=1",
+        "https://user:pw@voice.example.com",
+        "https://@voice.example.com",
+    ],
+    ids=["path", "query", "userinfo", "empty-userinfo"],
 )
 def test_public_endpoint_must_be_an_origin(minio_calls, endpoint):
     with pytest.raises(ValueError, match="code=minio_public_endpoint_not_origin"):
