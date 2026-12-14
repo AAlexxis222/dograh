@@ -23,10 +23,30 @@ _BREADCRUMB_DATA_FIELDS = ("http.method", "http.response.status_code", "reason")
 # The request URL, kept as its origin only: httpx, aiohttp and http.client write "url",
 # boto3 writes "aws.request.url".
 _BREADCRUMB_URL_FIELDS = ("url", "aws.request.url")
+# uvicorn's loggers. Their request lines start with the client address, the end user's
+# IP behind the proxy: '<address> - "GET <template> HTTP/1.1" 200' and
+# '<address> - "WebSocket <template>" [accepted]'.
+_UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
+_REQUEST_PART = ' - "'
+
+
+def _scrub_line(text: str, logger: object) -> str:
+    """A log line's text through scrub_text; a uvicorn request line only from the quote that opens its request.
+
+    The client address goes, and with it whatever a formatter wrote before it (loguru's
+    prefix, 1cbd72435059). The log sinks keep the address.
+    """
+    if logger in _UVICORN_LOGGERS:
+        _, found, request = text.partition(_REQUEST_PART)
+        if found:
+            text = f'"{request}'
+    return scrub_text(text)
 
 
 def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
     """Sentry ``before_breadcrumb``: a new breadcrumb with only the listed fields, its message through scrub_text.
+
+    The message of a uvicorn request line keeps only its request part (_scrub_line).
 
     The ``reason`` of an http breadcrumb goes through scrub_text too; a reason that is
     not text is dropped.
@@ -38,7 +58,8 @@ def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
     """
     kept = {key: crumb[key] for key in _BREADCRUMB_FIELDS if key in crumb}
     if isinstance(crumb.get("message"), str):
-        kept["message"] = scrub_text(crumb["message"])
+        logger = crumb.get("category") if crumb.get("type") == "log" else None
+        kept["message"] = _scrub_line(crumb["message"], logger)
     data = crumb.get("data")
     if isinstance(data, Mapping):
         kept_data = {key: data[key] for key in _BREADCRUMB_DATA_FIELDS if key in data}
@@ -129,9 +150,9 @@ def _scrub_exception(exception: Mapping) -> dict:
     return kept
 
 
-def _scrub_logentry(logentry: Mapping) -> dict:
+def _scrub_logentry(logentry: Mapping, logger: object) -> dict:
     kept = {
-        key: scrub_text(logentry[key])
+        key: _scrub_line(logentry[key], logger)
         for key in ("message", "formatted")
         if isinstance(logentry.get(key), str)
     }
@@ -171,12 +192,12 @@ def scrub_sentry_event(event: dict, hint: dict) -> dict:
     """
     kept = _pick(event, _EVENT_FIELDS)
     if isinstance(event.get("message"), str):
-        kept["message"] = scrub_text(event["message"])
+        kept["message"] = _scrub_line(event["message"], event.get("logger"))
     exceptions = [_scrub_exception(value) for value in _values(event.get("exception"))]
     if exceptions:
         kept["exception"] = {"values": exceptions}
     if isinstance(event.get("logentry"), Mapping):
-        kept["logentry"] = _scrub_logentry(event["logentry"])
+        kept["logentry"] = _scrub_logentry(event["logentry"], event.get("logger"))
     crumbs = [
         scrub_sentry_breadcrumb(crumb, {})
         for crumb in _values(event.get("breadcrumbs"))
