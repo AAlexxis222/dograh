@@ -12,7 +12,7 @@ from api.enums import StorageBackend
 from api.errors.knob_refusal import KnobRefusal
 from api.services.auth.depends import get_user
 from api.services.runtime.durations import SIGNED_URL_MAX_S
-from api.services.storage import get_storage_for_backend, storage_fs
+from api.services.storage import get_storage_for_backend, storage_for, storage_fs
 
 
 class S3SignedUrlResponse(TypedDict):
@@ -255,11 +255,7 @@ async def get_signed_url(
     if storage_backend and storage_backend != recorded:
         raise HTTPException(status_code=400, detail=_BACKEND_MISMATCH.as_detail())
     try:
-        storage = (
-            storage_fs
-            if recorded == StorageBackend.get_current_backend().value
-            else get_storage_for_backend(recorded)
-        )
+        storage = storage_for(recorded)
 
         # ------------------------------------------------------------------
         # 3. Generate the signed URL

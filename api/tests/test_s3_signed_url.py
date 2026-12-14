@@ -10,6 +10,7 @@ from api.routes.s3_signed_url import (
     _extract_legacy_workflow_run_id,
     _extract_org_id_from_key,
 )
+from api.services import storage
 from api.services.auth.depends import get_user
 
 
@@ -68,8 +69,8 @@ async def signing():
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
         with (
-            patch.object(s3_signed_url, "get_storage_for_backend", build),
-            patch.object(s3_signed_url, "storage_fs", current),
+            patch.object(storage, "get_storage_for_backend", build),
+            patch.object(storage, "storage_fs", current),
             patch.object(s3_signed_url, "db_client", db),
             patch("api.constants.ENABLE_AWS_S3", True),
         ):

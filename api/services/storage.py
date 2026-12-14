@@ -97,6 +97,16 @@ else:
     storage_fs = get_storage_for_backend(_backend.value)
 
 
+def storage_for(backend: str) -> BaseFileSystem:
+    """The storage that serves files recorded under `backend`.
+
+    The shared storage_fs for the current backend, a new instance for any other.
+    """
+    if backend == StorageBackend.get_current_backend().value:
+        return storage_fs
+    return get_storage_for_backend(backend)
+
+
 # For backward compatibility, keep get_storage() function
 def get_storage() -> BaseFileSystem:
     """Get the module-level storage instance.
