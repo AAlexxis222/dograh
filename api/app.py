@@ -9,7 +9,10 @@ from api.constants import (
     SENTRY_DSN,
 )
 from api.logging_config import ENVIRONMENT, RequestScopeForLogs, setup_logging
-from api.services.security.redaction import scrub_sentry_breadcrumb, scrub_sentry_event
+from api.services.security.sentry_scrub import (
+    scrub_sentry_breadcrumb,
+    scrub_sentry_event,
+)
 
 # Set up logging and get the listener for cleanup
 setup_logging()
@@ -29,7 +32,7 @@ if SENTRY_DSN and (
         # credentials, under header names Sentry's denylist does not know.
         max_request_body_size="never",
         # Every event and breadcrumb is rebuilt from an allowlist of fields
-        # (api/services/security/redaction.py): the inbound request leaves as
+        # (api/services/security/sentry_scrub.py): the inbound request leaves as
         # its method and the origin of its URL, every text is scrubbed, and a
         # field the SDK adds later does not leave until it is listed.
         before_send=scrub_sentry_event,

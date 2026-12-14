@@ -23,7 +23,7 @@ from websockets.sync.client import connect as ws_connect
 from api import logging_config
 from api.errors import failure
 from api.errors.failure import redact_credentials, redact_failure_message
-from api.services.security import redaction
+from api.services.security import redaction, sentry_scrub
 from api.services.security.redaction import known_secret_values, redact
 
 CANARY_KEY = "sk-live-ABCDEF1234567890"
@@ -533,7 +533,7 @@ def test_sentry_breadcrumb_hook_reuses_the_secret_set(monkeypatch):
     monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
     redaction.refresh_secret_values()  # what setup_logging does, once
     for i in range(5):
-        crumb = redaction.scrub_sentry_breadcrumb(
+        crumb = sentry_scrub.scrub_sentry_breadcrumb(
             {"message": f"line {i} carries canary-secret-xyz"}, {}
         )
         assert crumb["message"] == f"line {i} carries <redacted:secret>"
@@ -576,7 +576,7 @@ def test_sentry_exception_text_keeps_only_url_origins_whatever_redact_rewrites(
     monkeypatch, text, expected
 ):
     monkeypatch.setattr(redaction, "_secret_values", ())
-    event = redaction.scrub_sentry_event(
+    event = sentry_scrub.scrub_sentry_event(
         {"exception": {"values": [{"type": "RuntimeError", "value": text}]}}, {}
     )
     (value,) = event["exception"]["values"]

@@ -20,7 +20,7 @@ from sentry_sdk.transport import Transport
 
 from api import logging_config
 from api.services.security import credential_box as cb
-from api.services.security import redaction
+from api.services.security import redaction, sentry_scrub
 
 KEY = base64.b64encode(os.urandom(32)).decode()
 OTHER_KEY = base64.b64encode(os.urandom(32)).decode()
@@ -524,9 +524,9 @@ def _app_sentry_options() -> dict:
 
 
 def _app_sentry_hooks() -> dict:
-    """The before_* functions app.py passes to sentry_sdk.init, taken from where they live (redaction)."""
+    """The before_* functions app.py passes to sentry_sdk.init, taken from where they live (sentry_scrub)."""
     return {
-        kw.arg: getattr(redaction, kw.value.id)
+        kw.arg: getattr(sentry_scrub, kw.value.id)
         for kw in _app_sentry_init_keywords()
         if kw.arg.startswith("before_")
     }
@@ -827,10 +827,10 @@ def test_sentry_breadcrumb_hook_keeps_nothing_unlisted_and_never_raises():
         "data": ["not", "a", "mapping"],
         "a_field_a_later_sdk_adds": "x",
     }
-    assert redaction.scrub_sentry_breadcrumb(crumb, {}) == {}
+    assert sentry_scrub.scrub_sentry_breadcrumb(crumb, {}) == {}
     # a reason that is not text does not leave, as a message that is not text does not
     crumb = {"data": {"http.method": "GET", "reason": 5}}
-    assert redaction.scrub_sentry_breadcrumb(crumb, {}) == {
+    assert sentry_scrub.scrub_sentry_breadcrumb(crumb, {}) == {
         "data": {"http.method": "GET"}
     }
 
@@ -1001,7 +1001,7 @@ def test_sentry_events_from_app_settings_carry_no_field_outside_the_allowlist():
 def test_sentry_event_hook_drops_a_request_method_that_is_not_text():
     """The method is kept as text only: any other shape would carry whatever it holds."""
     request = {"method": {"nested": "value"}, "url": "https://h.example.com/path-key"}
-    assert redaction.scrub_sentry_event({"request": request}, {}) == {
+    assert sentry_scrub.scrub_sentry_event({"request": request}, {}) == {
         "request": {"url": "https://h.example.com"}
     }
 
@@ -1017,7 +1017,7 @@ def test_sentry_event_hook_never_raises_on_odd_shapes():
         "message": 5,
         "transaction": "t",
     }
-    assert redaction.scrub_sentry_event(event, {}) == {
+    assert sentry_scrub.scrub_sentry_event(event, {}) == {
         "transaction": redaction.UNROUTED
     }
 
