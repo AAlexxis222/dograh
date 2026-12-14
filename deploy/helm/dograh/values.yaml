@@ -62,6 +62,8 @@ storage:
     publicEndpoint: ""  # browser-visible URL
     secure: false
     bucket: voice-audio
+    # The server's MINIO_SITE_REGION: every URL is signed for it.
+    region: us-east-1
   # For s3 mode, set s3.region. AWS credentials are picked up from the pod's
   # IAM role (IRSA recommended) or from secrets.awsAccessKeyId + secrets.awsSecretAccessKey.
   s3:

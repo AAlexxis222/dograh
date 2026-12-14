@@ -10,10 +10,6 @@ from minio.error import S3Error
 
 from .base import AsyncReadable, BaseFileSystem
 
-# Region the URLs are signed for: MinIO's default. With it fixed, presigning is local and never
-# asks a server for the bucket's location. A MinIO started with MINIO_SITE_REGION needs it here.
-SIGNING_REGION = "us-east-1"
-
 # Buckets whose policy this process may not delete (AccessDenied): each one is warned about once.
 _POLICY_NOT_CHECKED_WARNED: set[str] = set()
 
@@ -38,6 +34,7 @@ class MinioFileSystem(BaseFileSystem):
         bucket_name: str = "voice-audio",
         secure: bool = False,
         public_endpoint: Optional[str] = None,
+        region: str = "us-east-1",
     ):
         if not public_endpoint:
             raise ValueError(
@@ -73,21 +70,22 @@ class MinioFileSystem(BaseFileSystem):
         self.client = Minio(
             endpoint, access_key=access_key, secret_key=secret_key, secure=secure
         )
-        # Signers only: with a fixed region, presigning makes no request.
+        # Signers only: with the region given (the server's MINIO_SITE_REGION, MinIO's default
+        # us-east-1), presigning makes no request for the bucket's location.
         # The signature covers the host as written, and browsers send it lowercase.
         self._public_signer = Minio(
             public.netloc.lower(),
             access_key=access_key,
             secret_key=secret_key,
             secure=public.scheme == "https",
-            region=SIGNING_REGION,
+            region=region,
         )
         self._internal_signer = Minio(
             endpoint,
             access_key=access_key,
             secret_key=secret_key,
             secure=secure,
-            region=SIGNING_REGION,
+            region=region,
         )
         self._make_private()
 

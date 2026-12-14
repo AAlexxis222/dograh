@@ -90,6 +90,7 @@ Dograh uses **MinIO by default**, which is bundled with the self-hosted deployme
 | `MINIO_SECRET_KEY` | N/A | **Required for OSS deployments.** MinIO secret key. Must be set to a secure value in production |
 | `MINIO_BUCKET` | `voice-audio` | Bucket name for audio files |
 | `MINIO_SECURE` | `false` | Use HTTPS for MinIO connections |
+| `MINIO_REGION` | `us-east-1` | Region every MinIO URL is signed for. Set it to the server's `MINIO_SITE_REGION` when that is not `us-east-1`, or MinIO refuses every URL the API hands out |
 
 ### AWS S3 (alternative)
 

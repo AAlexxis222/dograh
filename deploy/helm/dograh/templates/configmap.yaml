@@ -28,6 +28,7 @@ data:
   {{- else if eq .Values.storage.mode "externalMinio" }}
   MINIO_ENDPOINT: {{ .Values.storage.externalMinio.endpoint | quote }}
   MINIO_PUBLIC_ENDPOINT: {{ .Values.storage.externalMinio.publicEndpoint | quote }}
+  MINIO_REGION: {{ .Values.storage.externalMinio.region | quote }}
   {{- else if eq .Values.storage.mode "s3" }}
   AWS_REGION: {{ .Values.storage.s3.region | quote }}
   MINIO_PUBLIC_ENDPOINT: {{ .Values.storage.s3.publicEndpoint | quote }}

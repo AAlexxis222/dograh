@@ -95,6 +95,8 @@ MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
 MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
 MINIO_BUCKET = os.getenv("MINIO_BUCKET", "voice-audio")
 MINIO_SECURE = os.getenv("MINIO_SECURE", "false").lower() == "true"
+# Region MinIO URLs are signed for: the server's MINIO_SITE_REGION (MinIO's default).
+MINIO_REGION = os.getenv("MINIO_REGION") or "us-east-1"
 
 # AWS S3 Configuration
 S3_BUCKET = os.environ.get("S3_BUCKET")
