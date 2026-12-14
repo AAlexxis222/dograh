@@ -102,11 +102,13 @@ def test_start_that_cannot_remove_the_policy_logs_it(minio_calls, errors, failur
     assert "hint=" in line
 
 
+@pytest.mark.parametrize("denied", ["bucket_exists", "delete_policy"])
 def test_credentials_that_may_not_delete_policies_warn_once(
-    minio_calls, errors, warning_lines
+    minio_calls, errors, warning_lines, denied
 ):
     # A least-privilege external MinIO: no ERROR on every build, one WARNING per process.
-    minio_calls.delete_policy.side_effect = _s3_error("AccessDenied")
+    # Without s3:ListBucket the HEAD of bucket_exists is denied before the delete is tried.
+    getattr(minio_calls, denied).side_effect = _s3_error("AccessDenied")
     _fs()
     _fs()
     (line,) = warning_lines
