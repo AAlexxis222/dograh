@@ -5,7 +5,7 @@ secret is configured, the URL carries an HMAC token the handler verifies — as 
 trailing path segment for carriers (which strip query strings) and as ?token=
 for Asterisk/ARI. These cover the stateless crypto/URL logic — the
 security-critical surface — plus the handler gate on both transports, every mint
-site, and what the log redaction does and no longer does.
+site, and that the log redaction masks the token in both forms.
 """
 
 import importlib
