@@ -1,4 +1,3 @@
-import functools
 import logging
 import os
 import sys
@@ -16,8 +15,12 @@ from api.constants import (
     SERIALIZE_LOG_OUTPUT,
 )
 from api.enums import Environment
-from api.errors.failure import origins_only
-from api.services.security.redaction import known_secret_values, redact_log_record
+from api.services.observability.route_template import route_template_filter
+from api.services.security.redaction import (
+    redact_log_record,
+    refresh_secret_values,
+    scrub_text,
+)
 from api.utils.worker import get_worker_id, is_worker_process
 
 # Track if logging has been initialized
@@ -35,8 +38,9 @@ class InterceptHandler(logging.Handler):
     """
     Intercept standard library logging calls and redirect them to loguru.
     This allows us to capture uvicorn and other library logs through loguru.
-    A library line keeps only the origin of each URL in it: the MCP SDK and the HTTP clients write the whole
-    tenant URL, a key in its path included (RUL-r1-4).
+    A library line goes through scrub_text, which keeps only the origin of each URL in it: the MCP SDK and the HTTP
+    clients write the whole tenant URL, a key in its path included (RUL-r1-4). The loguru patcher redacts it again;
+    redacting a redacted text leaves it as it is.
     """
 
     def emit(self, record):
@@ -50,7 +54,7 @@ class InterceptHandler(logging.Handler):
         # This preserves the logger name (e.g., "uvicorn.access") in the logs
         loguru.logger.patch(lambda r: r.update(name=record.name)).opt(
             exception=record.exc_info
-        ).log(level, origins_only(record.getMessage()))
+        ).log(level, scrub_text(record.getMessage()))
 
 
 def enrich_log_record(record):
@@ -76,13 +80,12 @@ def enrich_log_record(record):
     extra["classification_mode"] = "fallback"
 
 
-def patch_log_record(record, secrets=None):
-    """Single loguru patcher: run context and classification, then redaction.
-
-    ``secrets`` is the longest-first secret set; ``setup_logging`` binds it once
-    so the hot path never scans ``os.environ``."""
+def patch_log_record(record):
+    """Single loguru patcher: run context and classification, then redaction with
+    the secret set setup_logging computed (refresh_secret_values), so the hot path
+    never scans os.environ."""
     enrich_log_record(record)
-    redact_log_record(record, secrets)
+    redact_log_record(record)
 
 
 def setup_logging():
@@ -108,9 +111,10 @@ def setup_logging():
 
     # Configure the shared core so ALL logger references (including ones imported
     # before this runs) get the same run and ownership metadata.
+    refresh_secret_values()
     loguru.logger.configure(
         extra={"run_id": None},
-        patcher=functools.partial(patch_log_record, secrets=known_secret_values()),
+        patcher=patch_log_record,
     )
     patched = loguru.logger
 
@@ -172,12 +176,13 @@ def setup_logging():
     # Set level to INFO to avoid debug logs from libraries
     logging.basicConfig(handlers=[InterceptHandler()], level=logging.INFO, force=True)
 
-    # Specifically intercept uvicorn loggers with INFO level
+    # Specifically intercept uvicorn loggers with INFO level; their request lines name the route template, never the path (RouteTemplateFilter).
     for logger_name in ["uvicorn", "uvicorn.error", "uvicorn.access"]:
         logging_logger = logging.getLogger(logger_name)
         logging_logger.handlers = [InterceptHandler()]
         logging_logger.setLevel(logging.INFO)
         logging_logger.propagate = False
+        logging_logger.addFilter(route_template_filter)
 
     # Library loggers kept at WARNING: the MCP SDK logs a line per request lifecycle event, and httpx/httpx2 log
     # every request at INFO with its whole URL, a tenant key in the path included (VOZ-N0-44). Failures still

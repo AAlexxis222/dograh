@@ -1,16 +1,32 @@
+import ast
 import json
 import logging
 import re
+import secrets
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
 
 import httpx
 import httpx2
 import pytest
+import uvicorn
+from fastapi import FastAPI, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
+from starlette.applications import Starlette
+from starlette.responses import PlainTextResponse
+from starlette.routing import Route
+from websockets.sync.client import connect as ws_connect
 
 from api import logging_config
 from api.errors import failure
 from api.errors.failure import redact_credentials, redact_failure_message
-from api.services.security.redaction import known_secret_values, redact
+from api.services.observability import route_template
+from api.services.security import redaction
+from api.services.security.redaction import redact
 
 CANARY_KEY = "sk-live-ABCDEF1234567890"
 
@@ -110,13 +126,14 @@ def test_masks_registered_secret_values():
     assert out == "value <redacted:secret> here"
 
 
-def test_known_secret_values_are_longest_first(monkeypatch):
+def test_secret_values_are_longest_first(monkeypatch):
     # A secret that is a prefix of another must not leave the tail in clear.
     monkeypatch.setattr(
-        "api.services.security.redaction.active_secret_values",
+        "api.services.security.redaction._scan_secret_values",
         lambda: ["abcdefgh", "abcdefghTAILTAIL"],
     )
-    values = known_secret_values()
+    monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
+    values = redaction.refresh_secret_values()
     assert values == ("abcdefghTAILTAIL", "abcdefgh")
     assert "TAIL" not in redact("x abcdefghTAILTAIL y", secrets=values)
 
@@ -147,9 +164,7 @@ def test_keeps_urls_without_userinfo():
     assert redact(text, secrets=()) == text
 
 
-def test_active_secret_values_reads_secret_named_env(monkeypatch):
-    from api.services.security.redaction import active_secret_values
-
+def test_secret_values_read_secret_named_env(monkeypatch):
     secret_named = {
         "CANARY_API_KEY": "canary-api-key-value",
         "AWS_SECRET_ACCESS_KEY": "canary-aws-secret-value",
@@ -164,7 +179,8 @@ def test_active_secret_values_reads_secret_named_env(monkeypatch):
     monkeypatch.setenv("CANARY_TOKEN", "short")
     monkeypatch.setenv("CANARY_FLAG", "canary-not-secret")
     monkeypatch.setenv("KEYBOARD_LAYOUT", "canary-not-secret-either")
-    values = active_secret_values()
+    monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
+    values = redaction.refresh_secret_values()
     assert set(secret_named.values()) <= set(values)
     assert "short" not in values
     assert "canary-not-secret" not in values
@@ -198,6 +214,8 @@ def test_each_credential_master_key_is_redacted_alone(monkeypatch):
         "UFJFVklPVVMtQ0FOQVJZLUtFWS0zMi1CWVRFUy0tLS0=",
     )
     monkeypatch.setenv("CREDENTIALS_MASTER_KEY", f"k2={active}, k1={previous}")
+    monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
+    redaction.refresh_secret_values()
     out = redact(f"a={active} b=k1={previous}")
     assert active not in out and previous not in out
     assert "k1=" not in out
@@ -269,7 +287,8 @@ def test_derived_forms_of_a_credential_master_key_are_redacted(monkeypatch):
         raw = os.urandom(32)
     standard = base64.b64encode(raw).decode()
     monkeypatch.setenv("CREDENTIALS_MASTER_KEY", f"k1={standard}")
-    secrets = known_secret_values()
+    monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
+    secrets = redaction.refresh_secret_values()
     forms = {
         "unpadded": standard.rstrip("="),
         "urlsafe": base64.urlsafe_b64encode(raw).decode(),
@@ -293,7 +312,7 @@ def real_logging(monkeypatch):
     root = logging.getLogger()
     saved_root = (root.handlers[:], root.level)
     saved_named = {
-        name: (lg.handlers[:], lg.level, lg.propagate)
+        name: (lg.handlers[:], lg.level, lg.propagate, lg.filters[:])
         for name in (
             "uvicorn",
             "uvicorn.error",
@@ -305,6 +324,8 @@ def real_logging(monkeypatch):
         for lg in [logging.getLogger(name)]
     }
 
+    # setup_logging recomputes the secret set; monkeypatch puts the previous one back afterwards.
+    monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
     monkeypatch.setattr(logging_config, "ENVIRONMENT", "local")
     monkeypatch.setattr(logging_config, "LOG_FILE_PATH", None)
     monkeypatch.setattr(logging_config, "_logging_initialized", False)
@@ -316,9 +337,10 @@ def real_logging(monkeypatch):
     core.extra.clear()
     core.extra.update(saved_extra)
     root.handlers[:], root.level = saved_root
-    for name, (handlers, level, propagate) in saved_named.items():
+    for name, (handlers, level, propagate, filters) in saved_named.items():
         lg = logging.getLogger(name)
         lg.handlers[:], lg.level, lg.propagate = handlers, level, propagate
+        lg.filters[:] = filters
 
 
 def _log_failure_and_read(capsys):
@@ -374,13 +396,13 @@ def test_stdout_sink_is_asynchronous(monkeypatch, real_logging):
 def test_secret_set_is_computed_once_at_setup(capsys, monkeypatch, real_logging):
     calls = []
 
-    def counting_active_secret_values():
+    def counting_scan():
         calls.append(1)
         return {"canary-secret-xyz"}
 
     monkeypatch.setattr(
-        "api.services.security.redaction.active_secret_values",
-        counting_active_secret_values,
+        "api.services.security.redaction._scan_secret_values",
+        counting_scan,
     )
     monkeypatch.setattr(logging_config, "SERIALIZE_LOG_OUTPUT", False)
     logging_config.setup_logging()
@@ -500,3 +522,264 @@ def test_two_tokens_glued_together_are_both_redacted(monkeypatch):
     out = redact(f"a={first}{second} b", secrets=())
     assert not _token_parts_left(first, out) and not _token_parts_left(second, out), out
     assert out == "a=<redacted:credential_token><redacted:credential_token> b"
+
+
+def test_the_secret_set_is_computed_on_first_use_when_nothing_refreshed_it(monkeypatch):
+    monkeypatch.setattr(redaction, "_scan_secret_values", lambda: {"canary-secret-xyz"})
+    monkeypatch.setattr(redaction, "_secret_values", None, raising=False)
+    assert redaction.secret_values() == ("canary-secret-xyz",)
+
+
+# Each text holds a URL whose path or query carries something redact rewrites, then
+# more path: redact's "<redacted...>" marker stopped the URL pattern there and the rest
+# of the URL stayed (c156f595dc3e).
+URLS_THAT_REDACT_FIRST_BREAKS = [
+    (
+        "GET https://user:pass@crm.example.com/x/TAILPATHKEY failed",
+        "GET https://crm.example.com failed",
+    ),
+    (
+        "Client error for url 'https://hooks.example.com/612345678/TAILPATHKEY/run'",
+        "Client error for url 'https://hooks.example.com'",
+    ),
+    (
+        f"POST https://mcp.example.com/{CANARY_KEY}/mcp/TAILPATHKEY failed",
+        "POST https://mcp.example.com failed",
+    ),
+    (
+        "GET https://crm.example.com/q?from=%2B34612345678&sig2=TAILPATHKEY failed",
+        "GET https://crm.example.com failed",
+    ),
+]
+
+
+@pytest.mark.parametrize(("text", "expected"), URLS_THAT_REDACT_FIRST_BREAKS)
+def test_exception_text_of_a_log_record_keeps_only_url_origins_whatever_redact_rewrites(
+    monkeypatch, text, expected
+):
+    monkeypatch.setattr(redaction, "_secret_values", ())
+    try:
+        raise RuntimeError(text)
+    except RuntimeError:
+        exception = sys.exc_info()
+    record = {"message": "request failed", "exception": exception}
+
+    redaction.redact_log_record(record)
+
+    assert "TAILPATHKEY" not in record["message"], record["message"]
+    assert record["message"].endswith(f"RuntimeError: {expected}"), record["message"]
+
+
+# eb2bde192864: Sentry scrubs the message the loguru patcher already redacted. Besides the
+# texts above, the three of the finding: an environment secret, a phone number and a
+# provider key inside the path of a URL that goes on after them.
+URL_PATH_SECRET = secrets.token_urlsafe(18)
+LINES_REDACTED_BEFORE_THEY_ARE_CUT = [
+    *(text for text, _ in URLS_THAT_REDACT_FIRST_BREAKS),
+    f"calling https://hooks.example.com/{URL_PATH_SECRET}/run/TAILPATHKEY?step=2",
+    "dial https://api.example.com/+34600111222/TAILPATHKEY/next",
+    f"fetch https://api.example.com/{CANARY_KEY}/TAILPATHKEY",
+]
+
+
+# Positional ids: one line holds a random secret, and xdist needs every worker to collect the same ids.
+@pytest.mark.parametrize(
+    "text",
+    LINES_REDACTED_BEFORE_THEY_ARE_CUT,
+    ids=range(len(LINES_REDACTED_BEFORE_THEY_ARE_CUT)),
+)
+def test_scrub_text_cuts_a_url_that_redact_already_marked(monkeypatch, text):
+    monkeypatch.setattr(redaction, "_secret_values", (URL_PATH_SECRET,))
+    redacted = redact(text)
+    assert "<redacted" in redacted, redacted  # a marker inside the URL, before its tail
+
+    scrubbed = redaction.scrub_text(redacted)
+
+    assert "TAILPATHKEY" not in scrubbed, scrubbed
+
+
+API_DIR = Path(__file__).resolve().parents[1]
+
+
+def _called_names(node: ast.AST) -> set[str]:
+    return {
+        call.func.id if isinstance(call.func, ast.Name) else call.func.attr
+        for call in ast.walk(node)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, (ast.Name, ast.Attribute))
+    }
+
+
+def test_redact_and_origins_only_are_composed_only_by_scrub_text():
+    """c156f595dc3e: the two chained in the wrong order left the rest of a URL; one function owns the order.
+
+    Limits: an alias (from ... import redact as r) and a composition split across two
+    functions are not seen.
+    """
+    offenders = []
+    for path in sorted(API_DIR.rglob("*.py")):
+        relative = path.relative_to(API_DIR)
+        if relative.parts[0] == "tests":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+            ):
+                continue
+            name = getattr(node, "name", "<lambda>")
+            if (relative.as_posix(), name) == (
+                "services/security/redaction.py",
+                "scrub_text",
+            ):
+                continue
+            if {"redact", "origins_only"} <= _called_names(node):
+                offenders.append(f"{relative.as_posix()}::{name}")
+    assert offenders == []
+
+
+def _send_as_written(port: int, request: str) -> bytes:
+    """One request sent byte for byte (an HTTP client rewrites its target); the start of the response."""
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+        conn.sendall(request.encode())
+        return conn.recv(1024)
+
+
+def test_uvicorn_request_lines_name_the_route_template_never_the_path(
+    capsys, monkeypatch, real_logging
+):
+    """44b56d5585d7, 21eae2338f30: uvicorn's access and WebSocket lines carried the path and the query (the public
+    download link token, the carrier media socket token) into every log sink."""
+    import base64
+    import os
+
+    link_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    socket_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    mount_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    absolute_token = base64.urlsafe_b64encode(os.urandom(24)).decode()
+    monkeypatch.setattr(logging_config, "SERIALIZE_LOG_OUTPUT", False)
+    monkeypatch.setattr(logging_config, "LOG_LEVEL", "INFO")  # the cell's level
+    logging_config.setup_logging()
+    for name in ("uvicorn.access", "uvicorn.error"):
+        # alembic's fileConfig (run by the DB fixtures) disables every logger that already exists.
+        monkeypatch.setattr(logging.getLogger(name), "disabled", False)
+
+    app = FastAPI()
+
+    @app.get("/api/v1/public/download/workflow/{token}/{artifact_type}")
+    def download(token: str, artifact_type: str):
+        return {"ok": True}
+
+    @app.websocket("/api/v1/telephony/ws/{workflow_run_id}/{token}")
+    async def media(websocket: WebSocket, workflow_run_id: int, token: str):
+        await websocket.accept()
+        await websocket.close()
+
+    @app.get("/api/v1/public/signaling/{session_token}")
+    def signaling(session_token: str):
+        raise RuntimeError("signaling store unavailable")
+
+    async def mounted_endpoint(request):
+        return PlainTextResponse("ok")
+
+    # A mounted sub-app, as api/app.py mounts the MCP app.
+    mounted = Starlette(routes=[Route("/{session_token}", mounted_endpoint)])
+    app.mount("/api/v1/mcp", mounted)
+    # As in api/app.py: CORS added first, RequestScopeForLogs last (the outermost).
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"])
+    app.add_middleware(route_template.RequestScopeForLogs)
+    # uvicorn serves a socket bound here: a port probed and released could be taken by
+    # another xdist worker before uvicorn binds it.
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=port,
+            log_config=None,
+            log_level="info",
+            # h11 serves an absolute-form target as it comes (f04d08936a7d); it is what
+            # uvicorn picks without httptools, which api/requirements.txt does not list.
+            http="h11",
+        )
+    )
+    thread = threading.Thread(
+        target=server.run, kwargs={"sockets": [listener]}, daemon=True
+    )
+    thread.start()
+    try:
+        for _ in range(50):
+            if server.started:
+                break
+            time.sleep(0.1)
+        assert server.started, "uvicorn did not start on the bound socket"
+        base = f"127.0.0.1:{port}"
+        httpx.get(
+            f"http://{base}/api/v1/public/download/workflow/{link_token}/recording?sig={link_token}"
+        )
+        httpx.get(f"http://{base}/api/v1/unknown/{link_token}")
+        httpx.get(f"http://{base}/api/v1/public/signaling/{link_token}")
+        httpx.options(
+            f"http://{base}/api/v1/public/download/workflow/{link_token}/recording",
+            headers={
+                "Origin": "https://embed.example.com",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        httpx.get(f"http://{base}/api/v1/mcp/{mount_token}?token={mount_token}")
+        with ws_connect(
+            f"ws://{base}/api/v1/telephony/ws/7/{socket_token}?token={socket_token}"
+        ):
+            pass
+        # Absolute-form targets (f04d08936a7d): uvicorn quotes the path to "http%3A//h/...",
+        # which does not start with "/".
+        _send_as_written(
+            port,
+            f"GET http://h/api/v1/public/download/workflow/{absolute_token}/recording"
+            f"?sig={absolute_token} HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+        )
+        _send_as_written(
+            port,
+            f"GET http://h/api/v1/telephony/ws/7/{absolute_token}?token={absolute_token}"
+            " HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        )
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+        listener.close()
+    logger.complete()
+
+    out = capsys.readouterr().out
+    for token in (link_token, socket_token, mount_token, absolute_token):
+        assert token not in out, out
+    assert (
+        '"GET /api/v1/public/download/workflow/{token}/{artifact_type} HTTP/1.1" 200'
+        in out
+    ), out
+    assert '"GET <unrouted> HTTP/1.1" 404' in out, out
+    # the two absolute-form requests: no route matches a path that starts with "http:"
+    assert out.count('"GET <unrouted> HTTP/1.1" 404') == 2, out
+    assert '"WebSocket <unrouted>" 403' in out, out
+    assert (
+        '"WebSocket /api/v1/telephony/ws/{workflow_run_id}/{token}" [accepted]' in out
+    ), out
+    # An unhandled exception: ServerErrorMiddleware sends the 500 from outside
+    # RequestScopeForLogs, and the scope is still set (the variable is not reset).
+    assert '"GET /api/v1/public/signaling/{session_token} HTTP/1.1" 500' in out, out
+    # Accepted cost: the CORS middleware answers a preflight before any route matches.
+    assert '"OPTIONS <unrouted> HTTP/1.1" 200' in out, out
+    # A mounted app: the template of its own innermost route, or <unrouted> with a
+    # Starlette whose router does not set scope["route"] (Task 0 Step 7 records the
+    # version). Never the real path segment or the query (the loop above checks it).
+    assert (
+        '"GET /{session_token} HTTP/1.1" 200' in out
+        or '"GET <unrouted> HTTP/1.1" 200' in out
+    ), out
+
+
+def test_the_app_exposes_each_request_scope_to_the_route_template_filter():
+    from api.app import app
+
+    assert route_template.RequestScopeForLogs in [m.cls for m in app.user_middleware]

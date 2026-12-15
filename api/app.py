@@ -9,7 +9,11 @@ from api.constants import (
     SENTRY_DSN,
 )
 from api.logging_config import ENVIRONMENT, setup_logging
-from api.services.security.redaction import scrub_sentry_breadcrumb, scrub_sentry_event
+from api.services.observability.route_template import RequestScopeForLogs
+from api.services.security.sentry_scrub import (
+    scrub_sentry_breadcrumb,
+    scrub_sentry_event,
+)
 
 # Set up logging and get the listener for cleanup
 setup_logging()
@@ -28,14 +32,11 @@ if SENTRY_DSN and (
         # No request body: a tool or telephony configuration carries tenant
         # credentials, under header names Sentry's denylist does not know.
         max_request_body_size="never",
-        # Exception values and messages go through the log redaction: an
-        # unhandled exception reaches Sentry as raised. The inbound request's
-        # query string is dropped: a socket's ?token= rides in it.
+        # Every event and breadcrumb is rebuilt from an allowlist of fields
+        # (api/services/security/sentry_scrub.py): the inbound request leaves as
+        # its method and the origin of its URL, every text is scrubbed, and a
+        # field the SDK adds later does not leave until it is listed.
         before_send=scrub_sentry_event,
-        # An outgoing request's breadcrumb keeps only the origin of its URL: the
-        # HTTP client integrations record its path, query and fragment. A
-        # breadcrumb's message is redacted like a log line: a library's log
-        # record reaches it before any log redaction runs.
         before_breadcrumb=scrub_sentry_breadcrumb,
         environment=ENVIRONMENT,
     )
@@ -304,6 +305,11 @@ def _add_public_embed_cors_middleware() -> None:
 
 
 _add_public_embed_cors_middleware()
+
+# uvicorn's access and WebSocket lines name each request by its route template, never by
+# its path (RouteTemplateFilter in api/services/observability/route_template.py reads the
+# scope this exposes).
+app.add_middleware(RequestScopeForLogs)
 
 api_router = APIRouter()
 

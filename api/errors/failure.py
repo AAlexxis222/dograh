@@ -127,8 +127,12 @@ def redact_failure_message(message: object) -> str:
 
 # A URL ends only at whitespace, a quote, "<" or ">", and needs no word boundary before its scheme (repr() writes a
 # newline before it as "\n"). What sticks to it goes with it (RUL-r1-3, reverses B15): ")", "," and ";" are legal in a
-# path or query, and ending there left the rest of a tenant URL in the log.
-_URL_IN_TEXT_RE = re.compile(r"(?i)(?:https?|wss?)://[^\s'\"<>]+")
+# path or query, and ending there left the rest of a tenant URL in the log. A "<" that opens a marker redact
+# (api/services/security/redaction.py) writes, "<redacted>" or "<redacted:word>", is part of the URL: a text redacted
+# before it is cut keeps the path and query after the marker otherwise (eb2bde192864).
+_URL_IN_TEXT_RE = re.compile(
+    r"(?i)(?:https?|wss?)://(?:[^\s'\"<>]|(?-i:<redacted(?::[a-z_]+)?>))+"
+)
 
 
 def url_origin(url: object) -> str:
