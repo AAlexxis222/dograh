@@ -15,6 +15,8 @@ from api.services.campaign.source_sync import (
 from api.services.storage import storage_fs
 from api.utils.storage_keys import is_under_org_prefix
 
+MAX_CAMPAIGN_CSV_BYTES = 10_485_760  # same limit as PresignedUploadUrlRequest.file_size
+
 
 class CSVSyncService(CampaignSourceSyncService):
     """Implementation for CSV file synchronization"""
@@ -69,9 +71,21 @@ class CSVSyncService(CampaignSourceSyncService):
 
         async with httpx.AsyncClient() as client:
             try:
-                response = await client.get(signed_url)
-                response.raise_for_status()
-                csv_content = response.text
+                async with client.stream("GET", signed_url) as response:
+                    response.raise_for_status()
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        body.extend(chunk)
+                        if len(body) > MAX_CAMPAIGN_CSV_BYTES:
+                            logger.warning(
+                                f"CSV file {file_key} exceeds the {MAX_CAMPAIGN_CSV_BYTES} byte limit"
+                            )
+                            raise ValueError(
+                                f"CSV file is larger than the {MAX_CAMPAIGN_CSV_BYTES // 1048576} MB limit"
+                            )
+                    csv_content = body.decode(
+                        response.encoding or "utf-8", errors="replace"
+                    )
             except httpx.HTTPError as e:
                 # The URL is presigned (a credential): log and return the key and the failure only.
                 status = (
