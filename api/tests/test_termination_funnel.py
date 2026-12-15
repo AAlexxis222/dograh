@@ -234,6 +234,31 @@ async def test_a_teardown_that_never_queues_a_terminal_frame_is_cancelled_anyway
 
 
 @pytest.mark.asyncio
+async def test_a_teardown_that_fails_with_braces_in_its_error_is_cancelled_anyway(
+    monkeypatch,
+):
+    # 61494c28d88b, 86eb4a21d8b6: loguru has no exc_info; given one, it formats
+    # the rendered line again, and braces in the error raised from the except
+    # block before the fallback below it could run.
+    monkeypatch.setattr(funnel_module, "TERMINATION_GRACE_SECONDS", 0.05)
+    processor = TerminationFunnelProcessor()
+    pushed = []
+
+    async def fails(reason, error):
+        raise RuntimeError("Error code: 400 - {'error': {'message': 'bad request'}}")
+
+    async def capture(frame, direction):
+        pushed.append((frame, direction))
+
+    processor.set_termination_handler(fails)
+    monkeypatch.setattr(processor, "push_frame", capture)
+
+    await processor._terminate(EndTaskReason.PIPELINE_ERROR.value, None)
+
+    assert [type(frame) for frame, _ in pushed] == [CancelWorkerFrame]
+
+
+@pytest.mark.asyncio
 async def test_a_terminal_frame_going_downstream_settles_the_wait():
     # This is how the funnel learns the engine got there: the frame
     # `end_call_with_reason` queues passes through it on its way down.
