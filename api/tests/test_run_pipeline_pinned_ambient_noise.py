@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from api.services.pipecat import run_pipeline as run_pipeline_module
+from api.services.pipecat.audio_mixer import scope_ambient_noise_to_org
 
 ORG_ID = 5  # the stub workflow's organization: its own ambient noise keys sit under it
 DRAFT_KEY = f"ambient-noise/{ORG_ID}/1/draft.wav"
@@ -166,6 +167,14 @@ async def test_telephony_transport_drops_ambient_noise_key_of_another_org(monkey
         transport_factory.await_args.kwargs["ambient_noise_config"]
         == WITHOUT_FOREIGN_KEY
     )
+
+
+@pytest.mark.parametrize("storage_key", [1, ["x.wav"]], ids=["int", "list"])
+def test_a_non_string_ambient_noise_key_is_dropped_not_raised(storage_key):
+    """The schema allows any value there; a call must start even with the noise off."""
+    config = {"enabled": False, "storage_key": storage_key, "storage_backend": "s3"}
+
+    assert scope_ambient_noise_to_org(config, ORG_ID) == {"enabled": False}
 
 
 @pytest.mark.asyncio

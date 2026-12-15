@@ -21,11 +21,13 @@ def scope_ambient_noise_to_org(
     """The config as the mixer may use it: a custom file of another organization is dropped.
 
     The key is tenant-editable configuration, so it is checked here, where the run's
-    organization is known. A foreign key makes the mixer fall back to the default sound.
+    organization is known. A foreign key makes the mixer fall back to the default sound;
+    so does a key that is not a string (the schema accepts any value there).
     """
     storage_key = (ambient_noise_config or {}).get("storage_key")
-    if not storage_key or is_under_org_prefix(
-        storage_key, "ambient-noise", organization_id
+    if not storage_key or (
+        isinstance(storage_key, str)
+        and is_under_org_prefix(storage_key, "ambient-noise", organization_id)
     ):
         return ambient_noise_config
 
