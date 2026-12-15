@@ -9,8 +9,8 @@ When ``TELEPHONY_WS_TOKEN_SECRET`` is configured, the URL is minted with an HMAC
 token — a trailing path segment for carriers, ``?token=`` for ARI (see
 :func:`build_media_ws_url`) — that the handler verifies. An attacker can then no
 longer connect by guessing ids — only by holding the server secret, or by
-reading a log line: the token appears in full in uvicorn's and nginx's access
-logs. This is a stateless capability token (HMAC over the id triple); it
+reading a log line: the token appears in full in nginx's access logs and in
+carrier-side logs (our own log lines mask it, see :func:`redact_token`). This is a stateless capability token (HMAC over the id triple); it
 deliberately does *not* attempt the one-shot redemption / state-race hardening
 the handler's ``TODO(security)`` sketches, which needs a run-creation schema
 change and is left to a follow-up.
@@ -231,9 +231,8 @@ def build_media_ws_url(
     With no secret configured this returns the exact legacy URL, so switching a
     provider over to this helper changes nothing until an operator opts in.
 
-    The returned URL carries a bearer capability. :func:`redact_token` only
-    masks the ``?token=`` form, so the path form does reach the logs — see the
-    note there.
+    The returned URL carries a bearer capability. :func:`redact_token` masks it
+    (both forms) in our own log lines; log the URL only through it.
     """
     url = (
         f"{wss_base.rstrip('/')}{_WS_PATH}"
@@ -252,16 +251,25 @@ def build_media_ws_url(
 # Twilio ``<Connect action>`` token.
 _TOKEN_IN_TEXT = re.compile(r"(token=|(?<=[?&])t=)[^\s\"'&<>]+")
 
+# The carrier form: the token is the fourth path segment after the media socket
+# path (three id segments, then the token). Needing all four keeps the legacy
+# three-segment URL and ``/ws/ari?...`` out of it. A backslash ends a segment so
+# the quotes of a JSON-escaped document (``\"``) delimit it too.
+_PATH_TOKEN_IN_TEXT = re.compile(
+    rf"({re.escape(_WS_PATH)}(?:/[^/\s\"'<>\\]+){{3}}/)[^/\s\"'&<>?\\]+"
+)
+
 
 def redact_token(text: str) -> str:
-    """Mask any ``token=…`` (and a ``?t=…`` action token) in *text* so it is safe to log.
+    """Mask the media socket token in *text* so it is safe to log.
 
-    Only the query form. Since the carrier token moved into the URL path it is
-    no longer masked anywhere — deliberately: uvicorn and nginx both log the
-    request path in full, so masking our own lines bought little for the
-    machinery it took. Treat log access to this deployment as socket access.
+    Covers the query form (``token=…``, a ``?t=…`` action token) and the path
+    form (the trailing segment of the media socket URL). nginx and carrier-side
+    logs are outside our reach and still see the full URL.
     """
-    return _TOKEN_IN_TEXT.sub(r"\1[REDACTED]", text)
+    return _PATH_TOKEN_IN_TEXT.sub(
+        r"\1[REDACTED]", _TOKEN_IN_TEXT.sub(r"\1[REDACTED]", text)
+    )
 
 
 def log_configuration_status() -> None:

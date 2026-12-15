@@ -393,8 +393,8 @@ def test_every_dial_site_builds_the_answer_url_through_ws_auth():
 
 
 # --------------------------------------------------------------------------
-# Redaction — covers the ?token= form only. The path form is logged in full,
-# deliberately: uvicorn and nginx log the request path anyway.
+# Redaction: masks both the ?token= form (ARI) and the trailing path-segment
+# form (carriers).
 # --------------------------------------------------------------------------
 
 
@@ -415,15 +415,21 @@ def test_redact_token_masks_the_query_form(secret):
         assert "workflow_id=7" in redacted
 
 
-def test_path_form_token_is_logged_not_masked(secret):
-    """The carrier token is *not* redacted, and that is the accepted trade.
-
-    uvicorn logs the request path in full and so does nginx, so masking our own
-    lines would not have kept the token out of the logs anyway. Pinned so the
-    exposure is a decision on record rather than a surprise.
-    """
+def test_redact_token_masks_the_path_form(secret):
+    """The carrier's trailing path segment is masked in any surrounding."""
     url = ws_auth.build_media_ws_url("wss://api.test", 7, 3, 42)
-    assert ws_auth.mint_ws_token(7, 3, 42) in ws_auth.redact_token(f'url="{url}"')
+    tok = ws_auth.mint_ws_token(7, 3, 42)
+
+    for document in (
+        f'<Stream url="{url}"></Stream>',
+        json.dumps({"stream_url": url}),
+        json.dumps({"cxml": f'<Stream url="{url}"></Stream>'}),
+        f"{url} next",
+    ):
+        redacted = ws_auth.redact_token(document)
+        assert tok not in redacted
+        assert "/api/v1/telephony/ws/7/3/42/[REDACTED]" in redacted
+        assert "wss://api.test" in redacted
 
 
 def test_redact_token_is_a_noop_without_a_token(no_secret):
