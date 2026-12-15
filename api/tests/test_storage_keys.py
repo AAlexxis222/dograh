@@ -1,4 +1,17 @@
-from api.utils.storage_keys import is_org_recording_key, is_under_org_prefix
+from api.utils.storage_keys import (
+    OrgRecordingKey,
+    is_org_recording_key,
+    is_under_org_prefix,
+    parse_org_recording_key,
+)
+
+
+def test_parse_org_recording_key_names_its_segments():
+    assert parse_org_recording_key(
+        "recordings/42/abc12345/greeting.wav"
+    ) == OrgRecordingKey(org_id=42, recording_id="abc12345", filename="greeting.wav")
+    assert parse_org_recording_key("recordings/42/user.wav") is None
+    assert parse_org_recording_key("campaigns/42/abc12345/a.csv") is None
 
 
 def test_org_recording_key_accepts_own_org_only():
