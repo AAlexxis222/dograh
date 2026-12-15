@@ -6,12 +6,38 @@ from loguru import logger
 
 from api.constants import APP_ROOT_DIR
 from api.services.pipecat.audio_file_cache import get_cached_ambient_noise_path
+from api.utils.storage_keys import is_under_org_prefix
 from pipecat.audio.mixers.silence_mixer import SilenceAudioMixer
 from pipecat.audio.mixers.soundfile_mixer import SoundfileMixer
 
 librnnoise_path = os.path.normpath(
     str(APP_ROOT_DIR / "native" / "rnnoise" / "librnnoise.so")
 )
+
+
+def scope_ambient_noise_to_org(
+    ambient_noise_config: dict | None, organization_id: int | None
+) -> dict | None:
+    """The config as the mixer may use it: a custom file of another organization is dropped.
+
+    The key is tenant-editable configuration, so it is checked here, where the run's
+    organization is known. A foreign key makes the mixer fall back to the default sound.
+    """
+    storage_key = (ambient_noise_config or {}).get("storage_key")
+    if not storage_key or is_under_org_prefix(
+        storage_key, "ambient-noise", organization_id
+    ):
+        return ambient_noise_config
+
+    logger.warning(
+        f"Ambient noise file {storage_key} is outside organization {organization_id}, "
+        "using the default sound"
+    )
+    return {
+        k: v
+        for k, v in ambient_noise_config.items()
+        if k not in ("storage_key", "storage_backend")
+    }
 
 
 async def build_audio_out_mixer(

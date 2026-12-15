@@ -8,6 +8,7 @@ from loguru import logger
 
 from api.db import db_client
 from api.services.storage import storage_for
+from api.utils.storage_keys import is_under_org_prefix
 
 
 def _extract_trigger_paths(workflow_definition: dict) -> list[str]:
@@ -99,12 +100,19 @@ async def duplicate_workflow(
         filename = posixpath.basename(old_key)
         new_key = f"ambient-noise/{organization_id}/{new_workflow.id}/{filename}"
         copied = False
-        try:
-            copied = await _copy_storage_object(
-                old_key, new_key, ambient_cfg.get("storage_backend", "")
+        # The key is tenant-editable: never copy a file that is not this org's own.
+        if not is_under_org_prefix(old_key, "ambient-noise", organization_id):
+            logger.warning(
+                f"Ambient noise file {old_key} is outside organization "
+                f"{organization_id}, not copying it"
             )
-        except Exception as e:
-            logger.error(f"Error copying ambient noise file: {e}")
+        else:
+            try:
+                copied = await _copy_storage_object(
+                    old_key, new_key, ambient_cfg.get("storage_backend", "")
+                )
+            except Exception as e:
+                logger.error(f"Error copying ambient noise file: {e}")
         if copied:
             ambient_cfg["storage_key"] = new_key
             # The copy is already durable (workflow + storage object), so a

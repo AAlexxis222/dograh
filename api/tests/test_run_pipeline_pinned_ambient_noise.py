@@ -16,8 +16,14 @@ import pytest
 
 from api.services.pipecat import run_pipeline as run_pipeline_module
 
-DRAFT_AMBIENT = {"enabled": True, "storage_key": "ambient-noise/1/1/draft.wav"}
-PINNED_AMBIENT = {"enabled": True, "storage_key": "ambient-noise/1/1/published.wav"}
+ORG_ID = 5  # the stub workflow's organization: its own ambient noise keys sit under it
+DRAFT_KEY = f"ambient-noise/{ORG_ID}/1/draft.wav"
+PINNED_KEY = f"ambient-noise/{ORG_ID}/1/published.wav"
+FOREIGN_KEY = "ambient-noise/9/1/x.wav"  # another organization's file
+DRAFT_AMBIENT = {"enabled": True, "storage_key": DRAFT_KEY}
+PINNED_AMBIENT = {"enabled": True, "storage_key": PINNED_KEY}
+FOREIGN_AMBIENT = {"enabled": True, "storage_key": FOREIGN_KEY, "storage_backend": "s3"}
+WITHOUT_FOREIGN_KEY = {"enabled": True}
 
 
 def _stub_db(monkeypatch):
@@ -103,6 +109,63 @@ async def test_telephony_transport_gets_pinned_ambient_noise(monkeypatch):
 
     transport_factory.assert_awaited_once()
     assert transport_factory.await_args.kwargs["ambient_noise_config"] == PINNED_AMBIENT
+
+
+@pytest.mark.asyncio
+async def test_webrtc_transport_drops_ambient_noise_key_of_another_org(monkeypatch):
+    _, workflow_run = _stub_db(monkeypatch)
+    workflow_run.definition.workflow_configurations = {
+        "ambient_noise_configuration": FOREIGN_AMBIENT
+    }
+    create_transport = AsyncMock(return_value=object())
+    monkeypatch.setattr(
+        run_pipeline_module, "create_webrtc_transport", create_transport
+    )
+    monkeypatch.setattr(run_pipeline_module, "_run_pipeline_impl", AsyncMock())
+
+    with _patch_effective_config():
+        await run_pipeline_module._run_pipeline_smallwebrtc_impl(
+            webrtc_connection=object(),
+            workflow_id=1,
+            workflow_run_id=42,
+            user_id=7,
+        )
+
+    assert create_transport.await_args.args[3] == WITHOUT_FOREIGN_KEY
+
+
+@pytest.mark.asyncio
+async def test_telephony_transport_drops_ambient_noise_key_of_another_org(monkeypatch):
+    _, workflow_run = _stub_db(monkeypatch)
+    workflow_run.definition.workflow_configurations = {
+        "ambient_noise_configuration": FOREIGN_AMBIENT
+    }
+    transport_factory = AsyncMock(return_value=object())
+    monkeypatch.setattr(
+        run_pipeline_module.telephony_registry,
+        "get",
+        lambda name: SimpleNamespace(transport_factory=transport_factory),
+    )
+    monkeypatch.setattr(
+        run_pipeline_module, "create_audio_config", lambda provider: object()
+    )
+    monkeypatch.setattr(run_pipeline_module, "_run_pipeline_impl", AsyncMock())
+
+    with _patch_effective_config():
+        await run_pipeline_module._run_pipeline_telephony_impl(
+            websocket=object(),
+            provider_name="twilio",
+            workflow_id=1,
+            workflow_run_id=42,
+            organization_id=5,
+            call_id="CA123",
+            transport_kwargs={},
+        )
+
+    assert (
+        transport_factory.await_args.kwargs["ambient_noise_config"]
+        == WITHOUT_FOREIGN_KEY
+    )
 
 
 @pytest.mark.asyncio
