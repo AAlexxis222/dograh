@@ -1,6 +1,7 @@
 """A presigned storage URL is a credential: a failed CSV download never logs or returns it (VOZ-N0-47)."""
 
 import csv as stdlib_csv
+import gzip
 import logging
 from contextlib import contextmanager
 from io import StringIO
@@ -97,6 +98,25 @@ CAP = 64
 CHUNK = 16
 
 
+class _StoredObject(httpx.AsyncByteStream):
+    """An object served as a real transport serves it: raw and streamed, never pre-read.
+
+    httpx.Response(content=...) reads its body at construction, which a real transport never does.
+    """
+
+    def __init__(self, body: bytes):
+        self.chunks = [body[i : i + CHUNK] for i in range(0, len(body), CHUNK)]
+        self.pulled = 0
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            self.pulled += 1
+            yield chunk
+
+    def serve(self, headers: dict[str, str] | None = None):
+        return lambda request: httpx.Response(200, headers=headers, stream=self)
+
+
 def _oversized_object(pulled: list[int]):
     """A 10 KB object streamed in 16-byte chunks with no Content-Length; records each chunk pulled."""
 
@@ -134,10 +154,33 @@ async def test_a_csv_at_the_cap_is_parsed(monkeypatch):
     text = header + row + "x" * (CAP - len((header + row).encode()) - 1) + "\n"
     body = text.encode("utf-8")
     assert len(body) == CAP and len(body) > len(text)  # exactly at the cap, multi-byte
-    with storage_serving(lambda request: httpx.Response(200, content=body)):
+    with storage_serving(_StoredObject(body).serve()):
         rows = await CSVSyncService()._fetch_csv_data("campaigns/7/contacts.csv", 7)
     assert rows == list(stdlib_csv.reader(StringIO(text)))
     assert rows[1][0] == "José"
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "gzip, gzip"], ids=["gzip", "gzip-gzip"])
+async def test_a_compressed_csv_is_refused_before_its_body_is_read(encoding):
+    # httpx would decode a stored Content-Encoding whole, read by read, before any cap check.
+    body = b"name,phone\nJose,+34600000000\n"
+    for _ in encoding.split(","):
+        body = gzip.compress(body)
+    stored = _StoredObject(body)
+    with (
+        storage_serving(stored.serve({"Content-Encoding": encoding})),
+        pytest.raises(ValueError) as raised,
+    ):
+        await CSVSyncService()._fetch_csv_data("campaigns/7/contacts.csv", 7)
+    assert str(raised.value) == "CSV file must be uploaded uncompressed"
+    assert stored.pulled == 0
+
+
+async def test_an_identity_encoded_csv_is_parsed():
+    stored = _StoredObject(b"name,phone\nJose,+34600000000\n")
+    with storage_serving(stored.serve({"Content-Encoding": "identity"})):
+        rows = await CSVSyncService()._fetch_csv_data("campaigns/7/contacts.csv", 7)
+    assert rows == [["name", "phone"], ["Jose", "+34600000000"]]
 
 
 async def test_validate_source_reports_an_oversized_csv_as_invalid(monkeypatch):
