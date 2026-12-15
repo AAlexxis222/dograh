@@ -3,7 +3,7 @@
 import csv as stdlib_csv
 import gzip
 import logging
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from io import StringIO
 from unittest.mock import AsyncMock, patch
 
@@ -107,11 +107,15 @@ class _StoredObject(httpx.AsyncByteStream):
     def __init__(self, body: bytes):
         self.chunks = [body[i : i + CHUNK] for i in range(0, len(body), CHUNK)]
         self.pulled = 0
+        self.closed = False
 
     async def __aiter__(self):
         for chunk in self.chunks:
             self.pulled += 1
             yield chunk
+
+    async def aclose(self):
+        self.closed = True
 
     def serve(self, headers: dict[str, str] | None = None):
         return lambda request: httpx.Response(200, headers=headers, stream=self)
@@ -181,6 +185,15 @@ async def test_an_identity_encoded_csv_is_parsed():
     with storage_serving(stored.serve({"Content-Encoding": "identity"})):
         rows = await CSVSyncService()._fetch_csv_data("campaigns/7/contacts.csv", 7)
     assert rows == [["name", "phone"], ["Jose", "+34600000000"]]
+
+
+@pytest.mark.parametrize("size", [CAP, CAP + 1], ids=["read", "refused"])
+async def test_the_streamed_response_is_closed_after_the_read(monkeypatch, size):
+    monkeypatch.setattr(csv_module, "MAX_CAMPAIGN_CSV_BYTES", CAP)
+    stored = _StoredObject(b"x" * size)
+    with storage_serving(stored.serve()), suppress(ValueError):
+        await CSVSyncService()._fetch_csv_data("campaigns/7/contacts.csv", 7)
+    assert stored.closed
 
 
 async def test_validate_source_reports_an_oversized_csv_as_invalid(monkeypatch):
