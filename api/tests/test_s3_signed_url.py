@@ -29,6 +29,7 @@ def test_legacy_recording_keys_do_not_fall_through_to_org_scoped_auth():
     assert _extract_org_id_from_key("recordings/1855.wav") is None
     assert _extract_org_id_from_key("recordings/1855/other.wav") is None
     assert _extract_org_id_from_key("recordings/1855/user.wav/nested") is None
+    assert _extract_org_id_from_key("recordings/42/noveum/user/abc.wav") is None
 
 
 def test_known_org_scoped_keys_extract_org_id():

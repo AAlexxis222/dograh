@@ -13,6 +13,7 @@ from api.errors.knob_refusal import KnobRefusal
 from api.services.auth.depends import get_user
 from api.services.runtime.durations import SIGNED_URL_MAX_S
 from api.services.storage import get_storage_for_backend, storage_for, storage_fs
+from api.utils.storage_keys import ORG_RECORDING_KEY as _ORG_RECORDING_KEY
 
 
 class S3SignedUrlResponse(TypedDict):
@@ -44,9 +45,8 @@ router = APIRouter(prefix="/s3", tags=["s3"])
 
 ORG_SCOPED_STORAGE_PREFIXES = ("campaigns", "knowledge_base")
 
-# recordings/{org_id}/{recording_id}/{file}. Split run artifacts (recordings/{run_id}/user.wav)
-# lack the extra segment, so they never match.
-_ORG_RECORDING_KEY = re.compile(r"recordings/(\d+)/([a-zA-Z0-9_-]+)/.+")
+# recordings/{org_id}/{recording_id}/{file}: the shared pattern. Run artifacts
+# (recordings/{run_id}/user.wav, recordings/{run_id}/noveum/...) never match it.
 
 # B0-28 refusal of a storage_backend that disagrees with the file's record (R3: KnobRefusal).
 _BACKEND_MISMATCH = KnobRefusal(
