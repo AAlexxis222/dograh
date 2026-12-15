@@ -7,11 +7,15 @@ Pure: imports no storage.
 import re
 from typing import NamedTuple
 
-# recordings/{org_id}/{recording_id}/{file}. The file is one segment, so run artifacts
-# (recordings/{run_id}/user.wav, recordings/{run_id}/noveum/{kind}/{uuid}.wav) never match.
+# recordings/{org_id}/{recording_id}/{file}. The file may span segments, as in rows
+# written before uploads were sanitised and in the older
+# recordings/{org_id}/{workflow_id}/{recording_id}/{file} form (there the first id
+# segment is the workflow id). Run artifacts never match: recordings/{run_id}/user.wav
+# has no file segment, and the Noveum family recordings/{run_id}/noveum/... is
+# excluded by name.
 _ORG_RECORDING_KEY = re.compile(
-    r"recordings/(?P<org_id>\d+)/(?P<recording_id>[a-zA-Z0-9_-]+)"
-    r"/(?P<filename>[^/]+)"
+    r"recordings/(?P<org_id>\d+)/(?!noveum/)(?P<recording_id>[a-zA-Z0-9_-]+)"
+    r"/(?P<filename>.+)"
 )
 
 
