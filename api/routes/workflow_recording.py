@@ -1,5 +1,6 @@
 """API routes for workflow recording operations."""
 
+import re
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -23,6 +24,7 @@ from api.sdk_expose import sdk_expose
 from api.services.auth.depends import get_user
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.storage import storage_fs
+from api.utils.storage_keys import is_org_recording_key
 
 router = APIRouter(prefix="/workflow-recordings", tags=["workflow-recordings"])
 
@@ -75,10 +77,10 @@ async def get_upload_urls(
                 user.selected_organization_id
             )
 
+            # One path segment, so the key always matches the shared recording-key pattern.
+            filename = re.sub(r"[^a-zA-Z0-9._-]", "_", fd.filename)
             storage_key = (
-                f"recordings/{user.selected_organization_id}"
-                f"/{recording_id}"
-                f"/{fd.filename}"
+                f"recordings/{user.selected_organization_id}/{recording_id}/{filename}"
             )
 
             upload_url = await storage_fs.aget_presigned_put_url(
@@ -129,6 +131,17 @@ async def create_recordings(
 ):
     """Create one or more recording records after audio files have been uploaded."""
     try:
+        # Every key is checked before any row is created: a client-sent key is only
+        # accepted under the caller's own organization.
+        for rec_req in request.recordings:
+            if not is_org_recording_key(
+                rec_req.storage_key, user.selected_organization_id
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Recording file does not belong to your organization",
+                )
+
         backend = StorageBackend.get_current_backend()
         results = []
 
