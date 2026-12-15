@@ -19,9 +19,20 @@ MAX_CAMPAIGN_CSV_BYTES = 10_485_760  # same limit as PresignedUploadUrlRequest.f
 
 
 async def _read_capped(response: httpx.Response, file_key: str) -> bytearray:
-    """Read the body, refusing it once it passes MAX_CAMPAIGN_CSV_BYTES (never loaded whole)."""
+    """Read the body as stored, refusing it once it passes MAX_CAMPAIGN_CSV_BYTES (never loaded whole)."""
+    # httpx decodes each raw read whole, per Content-Encoding token, before any cap could
+    # see it: refuse an encoded object and read raw bytes, so httpx decodes nothing.
+    encodings = {
+        value.strip().lower()
+        for value in response.headers.get_list("content-encoding", split_commas=True)
+    }
+    if encodings - {"identity"}:
+        logger.warning(
+            f"CSV file {file_key} is stored with Content-Encoding {response.headers['content-encoding']!r}"
+        )
+        raise ValueError("CSV file must be uploaded uncompressed")
     body = bytearray()
-    async for chunk in response.aiter_bytes():
+    async for chunk in response.aiter_raw():
         body.extend(chunk)
         if len(body) > MAX_CAMPAIGN_CSV_BYTES:
             logger.warning(
