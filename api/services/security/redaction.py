@@ -16,12 +16,25 @@ from api.services.security import credential_box
 
 _PHONE = "<redacted:phone>"
 
+# The media socket's capability token as api.services.telephony.ws_auth.build_media_ws_url
+# writes it: the fourth path segment after the socket path (three ids, then the token).
+# Needing all four keeps the legacy three-segment URL and ``/ws/ari?...`` out of it. A
+# backslash ends a segment so the quotes of a JSON-escaped document (``\"``) delimit it
+# too. It spells the path itself because importing the telephony package here is a
+# cycle (its providers import mask_phone); a test pins it to the URL ws_auth builds.
+MEDIA_PATH_TOKEN_IN_TEXT = re.compile(
+    r"(/api/v1/telephony/ws(?:/[^/\s\"'<>\\]+){3}/)[^/\s\"'&<>?\\]+"
+)
+
 # (needles, pattern, replacement). ``needles`` are lowercase substrings, at least
 # one of which must be in the casefolded text for the pattern to run: a regex
 # scan costs ~10us a line and almost no log line carries a phone or a URL
 # credential, so the substring test (memchr-fast) is what keeps this off the
 # call loop's budget. Each needle set is a necessary condition for its pattern.
 _PATTERNS = [
+    # First: the Spanish-phone pattern below rewrites a 9-digit id starting 6-9
+    # into a marker no id segment matches, which would leave the token in clear.
+    (("/telephony/ws/",), MEDIA_PATH_TOKEN_IN_TEXT, r"\1[REDACTED]"),
     # Userinfo of a URL with ANY scheme (postgresql+asyncpg://u:p@, redis://:p@).
     # redact_credentials already covers http(s)/ws(s); this covers the rest.
     (

@@ -33,6 +33,7 @@ import re
 from loguru import logger
 
 from api import constants
+from api.services.security.redaction import MEDIA_PATH_TOKEN_IN_TEXT
 
 _WS_PATH = "/api/v1/telephony/ws"
 
@@ -251,23 +252,16 @@ def build_media_ws_url(
 # Twilio ``<Connect action>`` token.
 _TOKEN_IN_TEXT = re.compile(r"(token=|(?<=[?&])t=)[^\s\"'&<>]+")
 
-# The carrier form: the token is the fourth path segment after the media socket
-# path (three id segments, then the token). Needing all four keeps the legacy
-# three-segment URL and ``/ws/ari?...`` out of it. A backslash ends a segment so
-# the quotes of a JSON-escaped document (``\"``) delimit it too.
-_PATH_TOKEN_IN_TEXT = re.compile(
-    rf"({re.escape(_WS_PATH)}(?:/[^/\s\"'<>\\]+){{3}}/)[^/\s\"'&<>?\\]+"
-)
-
 
 def redact_token(text: str) -> str:
     """Mask the media socket token in *text* so it is safe to log.
 
     Covers the query form (``token=…``, a ``?t=…`` action token) and the path
-    form (the trailing segment of the media socket URL). nginx and carrier-side
-    logs are outside our reach and still see the full URL.
+    form (the trailing segment of the media socket URL, with the pattern the log
+    sink also applies to every record). nginx and carrier-side logs are outside
+    our reach and still see the full URL.
     """
-    return _PATH_TOKEN_IN_TEXT.sub(
+    return MEDIA_PATH_TOKEN_IN_TEXT.sub(
         r"\1[REDACTED]", _TOKEN_IN_TEXT.sub(r"\1[REDACTED]", text)
     )
 
