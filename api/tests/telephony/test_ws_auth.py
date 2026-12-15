@@ -11,12 +11,16 @@ site, and what the log redaction does and no longer does.
 import importlib
 import json
 import pathlib
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from api import constants
 from api.services.telephony import ws_auth
+from api.services.telephony.providers.cloudonix import provider as cloudonix_module
+from api.services.telephony.providers.cloudonix.provider import CloudonixProvider
+from api.services.telephony.providers.twilio import provider as twilio_module
+from api.services.telephony.providers.twilio.provider import TwilioProvider
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 
@@ -425,6 +429,68 @@ def test_path_form_token_is_logged_not_masked(secret):
 def test_redact_token_is_a_noop_without_a_token(no_secret):
     url = ws_auth.build_media_ws_url("wss://api.test", 7, 3, 42)
     assert ws_auth.redact_token(f'<Stream url="{url}"/>') == f'<Stream url="{url}"/>'
+
+
+# --------------------------------------------------------------------------
+# Log sinks — the lines that write the media socket URL must not carry the
+# path-form token, while the document the carrier receives still does.
+# --------------------------------------------------------------------------
+
+_MASKED_PATH = "/api/v1/telephony/ws/7/3/42/[REDACTED]"
+
+
+def _capture_info(monkeypatch, module):
+    logged = []
+    monkeypatch.setattr(
+        module,
+        "logger",
+        MagicMock(info=lambda msg, *a, **k: logged.append(msg)),
+    )
+    return logged
+
+
+async def test_twilio_twiml_log_line_masks_the_media_token(secret, monkeypatch):
+    monkeypatch.setattr(
+        twilio_module,
+        "get_backend_endpoints",
+        AsyncMock(return_value=("https://api.test", "wss://api.test")),
+    )
+    logged = _capture_info(monkeypatch, twilio_module)
+    twilio = TwilioProvider(
+        {"account_sid": "AC123", "auth_token": "t", "from_numbers": ["+15551230002"]}
+    )
+
+    twiml = await twilio.get_webhook_response(7, 3, 42)
+
+    token = ws_auth.mint_ws_token(7, 3, 42)
+    assert token not in "".join(logged)
+    assert _MASKED_PATH in "".join(logged)
+    assert token in twiml
+
+
+async def test_cloudonix_inbound_cxml_log_line_masks_the_media_token(
+    secret, monkeypatch
+):
+    logged = _capture_info(monkeypatch, cloudonix_module)
+    provider = CloudonixProvider(
+        {
+            "bearer_token": "b" * 16,
+            "domain_id": "acme.cloudonix.net",
+            "from_numbers": ["+15551230002"],
+        }
+    )
+
+    response = await provider.start_inbound_stream(
+        websocket_url=ws_auth.build_media_ws_url("wss://api.test", 7, 3, 42),
+        workflow_run_id=42,
+        normalized_data=None,
+        backend_endpoint="https://api.test",
+    )
+
+    token = ws_auth.mint_ws_token(7, 3, 42)
+    assert token not in "".join(logged)
+    assert _MASKED_PATH in "".join(logged)
+    assert token in response.body.decode()
 
 
 # --------------------------------------------------------------------------
