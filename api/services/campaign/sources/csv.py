@@ -1,6 +1,7 @@
 import csv
 import hashlib
 from io import StringIO
+from itertools import islice
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -16,6 +17,8 @@ from api.services.storage import storage_fs
 from api.utils.storage_keys import is_under_org_prefix
 
 MAX_CAMPAIGN_CSV_BYTES = 10_485_760  # same limit as PresignedUploadUrlRequest.file_size
+# Memory bound on parsed rows, not a product limit: a contact row needs about 10 bytes.
+MAX_CAMPAIGN_CSV_ROWS = MAX_CAMPAIGN_CSV_BYTES // 10
 
 
 async def _read_capped(response: httpx.Response, file_key: str) -> bytearray:
@@ -213,7 +216,10 @@ class CSVSyncService(CampaignSourceSyncService):
         try:
             csv_file = StringIO(csv_content)
             reader = csv.reader(csv_file)
-            return list(reader)
+            rows = list(islice(reader, MAX_CAMPAIGN_CSV_ROWS + 1))
         except Exception as e:
             logger.error(f"Failed to parse CSV: {e}")
             raise ValueError(f"Invalid CSV format: {str(e)}")
+        if len(rows) > MAX_CAMPAIGN_CSV_ROWS:
+            raise ValueError(f"CSV file has more than {MAX_CAMPAIGN_CSV_ROWS} rows")
+        return rows
