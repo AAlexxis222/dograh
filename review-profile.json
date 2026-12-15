@@ -33,8 +33,10 @@
     "api/services/security/egress_guard.py",
     "api/services/security/egress_flag.py",
     "api/services/security/redaction.py",
+    "api/services/security/sentry_scrub.py",
     "api/services/security/credential_box.py",
     "api/logging_config.py",
+    "api/services/observability/route_template.py",
     "api/errors/failure.py"
   ]
 }
