@@ -18,6 +18,21 @@ from api.utils.storage_keys import is_under_org_prefix
 MAX_CAMPAIGN_CSV_BYTES = 10_485_760  # same limit as PresignedUploadUrlRequest.file_size
 
 
+async def _read_capped(response: httpx.Response, file_key: str) -> bytearray:
+    """Read the body, refusing it once it passes MAX_CAMPAIGN_CSV_BYTES (never loaded whole)."""
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        body.extend(chunk)
+        if len(body) > MAX_CAMPAIGN_CSV_BYTES:
+            logger.warning(
+                f"CSV file {file_key} exceeds the {MAX_CAMPAIGN_CSV_BYTES} byte limit"
+            )
+            raise ValueError(
+                f"CSV file is larger than the {MAX_CAMPAIGN_CSV_BYTES // 1048576} MB limit"
+            )
+    return body
+
+
 class CSVSyncService(CampaignSourceSyncService):
     """Implementation for CSV file synchronization"""
 
@@ -73,16 +88,7 @@ class CSVSyncService(CampaignSourceSyncService):
             try:
                 async with client.stream("GET", signed_url) as response:
                     response.raise_for_status()
-                    body = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        body.extend(chunk)
-                        if len(body) > MAX_CAMPAIGN_CSV_BYTES:
-                            logger.warning(
-                                f"CSV file {file_key} exceeds the {MAX_CAMPAIGN_CSV_BYTES} byte limit"
-                            )
-                            raise ValueError(
-                                f"CSV file is larger than the {MAX_CAMPAIGN_CSV_BYTES // 1048576} MB limit"
-                            )
+                    body = await _read_capped(response, file_key)
                     csv_content = body.decode(
                         response.encoding or "utf-8", errors="replace"
                     )
