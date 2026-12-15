@@ -9,8 +9,10 @@ from pydantic import BaseModel, Field
 
 from api.db import db_client
 from api.enums import StorageBackend
+from api.errors.knob_refusal import KnobRefusal
 from api.services.auth.depends import get_user
-from api.services.storage import get_storage_for_backend, storage_fs
+from api.services.runtime.durations import SIGNED_URL_MAX_S
+from api.services.storage import get_storage_for_backend, storage_for, storage_fs
 
 
 class S3SignedUrlResponse(TypedDict):
@@ -42,6 +44,18 @@ router = APIRouter(prefix="/s3", tags=["s3"])
 
 ORG_SCOPED_STORAGE_PREFIXES = ("campaigns", "knowledge_base")
 
+# recordings/{org_id}/{recording_id}/{file}. Split run artifacts (recordings/{run_id}/user.wav)
+# lack the extra segment, so they never match.
+_ORG_RECORDING_KEY = re.compile(r"recordings/(\d+)/([a-zA-Z0-9_-]+)/.+")
+
+# B0-28 refusal of a storage_backend that disagrees with the file's record (R3: KnobRefusal).
+_BACKEND_MISMATCH = KnobRefusal(
+    code="storage_backend_mismatch",
+    where="GET /s3/signed-url",
+    reason="storage_backend names a backend this file was not stored on",
+    hint="omit storage_backend: the URL is signed on the backend recorded for the file",
+)
+
 
 def _extract_org_id_from_key(key: str) -> Optional[int]:
     """Try to extract an organization ID from a storage key.
@@ -59,7 +73,7 @@ def _extract_org_id_from_key(key: str) -> Optional[int]:
         and parts[1].isdigit()
     ):
         return int(parts[1])
-    recording_match = re.fullmatch(r"recordings/(\d+)/[a-zA-Z0-9_-]+/.+", key)
+    recording_match = _ORG_RECORDING_KEY.fullmatch(key)
     if recording_match:
         return int(recording_match.group(1))
     return None
@@ -167,6 +181,25 @@ async def _authorize_and_get_workflow_run(run_id: Optional[int], user) -> Option
     return workflow_run
 
 
+async def _recorded_backend(key: str, workflow_run: Optional[Any]) -> str:
+    """The backend the file was written to, never one the request names.
+
+    The run's for run artifacts, the recording row's for org recordings, and the current
+    backend for the rest (campaign and knowledge-base keys are always written by storage_fs).
+    """
+    run_backend = getattr(workflow_run, "storage_backend", None)
+    if run_backend:
+        return run_backend
+    match = _ORG_RECORDING_KEY.fullmatch(key)
+    if match:
+        recording = await db_client.get_recording_by_recording_id(
+            match.group(2), int(match.group(1))
+        )
+        if recording is not None:
+            return recording.storage_backend
+    return StorageBackend.get_current_backend().value
+
+
 @router.get(
     "/signed-url",
     response_model=S3SignedUrlResponse,
@@ -195,6 +228,8 @@ async def get_signed_url(
       are authorized via the workflow run they belong to.
     * Superusers can request any key.
     """
+    # One cap for every presigned storage URL the API hands out (the public link redirect uses it too).
+    expires_in = max(1, min(SIGNED_URL_MAX_S, expires_in))
 
     # ------------------------------------------------------------------
     # 1. Authorize
@@ -214,23 +249,24 @@ async def get_signed_url(
         workflow_run = await _authorize_and_get_workflow_run(run_id, user)
 
     # ------------------------------------------------------------------
-    # 2. Resolve storage backend
+    # 2. Resolve storage backend: the one recorded for the file
+    # ------------------------------------------------------------------
+    recorded = await _recorded_backend(key, workflow_run)
+    if storage_backend and storage_backend != recorded:
+        raise HTTPException(status_code=400, detail=_BACKEND_MISMATCH.as_detail())
+    try:
+        storage = storage_for(recorded)
+    except ValueError as exc:
+        # A configuration minio-py or the builder rejects, e.g. a bucket-style AWS host.
+        logger.error(
+            f"Could not build the {recorded} storage to sign a URL: {type(exc).__name__}"
+        )
+        raise HTTPException(status_code=500, detail="Failed to generate signed URL")
+
+    # ------------------------------------------------------------------
+    # 3. Generate the signed URL
     # ------------------------------------------------------------------
     try:
-        if storage_backend:
-            storage = get_storage_for_backend(storage_backend)
-        elif (
-            workflow_run
-            and hasattr(workflow_run, "storage_backend")
-            and workflow_run.storage_backend
-        ):
-            storage = get_storage_for_backend(workflow_run.storage_backend)
-        else:
-            storage = storage_fs
-
-        # ------------------------------------------------------------------
-        # 3. Generate the signed URL
-        # ------------------------------------------------------------------
         url = await storage.aget_signed_url(
             key, expiration=expires_in, force_inline=inline
         )

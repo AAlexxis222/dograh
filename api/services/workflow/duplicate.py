@@ -7,8 +7,7 @@ import uuid
 from loguru import logger
 
 from api.db import db_client
-from api.enums import StorageBackend
-from api.services.storage import get_storage_for_backend, storage_fs
+from api.services.storage import storage_for
 
 
 def _extract_trigger_paths(workflow_definition: dict) -> list[str]:
@@ -153,10 +152,4 @@ async def _copy_storage_object(
     source_key: str, dest_key: str, storage_backend: str
 ) -> bool:
     """Copy a file in storage, resolving the correct backend. Returns True on success."""
-    current_backend = StorageBackend.get_current_backend()
-    fs = (
-        storage_fs
-        if storage_backend == current_backend.value
-        else get_storage_for_backend(storage_backend)
-    )
-    return await fs.acopy_file(source_key, dest_key)
+    return await storage_for(storage_backend).acopy_file(source_key, dest_key)

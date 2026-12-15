@@ -124,7 +124,7 @@ def test_privacy_and_security_env(cfg):
 
 
 def test_recordings_go_to_s3_not_minio(cfg):
-    # The MinIO bucket carries an anonymous read/write policy (api/services/filesystem/minio.py).
+    # A cell keeps recordings in S3, never in the bundled MinIO.
     env = cfg["api"]["environment"]
     assert env["ENABLE_AWS_S3"] == "true"
     assert env["S3_BUCKET"] and env["S3_REGION"]

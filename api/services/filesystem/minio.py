@@ -1,7 +1,8 @@
 import asyncio
 import io
-import json
+from datetime import timedelta
 from typing import Any, Dict, Optional
+from urllib.parse import urlsplit
 
 from loguru import logger
 from minio import Minio
@@ -9,15 +10,20 @@ from minio.error import S3Error
 
 from .base import AsyncReadable, BaseFileSystem
 
+# Buckets whose policy this process may not delete (AccessDenied): each one is warned about once.
+_POLICY_NOT_CHECKED_WARNED: set[str] = set()
+
 
 class MinioFileSystem(BaseFileSystem):
     """MinIO implementation of the filesystem interface for OSS users.
 
-    Two endpoints, two different purposes:
-    - endpoint (host:port) + secure (bool): used by the MinIO SDK for
-      container-to-container calls. The SDK requires these split.
-    - public_endpoint (full URL, e.g. "https://example.com"): used verbatim
-      when building URLs that browsers will fetch. Required.
+    The bucket is private: it carries no bucket policy, and every URL handed out is
+    presigned for the host that will send it.
+    - endpoint (host:port) + secure (bool): the SDK's container-to-container address,
+      also used to sign URLs for internal callers.
+    - public_endpoint (an origin, e.g. "https://example.com"): the address browsers use.
+      The proxy in front of MinIO must pass that Host header through unchanged, or the
+      signature does not match.
     """
 
     def __init__(
@@ -28,6 +34,7 @@ class MinioFileSystem(BaseFileSystem):
         bucket_name: str = "voice-audio",
         secure: bool = False,
         public_endpoint: Optional[str] = None,
+        region: str = "us-east-1",
     ):
         if not public_endpoint:
             raise ValueError(
@@ -42,53 +49,106 @@ class MinioFileSystem(BaseFileSystem):
                 f"MINIO_PUBLIC_ENDPOINT must include a scheme (http:// or https://), got: {public_endpoint!r}"
             )
 
-        self.bucket_name = bucket_name
-        self.endpoint = endpoint
-        self.public_endpoint = public_endpoint.rstrip("/")
-        self.secure = secure
-        self.access_key = access_key
-        self.secret_key = secret_key
+        public = urlsplit(public_endpoint)
+        if (
+            public.path.strip("/")
+            or public.query
+            or public.fragment
+            or public.username is not None
+            or public.password is not None
+        ):
+            raise ValueError(
+                "code=minio_public_endpoint_not_origin where=MinioFileSystem.__init__ "
+                f"reason=MINIO_PUBLIC_ENDPOINT {public_endpoint!r} has a path, query, fragment "
+                "or userinfo, and URLs are signed for scheme://host[:port] only "
+                "hint=set MINIO_PUBLIC_ENDPOINT to the origin browsers use; the proxy serves the "
+                "bucket at /<bucket>/ on that origin"
+            )
 
+        self.bucket_name = bucket_name
         # Client for internal operations (uploads, etc.)
         self.client = Minio(
             endpoint, access_key=access_key, secret_key=secret_key, secure=secure
         )
+        # Signers only: with the region given (the server's MINIO_SITE_REGION, MinIO's default
+        # us-east-1), presigning makes no request for the bucket's location.
+        # The signature covers the host as written, and browsers send it lowercase.
+        self._public_signer = Minio(
+            public.netloc.lower(),
+            access_key=access_key,
+            secret_key=secret_key,
+            secure=public.scheme == "https",
+            region=region,
+        )
+        self._internal_signer = Minio(
+            endpoint,
+            access_key=access_key,
+            secret_key=secret_key,
+            secure=secure,
+            region=region,
+        )
+        self._make_private()
 
-        # Ensure bucket exists and configure anonymous access (using internal client)
+    def _make_private(self) -> None:
+        """Create the bucket if missing and remove any bucket policy.
+
+        Older versions set an anonymous read/write/list policy on every start; removing it
+        here closes an upgraded deployment without a manual step. Never raises: no URL
+        depends on a policy, and an unreachable MinIO (CI, a slow start) must not stop the API.
+        """
         try:
-            if not self.client.bucket_exists(self.bucket_name):
-                self.client.make_bucket(self.bucket_name)
-
-            # Set public read/write policy for local development
-            # This allows:
-            # 1. Anonymous downloads (s3:GetObject)
-            # 2. Anonymous uploads (s3:PutObject) - bypasses presigned URL signature issues
-            # 3. List bucket contents (s3:ListBucket) for debugging
-            # Note: This is set on every initialization to ensure policy is correct
-            # WARNING: Only use in local development, not production!
-            policy = {
-                "Version": "2012-10-17",
-                "Statement": [
-                    {
-                        "Effect": "Allow",
-                        "Principal": {"AWS": "*"},
-                        "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
-                        "Resource": [f"arn:aws:s3:::{self.bucket_name}/*"],
-                    },
-                    {
-                        "Effect": "Allow",
-                        "Principal": {"AWS": "*"},
-                        "Action": ["s3:ListBucket"],
-                        "Resource": [f"arn:aws:s3:::{self.bucket_name}"],
-                    },
-                ],
-            }
-
-            self.client.set_bucket_policy(self.bucket_name, json.dumps(policy))
+            self._ensure_bucket()
+            self.client.delete_bucket_policy(self.bucket_name)
         except Exception as e:
-            # Bucket might already exist or we might be in a restricted environment
-            logger.debug(f"Bucket setup note: {e}")
-            pass
+            code = e.code if isinstance(e, S3Error) else None
+            if code == "NoSuchBucketPolicy":
+                # Some MinIO versions answer a delete without a policy with this code.
+                return
+            if code == "AccessDenied":
+                # Least-privilege credentials: denied on the bucket check (no s3:ListBucket)
+                # or on the policy removal.
+                self._warn_policy_not_checked()
+                return
+            self._log_policy_not_removed(e)
+
+    def _ensure_bucket(self) -> None:
+        """Create the bucket if missing; one another process created meanwhile counts as present."""
+        if self.client.bucket_exists(self.bucket_name):
+            return
+        try:
+            self.client.make_bucket(self.bucket_name)
+        except S3Error as e:
+            if e.code not in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"):
+                raise
+
+    def _warn_policy_not_checked(self) -> None:
+        """Credentials that may not check the bucket or delete its policy: once per process."""
+        if self.bucket_name in _POLICY_NOT_CHECKED_WARNED:
+            return
+        _POLICY_NOT_CHECKED_WARNED.add(self.bucket_name)
+        logger.warning(
+            "code=minio_bucket_policy_not_checked where=MinioFileSystem.__init__ "
+            "reason=MINIO_ACCESS_KEY may not check bucket {} or delete its policy "
+            "(AccessDenied), so "
+            "whether it still carries the anonymous policy of older versions is unknown "
+            "hint=check it with 'mc anonymous get <alias>/{}' and remove it with "
+            "'mc anonymous set none <alias>/{}'; this is written once per process",
+            self.bucket_name,
+            self.bucket_name,
+            self.bucket_name,
+        )
+
+    def _log_policy_not_removed(self, error: Exception) -> None:
+        logger.error(
+            "code=minio_bucket_policy_not_removed where=MinioFileSystem.__init__ "
+            "reason=could not confirm that bucket {} has no policy ({}) "
+            "hint=check that MinIO is reachable and MINIO_ACCESS_KEY may delete bucket "
+            "policies, or run 'mc anonymous set none <alias>/{}'; it is retried each "
+            "time the MinIO storage is built",
+            self.bucket_name,
+            type(error).__name__,
+            self.bucket_name,
+        )
 
     async def acreate_file(self, file_path: str, content: AsyncReadable) -> bool:
         try:
@@ -126,13 +186,12 @@ class MinioFileSystem(BaseFileSystem):
         force_inline: bool = False,
         use_internal_endpoint: bool = False,
     ) -> Optional[str]:
+        """Presigned GET URL. force_inline is not applied: the stored content type decides."""
+        signer = self._internal_signer if use_internal_endpoint else self._public_signer
         try:
-            if use_internal_endpoint:
-                protocol = "https" if self.secure else "http"
-                base = f"{protocol}://{self.endpoint}"
-            else:
-                base = self.public_endpoint
-            return f"{base}/{self.bucket_name}/{file_path}"
+            return signer.presigned_get_object(
+                self.bucket_name, file_path, expires=timedelta(seconds=expiration)
+            )
         except Exception as e:
             logger.error(f"Error generating MinIO URL: {e}")
             return None
@@ -163,19 +222,15 @@ class MinioFileSystem(BaseFileSystem):
         content_type: str = "text/csv",
         max_size: int = 10_485_760,
     ) -> Optional[str]:
-        """Generate an unsigned URL for direct file upload.
+        """Presigned PUT URL for a direct upload from the browser.
 
-        For local MinIO development with anonymous upload enabled, we return
-        a simple unsigned URL instead of a presigned URL. This avoids signature
-        mismatch issues when the internal endpoint (minio:9000) differs from
-        the public endpoint (localhost:9000).
-
-        The bucket policy allows anonymous s3:PutObject, so no signature is needed.
+        MinIO's presigned PUT binds the key and the expiry only: content_type and max_size are
+        not part of the signature.
         """
         try:
-            url = f"{self.public_endpoint}/{self.bucket_name}/{file_path}"
-            logger.debug(f"Generated unsigned upload URL: {url}")
-            return url
+            return self._public_signer.presigned_put_object(
+                self.bucket_name, file_path, expires=timedelta(seconds=expiration)
+            )
         except Exception as e:
             logger.error(f"Error generating MinIO upload URL: {e}")
             return None

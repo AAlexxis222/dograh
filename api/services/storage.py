@@ -7,6 +7,7 @@ from api.constants import (
     MINIO_BUCKET,
     MINIO_ENDPOINT,
     MINIO_PUBLIC_ENDPOINT,
+    MINIO_REGION,
     MINIO_SECRET_KEY,
     MINIO_SECURE,
     S3_ADDRESSING_STYLE,
@@ -47,6 +48,7 @@ def get_storage_for_backend(backend: str) -> BaseFileSystem:
             bucket_name=MINIO_BUCKET,
             secure=MINIO_SECURE,
             public_endpoint=MINIO_PUBLIC_ENDPOINT,
+            region=MINIO_REGION,
         )
 
     # Code 1: AWS S3 implementation (cloud deployments)
@@ -95,6 +97,16 @@ else:
         f"Initializing storage backend: {_backend.name} (value: {_backend.value}, ENABLE_AWS_S3={ENABLE_AWS_S3})"
     )
     storage_fs = get_storage_for_backend(_backend.value)
+
+
+def storage_for(backend: str) -> BaseFileSystem:
+    """The storage that serves files recorded under `backend`.
+
+    The shared storage_fs for the current backend, a new instance for any other.
+    """
+    if backend == StorageBackend.get_current_backend().value:
+        return storage_fs
+    return get_storage_for_backend(backend)
 
 
 # For backward compatibility, keep get_storage() function

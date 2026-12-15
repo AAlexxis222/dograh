@@ -73,13 +73,14 @@ services:
     restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-minioadmin}"
-      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:-minioadmin}"
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set (generate: dograh$(openssl rand -hex 6))}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set (generate: openssl rand -hex 32)}"
       MINIO_API_CORS_ALLOW_ORIGIN: "*"
     # No host ports. Browsers fetch audio via Traefik at
-    # https://${PUBLIC_HOST}/voice-audio/... (objects are public-read,
-    # unsigned URLs — no presign/host-signature to break). For console
-    # admin, port-forward 9001 over SSH instead of publishing it.
+    # https://${PUBLIC_HOST}/voice-audio/... with presigned URLs: the bucket has
+    # no policy, so it is private only with non-default root credentials (above,
+    # required), and Traefik passes the Host header the signature covers through
+    # unchanged. For console admin, port-forward 9001 over SSH instead of publishing it.
     volumes:
       - minio-data:/data
     healthcheck:
@@ -159,8 +160,8 @@ services:
       # /voice-audio/ to minio:9000. This replaces the nginx sub_filter hack.
       MINIO_PUBLIC_ENDPOINT: "https://${PUBLIC_HOST}"
       # Must match the MinIO root creds above (same env vars).
-      MINIO_ACCESS_KEY: "${MINIO_ROOT_USER:-minioadmin}"
-      MINIO_SECRET_KEY: "${MINIO_ROOT_PASSWORD:-minioadmin}"
+      MINIO_ACCESS_KEY: "${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set (generate: dograh$(openssl rand -hex 6))}"
+      MINIO_SECRET_KEY: "${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set (generate: openssl rand -hex 32)}"
       MINIO_BUCKET: "voice-audio"
       MINIO_SECURE: "false"
 
