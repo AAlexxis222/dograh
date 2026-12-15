@@ -582,7 +582,12 @@ LINES_REDACTED_BEFORE_THEY_ARE_CUT = [
 ]
 
 
-@pytest.mark.parametrize("text", LINES_REDACTED_BEFORE_THEY_ARE_CUT)
+# Positional ids: one line holds a random secret, and xdist needs every worker to collect the same ids.
+@pytest.mark.parametrize(
+    "text",
+    LINES_REDACTED_BEFORE_THEY_ARE_CUT,
+    ids=range(len(LINES_REDACTED_BEFORE_THEY_ARE_CUT)),
+)
 def test_scrub_text_cuts_a_url_that_redact_already_marked(monkeypatch, text):
     monkeypatch.setattr(redaction, "_secret_values", (URL_PATH_SECRET,))
     redacted = redact(text)

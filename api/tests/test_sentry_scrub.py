@@ -686,7 +686,12 @@ def _loguru_breadcrumbs_on() -> int:
     )
 
 
-@pytest.mark.parametrize("text", LINES_REDACTED_BEFORE_THEY_ARE_CUT)
+# Positional ids: one line holds a random secret, and xdist needs every worker to collect the same ids.
+@pytest.mark.parametrize(
+    "text",
+    LINES_REDACTED_BEFORE_THEY_ARE_CUT,
+    ids=range(len(LINES_REDACTED_BEFORE_THEY_ARE_CUT)),
+)
 def test_sentry_breadcrumb_of_a_redacted_loguru_line_keeps_no_url_path(
     monkeypatch, text
 ):
