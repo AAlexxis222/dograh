@@ -1,13 +1,18 @@
 """A presigned storage URL is a credential: a failed CSV download never logs or returns it (VOZ-N0-47)."""
 
+import csv as stdlib_csv
 import logging
 from contextlib import contextmanager
+from io import StringIO
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 from loguru import logger
+from pydantic import ValidationError
 
+from api.routes.s3_signed_url import PresignedUploadUrlRequest
+from api.services.campaign.sources import csv as csv_module
 from api.services.campaign.sources.csv import CSVSyncService
 
 SECRET = "X-Amz-Signature=0123456789abcdef"
@@ -86,3 +91,65 @@ async def test_a_source_outside_the_callers_org_is_rejected_before_signing(
     assert not result.is_valid
     assert result.error.message == "Source file does not belong to your organization"
     storage.aget_signed_url.assert_not_awaited()
+
+
+CAP = 64
+CHUNK = 16
+
+
+def _oversized_object(pulled: list[int]):
+    """A 10 KB object streamed in 16-byte chunks with no Content-Length; records each chunk pulled."""
+
+    async def body():
+        for _ in range(10_240 // CHUNK):
+            pulled.append(CHUNK)
+            yield b"x" * CHUNK
+
+    return lambda request: httpx.Response(200, content=body())
+
+
+async def test_an_oversized_csv_is_refused_while_it_streams(monkeypatch):
+    monkeypatch.setattr(csv_module, "MAX_CAMPAIGN_CSV_BYTES", CAP)
+    pulled: list[int] = []
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="DEBUG", format="{message}")
+    try:
+        with storage_serving(_oversized_object(pulled)):
+            with pytest.raises(ValueError) as raised:
+                await CSVSyncService()._fetch_csv_data("campaigns/7/contacts.csv", 7)
+    finally:
+        logger.remove(sink)
+    assert "larger than the" in str(raised.value)
+    assert "MB limit" in str(raised.value)
+    # the read stopped; the object was not loaded
+    assert len(pulled) <= CAP // CHUNK + 1
+    assert SECRET not in str(raised.value)
+    assert SECRET not in "\n".join(lines)
+
+
+async def test_a_csv_at_the_cap_is_parsed(monkeypatch):
+    monkeypatch.setattr(csv_module, "MAX_CAMPAIGN_CSV_BYTES", CAP)
+    header = "name,phone\n"
+    row = "José,+34600000000\n"
+    text = header + row + "x" * (CAP - len((header + row).encode()) - 1) + "\n"
+    body = text.encode("utf-8")
+    assert len(body) == CAP and len(body) > len(text)  # exactly at the cap, multi-byte
+    with storage_serving(lambda request: httpx.Response(200, content=body)):
+        rows = await CSVSyncService()._fetch_csv_data("campaigns/7/contacts.csv", 7)
+    assert rows == list(stdlib_csv.reader(StringIO(text)))
+    assert rows[1][0] == "José"
+
+
+async def test_validate_source_reports_an_oversized_csv_as_invalid(monkeypatch):
+    monkeypatch.setattr(csv_module, "MAX_CAMPAIGN_CSV_BYTES", CAP)
+    with storage_serving(_oversized_object([])):
+        result = await CSVSyncService().validate_source("campaigns/7/x.csv", 7)
+    assert result.is_valid is False
+    assert "MB limit" in result.error.message
+
+
+def test_the_read_cap_matches_the_upload_limit():
+    limit = csv_module.MAX_CAMPAIGN_CSV_BYTES
+    PresignedUploadUrlRequest(file_name="a.csv", file_size=limit)
+    with pytest.raises(ValidationError):
+        PresignedUploadUrlRequest(file_name="a.csv", file_size=limit + 1)
