@@ -10,6 +10,7 @@ import os
 import tempfile
 
 import aiofiles
+from loguru import logger
 
 from api.db import db_client
 from api.db.models import KnowledgeBaseDocumentModel
@@ -17,6 +18,7 @@ from api.services.storage import storage_fs
 from api.tasks.arq import enqueue_job
 from api.tasks.function_names import FunctionNames
 from api.tasks.knowledge_base_processing import MAX_FILE_SIZE_BYTES
+from api.utils.storage_keys import is_under_org_prefix
 
 EDITABLE_EXTENSIONS = (".txt", ".md")
 
@@ -49,6 +51,16 @@ def _editable_storage_key(document: KnowledgeBaseDocumentModel) -> str:
     if not s3_key:
         raise DocumentNotEditableError(
             "The original file for this document is missing."
+        )
+    # Rows created before process-document checked the key can name another
+    # organization's file: never read or overwrite it.
+    if not is_under_org_prefix(s3_key, "knowledge_base", document.organization_id):
+        logger.warning(
+            f"Document {document.document_uuid} has a stored file outside its "
+            f"organization {document.organization_id}, refusing to edit it"
+        )
+        raise DocumentNotEditableError(
+            "The file of this document is outside your organization."
         )
     return s3_key
 
