@@ -7,8 +7,8 @@ import uuid
 from loguru import logger
 
 from api.db import db_client
+from api.services.pipecat.audio_mixer import scope_ambient_noise_to_org
 from api.services.storage import storage_for
-from api.utils.storage_keys import is_under_org_prefix
 
 
 def _extract_trigger_paths(workflow_definition: dict) -> list[str]:
@@ -81,6 +81,11 @@ async def duplicate_workflow(
     #    configuration until someone publishes.
     source_tcv = copy.deepcopy(source_def.template_context_variables or None)
     source_wc = copy.deepcopy(source_def.workflow_configurations or None)
+    # The ambient noise key is tenant-editable: the copy keeps only this org's own file.
+    if source_wc and "ambient_noise_configuration" in source_wc:
+        source_wc["ambient_noise_configuration"] = scope_ambient_noise_to_org(
+            source_wc["ambient_noise_configuration"], organization_id
+        )
     new_name = f"{source.name} - Duplicate"
     new_workflow = await db_client.create_workflow(
         name=new_name,
@@ -100,19 +105,12 @@ async def duplicate_workflow(
         filename = posixpath.basename(old_key)
         new_key = f"ambient-noise/{organization_id}/{new_workflow.id}/{filename}"
         copied = False
-        # The key is tenant-editable: never copy a file that is not this org's own.
-        if not is_under_org_prefix(old_key, "ambient-noise", organization_id):
-            logger.warning(
-                f"Ambient noise file {old_key} is outside organization "
-                f"{organization_id}, not copying it"
+        try:
+            copied = await _copy_storage_object(
+                old_key, new_key, ambient_cfg.get("storage_backend", "")
             )
-        else:
-            try:
-                copied = await _copy_storage_object(
-                    old_key, new_key, ambient_cfg.get("storage_backend", "")
-                )
-            except Exception as e:
-                logger.error(f"Error copying ambient noise file: {e}")
+        except Exception as e:
+            logger.error(f"Error copying ambient noise file: {e}")
         if copied:
             ambient_cfg["storage_key"] = new_key
             # The copy is already durable (workflow + storage object), so a
