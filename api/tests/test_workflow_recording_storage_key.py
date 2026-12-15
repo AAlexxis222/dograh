@@ -109,6 +109,35 @@ async def test_upload_url_key_is_accepted_by_the_shared_pattern(recordings_api):
     assert is_org_recording_key(key, 7)
 
 
+@pytest.mark.parametrize(
+    "filename", ["", ".", "..", "..."], ids=["empty", "dot", "dotdot", "dots"]
+)
+async def test_upload_url_gives_a_name_without_one_a_fallback(recordings_api, filename):
+    with (
+        patch.object(
+            workflow_recording,
+            "_generate_unique_recording_id",
+            AsyncMock(return_value="abc12345"),
+        ),
+        patch.object(
+            workflow_recording,
+            "storage_fs",
+            SimpleNamespace(
+                aget_presigned_put_url=AsyncMock(return_value="https://upload/put")
+            ),
+        ),
+    ):
+        response = await recordings_api.http.post(
+            "/workflow-recordings/upload-url",
+            json={"files": [{"filename": filename, "file_size": 10}]},
+        )
+
+    assert response.status_code == 200
+    key = response.json()["items"][0]["storage_key"]
+    assert key == "recordings/7/abc12345/audio.wav"
+    assert is_org_recording_key(key, 7)
+
+
 async def test_download_skips_a_stored_key_of_another_org():
     recording = SimpleNamespace(
         storage_key="recordings/9/abc/x.wav",

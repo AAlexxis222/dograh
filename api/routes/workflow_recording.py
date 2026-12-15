@@ -41,6 +41,13 @@ async def _generate_unique_recording_id(organization_id: int) -> str:
     )
 
 
+def _upload_object_name(filename: str) -> str:
+    """One path segment the storage accepts: unsafe characters replaced, and a name
+    left empty or made only of dots replaced by a default."""
+    name = re.sub(r"[^a-zA-Z0-9._-]", "_", filename)
+    return name if name.strip(".") else "audio.wav"
+
+
 def _build_response(rec) -> RecordingResponseSchema:
     return RecordingResponseSchema(
         id=rec.id,
@@ -77,8 +84,7 @@ async def get_upload_urls(
                 user.selected_organization_id
             )
 
-            # One path segment, so the key always matches the shared recording-key pattern.
-            filename = re.sub(r"[^a-zA-Z0-9._-]", "_", fd.filename)
+            filename = _upload_object_name(fd.filename)
             storage_key = (
                 f"recordings/{user.selected_organization_id}/{recording_id}/{filename}"
             )
