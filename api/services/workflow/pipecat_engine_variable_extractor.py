@@ -10,6 +10,7 @@ from pipecat.utils.tracing.service_attributes import add_llm_span_attributes
 
 from api.services.gen_ai.json_parser import parse_llm_json
 from api.services.pipecat.tracing_config import ensure_tracing
+from api.services.security.redaction import argument_names
 from api.services.workflow.conversation_history import build_conversation_history
 from api.services.workflow.dto import ExtractionVariableDTO
 
@@ -131,5 +132,5 @@ class VariableExtractionManager:
                     "Extractor returned invalid JSON; storing raw content instead."
                 )
 
-        logger.debug(f"Extracted variables: {extracted}")
+        logger.debug(f"Extracted variables: {argument_names(extracted)}")
         return extracted

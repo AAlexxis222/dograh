@@ -1,12 +1,8 @@
 """Redaction for loguru log records and Sentry: secrets and phone numbers never reach a sink.
 
-Scope: log records, and Sentry's events and breadcrumbs (``scrub_sentry_event``
-and ``scrub_sentry_breadcrumb``, wired in api/app.py next to
-max_request_body_size="never"). Sentry traces are not sent (no sample rate).
-Sentry's auto-enabled LoguruIntegration receives a message-only event (no
-structured frames) because the redacted traceback is folded into ``message``;
-an unhandled exception or a library's own log record reaches Sentry as raised,
-so ``scrub_sentry_event`` redacts those values too.
+Scope: log records (``redact_log_record``, the loguru patcher) and every text bound for
+Sentry: ``scrub_text`` is what api/services/security/sentry_scrub.py runs on each text an
+event or breadcrumb carries.
 """
 
 import base64
@@ -15,12 +11,7 @@ import re
 import traceback
 from collections.abc import Iterable, Mapping
 
-from api.errors.failure import (
-    fold_for_gate,
-    origins_only,
-    redact_credentials,
-    url_origin,
-)
+from api.errors.failure import fold_for_gate, origins_only, redact_credentials
 from api.services.security import credential_box
 
 _PHONE = "<redacted:phone>"
@@ -98,14 +89,14 @@ def _is_secret_env_name(name: str) -> bool:
     )
 
 
-def active_secret_values() -> set[str]:
+def _scan_secret_values() -> set[str]:
     """Secret values this process holds in memory right now, for log redaction.
 
     Today: the values of secret-named environment variables and each credential
-    master key with its derived forms (VOZ-AC-B6-16). The log patcher
-    binds this set once, at ``setup_logging``, so a secret loaded later (the
-    decrypted database credentials of VOZ-N0-24) is not redacted until the
-    credential box rebuilds that binding with a refreshed set.
+    master key with its derived forms (VOZ-AC-B6-16).
+    refresh_secret_values computes this set once (setup_logging calls it), so a
+    secret loaded later (the decrypted database credentials of VOZ-N0-24) is not
+    redacted until something calls refresh_secret_values again.
     """
     values = {
         value
@@ -136,10 +127,34 @@ def _derived_key_forms(key: str) -> tuple[str, ...]:
     return (key.rstrip("="), urlsafe, urlsafe.rstrip("="), raw.hex(), raw.hex().upper())
 
 
-def known_secret_values() -> tuple[str, ...]:
+def _sorted_secret_values() -> tuple[str, ...]:
     """Secret values held by this process, longest first, so a secret that is a
     prefix of another cannot leave the tail of the longer one in clear."""
-    return tuple(sorted(active_secret_values(), key=len, reverse=True))
+    return tuple(sorted(_scan_secret_values(), key=len, reverse=True))
+
+
+# The secret set the log patcher and the Sentry hooks redact with. Nothing on a hot
+# path reads the environment: with Sentry on, every log line at INFO or above is also
+# a breadcrumb, and the scan costs ~130 us (273348812f68).
+_secret_values: tuple[str, ...] | None = None
+
+
+def refresh_secret_values() -> tuple[str, ...]:
+    """Recompute the secret set the log patcher and the Sentry hooks use, and return it.
+
+    setup_logging calls it once. It is the one place to call again when this
+    process loads a secret later: logs and Sentry see the new set together.
+    """
+    global _secret_values
+    _secret_values = _sorted_secret_values()
+    return _secret_values
+
+
+def secret_values() -> tuple[str, ...]:
+    """The set of the last refresh_secret_values; computed now if nothing refreshed it yet."""
+    if _secret_values is None:
+        return refresh_secret_values()
+    return _secret_values
 
 
 def mask_phone(number: str | None) -> str:
@@ -164,10 +179,10 @@ def argument_names(arguments: object) -> str:
 
 def redact(text: str, secrets: Iterable[str] | None = None) -> str:
     """Redact ``text``. ``secrets`` must be ordered longest first (the output of
-    ``known_secret_values``); ``None`` reads them now. Hot paths compute them
-    once and pass them in."""
+    ``secret_values``); ``None`` uses ``secret_values()``, the set the log
+    patcher and the Sentry hooks redact with."""
     if secrets is None:
-        secrets = known_secret_values()
+        secrets = secret_values()
     for value in secrets:
         text = text.replace(value, "<redacted:secret>")
     # A credential_box token (v1:<key_id>:<nonce_b64>:<ct_b64>) is ciphertext, but it
@@ -187,7 +202,18 @@ def redact(text: str, secrets: Iterable[str] | None = None) -> str:
     return text
 
 
-def redact_log_record(record: dict, secrets: Iterable[str] | None = None) -> None:
+def scrub_text(text: str) -> str:
+    """Text bound for Sentry, or a traceback bound for a log sink: every URL cut to its origin, then redacted.
+
+    The only function that composes origins_only and redact (a test keeps it so). The
+    order is the point: redact writes "<redacted...>" markers and the URL pattern stops
+    at "<", so redacting first left the rest of a URL's path and query after the marker
+    (c156f595dc3e).
+    """
+    return redact(origins_only(text), secret_values())
+
+
+def redact_log_record(record: dict) -> None:
     """loguru patcher: redact the message and fold the exception into it.
 
     loguru renders traceback source lines at format time, after any patcher
@@ -198,73 +224,10 @@ def redact_log_record(record: dict, secrets: Iterable[str] | None = None) -> Non
     exception text also keeps only the origin of each URL in it: a library's
     error carries the whole tenant URL, a key in its path included.
     """
-    message = redact(record["message"], secrets)
+    message = redact(record["message"], secret_values())
     exception = record["exception"]
     if exception is not None:
         rendered = "".join(traceback.format_exception(*exception))
-        message = f"{message}\n{origins_only(redact(rendered, secrets)).rstrip()}"
+        message = f"{message}\n{scrub_text(rendered).rstrip()}"
         record["exception"] = None
     record["message"] = message
-
-
-def _scrub(text: str) -> str:
-    return origins_only(redact(text))
-
-
-# Fields of an http breadcrumb that hold the query and the fragment of the request URL.
-_BREADCRUMB_URL_PARTS = ("http.query", "http.fragment")
-
-
-def scrub_sentry_breadcrumb(crumb: dict, hint: dict) -> dict:
-    """Sentry ``before_breadcrumb``: the message is redacted like a log line and a URL keeps only its origin.
-
-    The HTTP client integrations record each outgoing request with its whole URL,
-    query and fragment (a tenant key among them). A library log breadcrumb's
-    message is the stdlib record as logged, before any log sink's redaction runs
-    (uvicorn's WebSocket accept line carries the socket's ``?token=``). ``data``
-    is copied, not edited: the HTTP integrations hand over their span's own dict.
-    """
-    data = crumb.get("data")
-    if isinstance(data, Mapping):
-        data = {
-            key: value
-            for key, value in data.items()
-            if key not in _BREADCRUMB_URL_PARTS
-        }
-        if "url" in data:
-            data["url"] = url_origin(data["url"])
-        crumb["data"] = data
-    if isinstance(crumb.get("message"), str):
-        crumb["message"] = _scrub(crumb["message"])
-    return crumb
-
-
-def scrub_sentry_event(event: dict, hint: dict) -> dict:
-    """Sentry ``before_send``: the exception values and the message of an event go
-    through the log redaction and keep only the origin of each URL, and the
-    inbound request loses its query string.
-
-    Our own log lines are redacted by the loguru patcher before Sentry sees them;
-    an unhandled exception and a library's log record are not. A logging event
-    carries its message under ``logentry`` (template, rendered text, arguments).
-    """
-    for exception in (event.get("exception") or {}).get("values") or ():
-        if isinstance(exception.get("value"), str):
-            exception["value"] = _scrub(exception["value"])
-    if isinstance(event.get("message"), str):
-        event["message"] = _scrub(event["message"])
-    logentry = event.get("logentry")
-    if isinstance(logentry, dict):
-        for key in ("message", "formatted"):
-            if isinstance(logentry.get(key), str):
-                logentry[key] = _scrub(logentry[key])
-        if logentry.get("params"):
-            logentry["params"] = [_scrub(str(param)) for param in logentry["params"]]
-    request = event.get("request")
-    if isinstance(request, dict):
-        # The ASGI integration attaches the raw query string of every request: a
-        # socket's ?token= or ?api_key=, the caller's numbers on the Vonage answer
-        # URL. Removed, not redacted: the log redaction's query pattern needs the
-        # leading "?" or "&" that a bare query string does not have.
-        request.pop("query_string", None)
-    return event

@@ -8,7 +8,9 @@ from api.constants import DATABASE_URL
 
 class BaseDBClient:
     def __init__(self):
-        self.engine = create_async_engine(DATABASE_URL, pool_pre_ping=True)
+        self.engine = create_async_engine(
+            DATABASE_URL, pool_pre_ping=True, hide_parameters=True
+        )
         self.async_session = async_sessionmaker(bind=self.engine)
 
     async def execute_raw_query(

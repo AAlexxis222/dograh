@@ -677,7 +677,7 @@ class PipecatEngine:
                     logger.warning(
                         f"Variable extraction for node {node.name} returned "
                         f"{type(extracted_data).__name__} instead of dict, "
-                        f"skipping update. Data: {extracted_data}"
+                        "skipping update"
                     )
                     return None
                 requested_names = {variable.name for variable in extraction_variables}
@@ -710,7 +710,8 @@ class PipecatEngine:
                 )
                 extracted_variables.update(extracted_data)
                 logger.debug(
-                    f"Variable extraction completed for node: {node.name}. Extracted: {extracted_data}"
+                    f"Variable extraction completed for node: {node.name}. "
+                    f"Extracted: {argument_names(extracted_data)}"
                 )
                 return extracted_data
             except Exception as e:
@@ -1400,7 +1401,7 @@ class PipecatEngine:
                 logger.warning(
                     f"Final extraction did not finish within "
                     f"{FINAL_EXTRACTION_TIMEOUT_SECONDS}s; keeping the recorded "
-                    f"disposition '{call_disposition}'"
+                    f"disposition (disposition_chars={len(call_disposition)})"
                 )
             if should_extract_disposition:
                 self.refine_call_disposition(
@@ -1438,10 +1439,13 @@ class PipecatEngine:
         # write, of the finished context, is enough. Hangup strategies read
         # only keys recorded at call setup or at transfer time, never the
         # terminal extraction.
+        disposition = self._gathered_context.get(
+            CALL_DISPOSITION_CONTEXT_KEY, call_disposition
+        )
+        # May hold the end-call reason (caller speech): its length only.
         logger.info(
-            f"Finishing run with call status: {call_status}, disposition: "
-            f"{self._gathered_context.get(CALL_DISPOSITION_CONTEXT_KEY, call_disposition)} "
-            f"queueing frame {frame_to_push}"
+            f"Finishing run with call status: {call_status}, "
+            f"disposition_chars={len(disposition)} queueing frame {frame_to_push}"
         )
         await self.call_worker.queue_frame(frame_to_push)
 
@@ -2131,8 +2135,7 @@ class PipecatEngine:
                 await session.start_managed()
         except Exception as e:
             logger.warning(
-                f"Failed to open MCP sessions; call proceeds without MCP tools: {e}",
-                exc_info=True,
+                f"Failed to open MCP sessions; call proceeds without MCP tools: {e}"
             )
 
     async def close_mcp_sessions(self) -> None:
