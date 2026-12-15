@@ -191,6 +191,34 @@ async def test_validate_source_reports_an_oversized_csv_as_invalid(monkeypatch):
     assert "MB limit" in result.error.message
 
 
+ROW_BOUND = csv_module.MAX_CAMPAIGN_CSV_BYTES // 10  # a contact row needs ~10 bytes
+
+
+async def test_validate_source_refuses_a_csv_with_more_rows_than_the_bound():
+    # Under the byte cap, but every newline would become a list held by the API worker.
+    stored = _StoredObject(b"\n" * (ROW_BOUND + 1))
+    with storage_serving(stored.serve()):
+        result = await CSVSyncService().validate_source("campaigns/7/x.csv", 7)
+    assert result.is_valid is False
+    assert result.error.message == f"CSV file has more than {ROW_BOUND} rows"
+
+
+def test_a_csv_at_the_row_bound_is_parsed_in_order():
+    text = "phone_number\n" + "".join(f"{i}\n" for i in range(ROW_BOUND - 1))
+    rows = CSVSyncService()._parse_csv(text)
+    assert len(rows) == ROW_BOUND
+    assert rows[0] == ["phone_number"]
+    assert rows[1] == ["0"] and rows[-1] == [str(ROW_BOUND - 2)]
+
+
+def test_a_csv_of_phone_numbers_that_fills_the_byte_cap_is_parsed():
+    header, row = "phone_number\n", "+34600000000\n"  # 13-byte contact rows
+    count = (csv_module.MAX_CAMPAIGN_CSV_BYTES - len(header)) // len(row)
+    rows = CSVSyncService()._parse_csv(header + row * count)
+    assert len(rows) == count + 1
+    assert rows[0] == ["phone_number"] and rows[-1] == ["+34600000000"]
+
+
 def test_the_read_cap_matches_the_upload_limit():
     limit = csv_module.MAX_CAMPAIGN_CSV_BYTES
     PresignedUploadUrlRequest(file_name="a.csv", file_size=limit)
