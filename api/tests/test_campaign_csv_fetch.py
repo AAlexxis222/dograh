@@ -1,6 +1,8 @@
 """A presigned storage URL is a credential: a failed CSV download never logs or returns it (VOZ-N0-47)."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+import logging
+from contextlib import contextmanager
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -11,37 +13,48 @@ from api.services.campaign.sources.csv import CSVSyncService
 SECRET = "X-Amz-Signature=0123456789abcdef"
 SIGNED = f"http://minio:9000/voice-audio/campaigns/7/contacts.csv?X-Amz-Expires=3600&{SECRET}"
 _REQUEST = httpx.Request("GET", SIGNED)
+_REAL_CLIENT = httpx.AsyncClient
 
 
-@pytest.mark.parametrize(
-    "failure",
-    [
-        httpx.ConnectError(f"connection refused for {SIGNED}", request=_REQUEST),
-        httpx.HTTPStatusError(
-            f"Client error '403 Forbidden' for url '{SIGNED}'",
-            request=_REQUEST,
-            response=httpx.Response(403, request=_REQUEST),
-        ),
-    ],
-    ids=["unreachable", "refused"],
-)
-async def test_a_failed_csv_download_never_logs_or_returns_the_presigned_url(failure):
-    lines: list[str] = []
-    sink = logger.add(lines.append, level="DEBUG", format="{message}")
-    client = MagicMock()
-    client.get = AsyncMock(side_effect=failure)
-    session = MagicMock()
-    session.__aenter__ = AsyncMock(return_value=client)
-    session.__aexit__ = AsyncMock(return_value=False)
+@contextmanager
+def storage_serving(handler):
+    """Serve SIGNED through a real httpx client over a mock transport (so streamed reads run for real)."""
+    # logging_config.py keeps httpx at WARNING in the app (its INFO request line carries the URL, VOZ-N0-44).
+    httpx_log = logging.getLogger("httpx")
+    previous_level = httpx_log.level
+    httpx_log.setLevel(logging.WARNING)
     try:
         with (
             patch("api.services.campaign.sources.csv.storage_fs") as storage,
             patch(
                 "api.services.campaign.sources.csv.httpx.AsyncClient",
-                return_value=session,
+                side_effect=lambda *a, **k: _REAL_CLIENT(
+                    transport=httpx.MockTransport(handler)
+                ),
             ),
         ):
             storage.aget_signed_url = AsyncMock(return_value=SIGNED)
+            yield
+    finally:
+        httpx_log.setLevel(previous_level)
+
+
+def _unreachable(request):
+    raise httpx.ConnectError(f"connection refused for {SIGNED}", request=request)
+
+
+def _refused(request):
+    return httpx.Response(403, request=request)
+
+
+@pytest.mark.parametrize(
+    "handler", [_unreachable, _refused], ids=["unreachable", "refused"]
+)
+async def test_a_failed_csv_download_never_logs_or_returns_the_presigned_url(handler):
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="DEBUG", format="{message}")
+    try:
+        with storage_serving(handler):
             with pytest.raises(ValueError) as raised:
                 await CSVSyncService()._fetch_csv_data("campaigns/7/contacts.csv", 7)
     finally:
