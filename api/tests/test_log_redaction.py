@@ -21,12 +21,13 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from websockets.sync.client import connect as ws_connect
 
-from api import logging_config
+from api import constants, logging_config
 from api.errors import failure
 from api.errors.failure import redact_credentials, redact_failure_message
 from api.services.observability import route_template
 from api.services.security import redaction
 from api.services.security.redaction import redact
+from api.services.telephony import ws_auth
 
 CANARY_KEY = "sk-live-ABCDEF1234567890"
 
@@ -414,6 +415,48 @@ def test_secret_set_is_computed_once_at_setup(capsys, monkeypatch, real_logging)
     assert "canary-secret-xyz" not in out
     assert out.count("<redacted:secret>") == 5
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("workflow_run_id", "masked_path"),
+    [
+        pytest.param(42, "/api/v1/telephony/ws/7/3/42/[REDACTED]", id="short-run-id"),
+        # Also a Spanish-phone shape: the phone pattern rewrites it, so the path
+        # pattern must run first or the token after it stays in clear.
+        pytest.param(
+            712345678,
+            "/api/v1/telephony/ws/7/3/<redacted:phone>/[REDACTED]",
+            id="phone-shaped-run-id",
+        ),
+    ],
+)
+def test_a_raw_media_socket_url_in_a_log_line_reaches_the_sink_with_its_token_masked(
+    capsys, monkeypatch, real_logging, workflow_run_id, masked_path
+):
+    """A provider line that logs the media URL without ws_auth.redact_token."""
+    monkeypatch.setattr(constants, "TELEPHONY_WS_TOKEN_SECRET", "unit-test-secret")
+    monkeypatch.setattr(logging_config, "SERIALIZE_LOG_OUTPUT", False)
+    logging_config.setup_logging()
+    url = ws_auth.build_media_ws_url("wss://api.test", 7, 3, workflow_run_id)
+    token = ws_auth.mint_ws_token(7, 3, workflow_run_id)
+
+    logger.info(f'Stream TwiML: <Stream url="{url}"></Stream>')
+    logger.complete()
+
+    out = capsys.readouterr().out
+    assert token not in out
+    assert f'<Stream url="wss://api.test{masked_path}"></Stream>' in out
+
+
+def test_the_sink_media_path_pattern_matches_the_url_ws_auth_builds(monkeypatch):
+    """redaction spells the socket path itself (importing ws_auth there is a cycle)."""
+    monkeypatch.setattr(constants, "TELEPHONY_WS_TOKEN_SECRET", "unit-test-secret")
+    url = ws_auth.build_media_ws_url("wss://api.test", 7, 3, 42)
+    token = ws_auth.mint_ws_token(7, 3, 42)
+
+    masked = redaction.MEDIA_PATH_TOKEN_IN_TEXT.sub(r"\1[REDACTED]", url)
+
+    assert masked == url.replace(token, "[REDACTED]")
 
 
 @pytest.mark.parametrize("client", [httpx, httpx2])
