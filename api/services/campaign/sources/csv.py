@@ -111,7 +111,10 @@ class CSVSyncService(CampaignSourceSyncService):
 
         async with httpx.AsyncClient() as client:
             try:
-                async with client.stream("GET", signed_url) as response:
+                # Ask for the object as stored: _read_capped refuses any other coding.
+                async with client.stream(
+                    "GET", signed_url, headers={"Accept-Encoding": "identity"}
+                ) as response:
                     response.raise_for_status()
                     body = await _read_capped(response, file_key)
                     # The uploader sets the stored charset, and some codecs (punycode)
