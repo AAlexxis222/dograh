@@ -45,6 +45,7 @@ from api.services.pipecat.agent_runtime_factory import (
     AgentRuntimeFactory,
 )
 from api.services.pipecat.audio_config import AudioConfig, create_audio_config
+from api.services.pipecat.audio_mixer import scope_ambient_noise_to_org
 from api.services.pipecat.event_handlers import (
     register_audio_data_handler,
     register_event_handlers,
@@ -505,7 +506,9 @@ async def _run_pipeline_telephony_impl(
     # pinned definition can still be edited, so either would let later edits
     # change live call behaviour.
     run_configs = run_config_with_credentials(workflow_run)
-    ambient_noise_config = run_configs.get("ambient_noise_configuration")
+    ambient_noise_config = scope_ambient_noise_to_org(
+        run_configs.get("ambient_noise_configuration"), workflow.organization_id
+    )
     user_config = await get_effective_ai_model_configuration_for_workflow(
         organization_id=workflow.organization_id,
         workflow_configurations=run_configs,
@@ -621,7 +624,10 @@ async def _run_pipeline_smallwebrtc_impl(
 
     # The run's frozen snapshot, not the workflow row (which mirrors the draft).
     run_configs = run_config_with_credentials(workflow_run)
-    ambient_noise_config = run_configs.get("ambient_noise_configuration")
+    ambient_noise_config = scope_ambient_noise_to_org(
+        run_configs.get("ambient_noise_configuration"),
+        workflow.organization_id if workflow else None,
+    )
     user_config = await get_effective_ai_model_configuration_for_workflow(
         organization_id=workflow.organization_id if workflow else None,
         workflow_configurations=run_configs,

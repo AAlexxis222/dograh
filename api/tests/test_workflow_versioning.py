@@ -853,10 +853,11 @@ class TestDuplicate:
         self, db_session, org_and_user
     ):
         org, user = org_and_user
+        old_key = f"ambient-noise/{org.id}/1/office.wav"
         configurations = {
             "ambient_noise_configuration": {
                 "enabled": True,
-                "storage_key": "ambient-noise/1/1/office.wav",
+                "storage_key": old_key,
             }
         }
         source = await self._published_source(db_session, org, user, configurations)
@@ -866,9 +867,7 @@ class TestDuplicate:
             copied = await duplicate_workflow(source.id, org.id, user.id)
 
         new_key = f"ambient-noise/{org.id}/{copied.id}/office.wav"
-        copy_object.assert_awaited_once_with(
-            "ambient-noise/1/1/office.wav", new_key, ""
-        )
+        copy_object.assert_awaited_once_with(old_key, new_key, "")
         versions = await db_session.get_workflow_versions(copied.id)
         assert sorted(v.status for v in versions) == ["archived", "published"]
         published = next(v for v in versions if v.status == "published")
@@ -882,6 +881,33 @@ class TestDuplicate:
         refreshed = await db_session.get_workflow_by_id(copied.id)
         assert refreshed.released_definition_id == published.id
 
+    async def test_duplicate_drops_ambient_noise_of_another_org(
+        self, db_session, org_and_user
+    ):
+        """The copy never carries a foreign file: it is not copied, and the
+        published configuration falls back to the default sound."""
+        org, user = org_and_user
+        foreign_key = f"ambient-noise/{org.id + 1}/1/office.wav"
+        configurations = {
+            "ambient_noise_configuration": {
+                "enabled": True,
+                "storage_key": foreign_key,
+                "storage_backend": "s3",
+            }
+        }
+        source = await self._published_source(db_session, org, user, configurations)
+
+        copy_object = AsyncMock(return_value=True)
+        with patch("api.services.workflow.duplicate._copy_storage_object", copy_object):
+            copied = await duplicate_workflow(source.id, org.id, user.id)
+
+        copy_object.assert_not_awaited()
+        versions = await db_session.get_workflow_versions(copied.id)
+        assert [v.status for v in versions] == ["published"]
+        assert copied.released_definition.workflow_configurations == {
+            "ambient_noise_configuration": {"enabled": True}
+        }
+
     async def test_duplicate_survives_failed_ambient_noise_republish(
         self, db_session, org_and_user
     ):
@@ -892,7 +918,7 @@ class TestDuplicate:
         configurations = {
             "ambient_noise_configuration": {
                 "enabled": True,
-                "storage_key": "ambient-noise/1/1/office.wav",
+                "storage_key": f"ambient-noise/{org.id}/1/office.wav",
             }
         }
         source = await self._published_source(db_session, org, user, configurations)

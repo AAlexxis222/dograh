@@ -12,6 +12,7 @@ from typing import Awaitable, Callable, NamedTuple, Optional
 import numpy as np
 from loguru import logger
 
+from api.utils.storage_keys import is_org_recording_key
 from pipecat.audio.utils import SPEAKING_THRESHOLD
 
 from .audio_file_cache import (
@@ -224,8 +225,16 @@ async def _download_and_convert(
 ) -> Optional[bytes]:
     """Download a recording from storage, convert to PCM, trim, and cache to disk.
 
-    Returns the processed PCM bytes, or None on failure.
+    Returns the processed PCM bytes, or None on failure (also when the stored key is
+    not under the recording's own organization: rows written before that check existed).
     """
+    if not is_org_recording_key(recording.storage_key, recording.organization_id):
+        logger.warning(
+            f"Recording {recording.recording_id} has a storage key outside its "
+            f"organization {recording.organization_id}, not downloading it"
+        )
+        return None
+
     tmp_path = await download_storage_file(
         recording.storage_key, recording.storage_backend, get_storage_fn
     )

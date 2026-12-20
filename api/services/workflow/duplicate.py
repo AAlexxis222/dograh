@@ -7,6 +7,7 @@ import uuid
 from loguru import logger
 
 from api.db import db_client
+from api.services.pipecat.audio_mixer import scope_ambient_noise_to_org
 from api.services.storage import storage_for
 
 
@@ -80,6 +81,11 @@ async def duplicate_workflow(
     #    configuration until someone publishes.
     source_tcv = copy.deepcopy(source_def.template_context_variables or None)
     source_wc = copy.deepcopy(source_def.workflow_configurations or None)
+    # The ambient noise key is tenant-editable: the copy keeps only this org's own file.
+    if source_wc and "ambient_noise_configuration" in source_wc:
+        source_wc["ambient_noise_configuration"] = scope_ambient_noise_to_org(
+            source_wc["ambient_noise_configuration"], organization_id
+        )
     new_name = f"{source.name} - Duplicate"
     new_workflow = await db_client.create_workflow(
         name=new_name,

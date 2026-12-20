@@ -35,6 +35,7 @@ async def _make_document(
     status: str = "completed",
     full_text: str | None = ORIGINAL_TEXT,
     file_hash: str = ORIGINAL_HASH,
+    s3_key: str | None = None,
 ):
     document = await db_session.create_document(
         organization_id=user.selected_organization_id,
@@ -44,7 +45,8 @@ async def _make_document(
         file_hash=file_hash,
         mime_type="text/plain",
         custom_metadata={
-            "s3_key": f"knowledge_base/{user.selected_organization_id}/x/{filename}"
+            "s3_key": s3_key
+            or f"knowledge_base/{user.selected_organization_id}/x/{filename}"
         },
         retrieval_mode=retrieval_mode,
     )
@@ -308,6 +310,29 @@ async def test_other_organizations_cannot_read_or_edit(
     assert get_response.status_code == 404
     assert put_response.status_code == 404
     storage.acreate_file_from_bytes.assert_not_awaited()
+
+
+async def test_a_stored_file_of_another_organization_is_neither_read_nor_overwritten(
+    test_client_factory, db_session, storage, enqueue
+):
+    """Rows created before process-document checked the key can name another
+    organization's file; the content routes must not download or overwrite it."""
+    user = await _make_user(db_session, "kb_foreign_key")
+    foreign_key = f"knowledge_base/{user.selected_organization_id + 1}/x/menu.txt"
+    document = await _make_document(db_session, user, s3_key=foreign_key)
+    url = f"/api/v1/knowledge-base/documents/{document.document_uuid}/content"
+
+    async with test_client_factory(user) as client:
+        get_response = await client.get(url)
+        put_response = await client.put(
+            url, json={"content": EDITED_TEXT, "expected_file_hash": ORIGINAL_HASH}
+        )
+
+    assert get_response.status_code == 400
+    assert put_response.status_code == 400
+    storage.adownload_file.assert_not_awaited()
+    storage.acreate_file_from_bytes.assert_not_awaited()
+    enqueue.assert_not_awaited()
 
 
 async def test_list_reports_live_content_during_reindex(

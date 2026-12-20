@@ -13,6 +13,7 @@ from api.errors.knob_refusal import KnobRefusal
 from api.services.auth.depends import get_user
 from api.services.runtime.durations import SIGNED_URL_MAX_S
 from api.services.storage import get_storage_for_backend, storage_for, storage_fs
+from api.utils.storage_keys import parse_org_recording_key
 
 
 class S3SignedUrlResponse(TypedDict):
@@ -44,10 +45,6 @@ router = APIRouter(prefix="/s3", tags=["s3"])
 
 ORG_SCOPED_STORAGE_PREFIXES = ("campaigns", "knowledge_base")
 
-# recordings/{org_id}/{recording_id}/{file}. Split run artifacts (recordings/{run_id}/user.wav)
-# lack the extra segment, so they never match.
-_ORG_RECORDING_KEY = re.compile(r"recordings/(\d+)/([a-zA-Z0-9_-]+)/.+")
-
 # B0-28 refusal of a storage_backend that disagrees with the file's record (R3: KnobRefusal).
 _BACKEND_MISMATCH = KnobRefusal(
     code="storage_backend_mismatch",
@@ -73,10 +70,8 @@ def _extract_org_id_from_key(key: str) -> Optional[int]:
         and parts[1].isdigit()
     ):
         return int(parts[1])
-    recording_match = _ORG_RECORDING_KEY.fullmatch(key)
-    if recording_match:
-        return int(recording_match.group(1))
-    return None
+    recording_key = parse_org_recording_key(key)
+    return recording_key.org_id if recording_key else None
 
 
 def _extract_legacy_workflow_run_id(key: str) -> Optional[int]:
@@ -190,10 +185,10 @@ async def _recorded_backend(key: str, workflow_run: Optional[Any]) -> str:
     run_backend = getattr(workflow_run, "storage_backend", None)
     if run_backend:
         return run_backend
-    match = _ORG_RECORDING_KEY.fullmatch(key)
-    if match:
+    recording_key = parse_org_recording_key(key)
+    if recording_key:
         recording = await db_client.get_recording_by_recording_id(
-            match.group(2), int(match.group(1))
+            recording_key.recording_id, recording_key.org_id
         )
         if recording is not None:
             return recording.storage_backend

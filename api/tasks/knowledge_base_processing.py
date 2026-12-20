@@ -15,6 +15,7 @@ from api.db.models import KnowledgeBaseChunkModel
 from api.services.gen_ai import build_embedding_service
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.storage import storage_fs
+from api.utils.storage_keys import is_under_org_prefix
 
 MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024
 EMBEDDING_BATCH_SIZE = 64
@@ -34,6 +35,22 @@ async def _embed_texts_in_batches(
         )
         embeddings.extend(await embedding_service.embed_texts(batch))
     return embeddings
+
+
+async def _download_org_file(
+    s3_key: str, organization_id: int, local_path: str
+) -> bool:
+    """Download ``s3_key`` only when it is a knowledge-base file of ``organization_id``.
+
+    Jobs queued before process-document checked the key can name another
+    organization's file; such a job must not read it.
+    """
+    if not is_under_org_prefix(s3_key, "knowledge_base", organization_id):
+        logger.warning(
+            f"Refusing to process {s3_key}: outside organization {organization_id}"
+        )
+        raise PermissionError("The document file does not belong to this organization.")
+    return await storage_fs.adownload_file(s3_key, local_path)
 
 
 async def process_knowledge_base_document(
@@ -74,7 +91,9 @@ async def process_knowledge_base_document(
         temp_file.close()
 
         logger.info(f"Downloading file from S3: {s3_key}")
-        download_success = await storage_fs.adownload_file(s3_key, temp_file_path)
+        download_success = await _download_org_file(
+            s3_key, organization_id, temp_file_path
+        )
         if not download_success:
             raise Exception(f"Failed to download file from S3: {s3_key}")
         if not os.path.exists(temp_file_path):

@@ -13,6 +13,7 @@ from api.services.campaign.source_sync import (
     ValidationResult,
 )
 from api.services.storage import storage_fs
+from api.utils.storage_keys import is_under_org_prefix
 
 
 class CSVSyncService(CampaignSourceSyncService):
@@ -51,8 +52,14 @@ class CSVSyncService(CampaignSourceSyncService):
 
         return context_vars
 
-    async def _fetch_csv_data(self, file_key: str) -> List[List[str]]:
+    async def _fetch_csv_data(
+        self, file_key: str, organization_id: Optional[int]
+    ) -> List[List[str]]:
         """Download and parse CSV file from storage. Returns all rows including header."""
+        # The key comes from the client or the campaign row: sign only the org's own files.
+        if not is_under_org_prefix(file_key, "campaigns", organization_id):
+            raise ValueError("Source file does not belong to your organization")
+
         signed_url = await storage_fs.aget_signed_url(
             file_key, expiration=3600, use_internal_endpoint=True
         )
@@ -90,7 +97,7 @@ class CSVSyncService(CampaignSourceSyncService):
     ) -> ValidationResult:
         """Validate a CSV source file for campaign creation."""
         try:
-            csv_data = await self._fetch_csv_data(source_id)
+            csv_data = await self._fetch_csv_data(source_id, organization_id)
         except ValueError as e:
             return ValidationResult(
                 is_valid=False,
@@ -120,7 +127,7 @@ class CSVSyncService(CampaignSourceSyncService):
             raise ValueError(f"Campaign {campaign_id} not found")
 
         file_key = campaign.source_id
-        csv_data = await self._fetch_csv_data(file_key)
+        csv_data = await self._fetch_csv_data(file_key, campaign.organization_id)
 
         if not csv_data or len(csv_data) < 2:
             logger.warning(f"No data found in CSV for campaign {campaign_id}")

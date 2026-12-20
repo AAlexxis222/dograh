@@ -32,6 +32,7 @@ from api.services.knowledge_base_content import (
 )
 from api.services.posthog_client import capture_event
 from api.services.storage import storage_fs
+from api.utils.storage_keys import is_under_org_prefix
 
 router = APIRouter(prefix="/knowledge-base", tags=["knowledge-base"])
 
@@ -156,6 +157,15 @@ async def process_document(
     Access Control:
     * Users can only process documents in their organization.
     """
+
+    # The worker downloads this key and later overwrites it, so it must be a file of
+    # the caller's organization (the key get_upload_url produced).
+    if not is_under_org_prefix(
+        request.s3_key, "knowledge_base", user.selected_organization_id
+    ):
+        raise HTTPException(
+            status_code=403, detail="Document file does not belong to your organization"
+        )
 
     try:
         # Extract filename from s3_key
