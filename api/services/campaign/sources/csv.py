@@ -1,8 +1,7 @@
 import csv
 import hashlib
 from io import StringIO
-from itertools import islice
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 import httpx
 from loguru import logger
@@ -17,8 +16,11 @@ from api.services.storage import storage_fs
 from api.utils.storage_keys import is_under_org_prefix
 
 MAX_CAMPAIGN_CSV_BYTES = 10_485_760  # same limit as PresignedUploadUrlRequest.file_size
-# Memory bound on parsed rows, not a product limit: a contact row needs about 10 bytes.
+# Memory bounds, not product limits: a contact row needs about 10 bytes, a cell about 4.
+# With the byte cap and the fixed decode they bound what one CSV costs to read, parse
+# and pad to the header's width; what an accepted file costs per contact is the sync.
 MAX_CAMPAIGN_CSV_ROWS = MAX_CAMPAIGN_CSV_BYTES // 10
+MAX_CAMPAIGN_CSV_CELLS = MAX_CAMPAIGN_CSV_BYTES // 4
 
 
 async def _read_capped(response: httpx.Response, file_key: str) -> bytearray:
@@ -45,6 +47,15 @@ async def _read_capped(response: httpx.Response, file_key: str) -> bytearray:
                 f"CSV file is larger than the {MAX_CAMPAIGN_CSV_BYTES // 1048576} MB limit"
             )
     return body
+
+
+def _csv_rows(csv_content: str) -> Iterator[List[str]]:
+    """Yield the parsed rows one by one, reporting a malformed CSV as a ValueError."""
+    try:
+        yield from csv.reader(StringIO(csv_content))
+    except Exception as e:
+        logger.error(f"Failed to parse CSV: {e}")
+        raise ValueError(f"Invalid CSV format: {str(e)}")
 
 
 class CSVSyncService(CampaignSourceSyncService):
@@ -212,14 +223,17 @@ class CSVSyncService(CampaignSourceSyncService):
         return len(queued_runs)
 
     def _parse_csv(self, csv_content: str) -> List[List[str]]:
-        """Parse CSV content into rows"""
-        try:
-            csv_file = StringIO(csv_content)
-            reader = csv.reader(csv_file)
-            rows = list(islice(reader, MAX_CAMPAIGN_CSV_ROWS + 1))
-        except Exception as e:
-            logger.error(f"Failed to parse CSV: {e}")
-            raise ValueError(f"Invalid CSV format: {str(e)}")
-        if len(rows) > MAX_CAMPAIGN_CSV_ROWS:
-            raise ValueError(f"CSV file has more than {MAX_CAMPAIGN_CSV_ROWS} rows")
+        """Parse CSV content into rows, refusing it past the row or the cell bound."""
+        rows: List[List[str]] = []
+        cells = 0
+        for row in _csv_rows(csv_content):
+            if len(rows) == MAX_CAMPAIGN_CSV_ROWS:
+                raise ValueError(f"CSV file has more than {MAX_CAMPAIGN_CSV_ROWS} rows")
+            # What the row holds parsed, or once sync pads it to the header's width.
+            cells += max(len(row), len(rows[0]) if rows else 0)
+            if cells > MAX_CAMPAIGN_CSV_CELLS:
+                raise ValueError(
+                    f"CSV file has more than {MAX_CAMPAIGN_CSV_CELLS} cells"
+                )
+            rows.append(row)
         return rows

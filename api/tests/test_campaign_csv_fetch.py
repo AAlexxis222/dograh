@@ -240,6 +240,15 @@ def test_a_csv_of_phone_numbers_that_fills_the_byte_cap_is_parsed():
 CELL_BUDGET = csv_module.MAX_CAMPAIGN_CSV_BYTES // 4  # a cell needs ~4 bytes
 
 
+def test_a_ten_column_csv_of_short_values_that_fills_the_byte_cap_is_parsed():
+    header = "phone_number,first,last,email,city,country,company,title,tag,lang\n"
+    row = "+34600000000,Maria,Garcia Lopez,maria.garcia@example.com,Madrid,ES,Acme SL,CEO,VIP,a\n"
+    count = (csv_module.MAX_CAMPAIGN_CSV_BYTES - len(header)) // len(row)
+    rows = CSVSyncService()._parse_csv(header + row * count)
+    assert len(rows) == count + 1 and count * 10 > 1_200_000
+    assert rows[0][0] == "phone_number" and rows[-1] == row.rstrip("\n").split(",")
+
+
 def test_a_csv_of_short_empty_cells_past_the_cell_budget_is_refused():
     # Ten bytes per row stays under the row bound, but holds ten cells per row.
     text = ",,,,,,,,,\n" * (CELL_BUDGET // 10 + 1)
