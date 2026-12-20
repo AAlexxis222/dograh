@@ -2,6 +2,7 @@
 
 import csv as stdlib_csv
 import gzip
+import json
 import logging
 from contextlib import contextmanager, suppress
 from io import StringIO
@@ -256,7 +257,13 @@ def test_a_csv_of_phone_numbers_that_fills_the_byte_cap_is_parsed():
     assert rows[0] == ["phone_number"] and rows[-1] == ["+34600000000"]
 
 
-CELL_BUDGET = csv_module.MAX_CAMPAIGN_CSV_BYTES // 4  # a cell needs ~4 bytes
+# What sync adds to a file: the cells it pads short rows with, the names it repeats per row.
+PADDED_CELLS = csv_module.MAX_CAMPAIGN_CSV_BYTES // 4
+KEY_BYTES = 32 * csv_module.MAX_CAMPAIGN_CSV_BYTES
+PADDING_REFUSED = f"CSV file has more than {PADDED_CELLS} missing cells in rows shorter than its header"
+KEYS_REFUSED = (
+    f"CSV file column names, repeated on every row, take more than {KEY_BYTES} bytes"
+)
 
 
 def test_a_ten_column_csv_of_short_values_that_fills_the_byte_cap_is_parsed():
@@ -268,23 +275,70 @@ def test_a_ten_column_csv_of_short_values_that_fills_the_byte_cap_is_parsed():
     assert rows[0][0] == "phone_number" and rows[-1] == row.rstrip("\n").split(",")
 
 
-def test_a_csv_of_short_empty_cells_past_the_cell_budget_is_refused():
-    # Ten bytes per row stays under the row bound, but holds ten cells per row.
-    text = ",,,,,,,,,\n" * (CELL_BUDGET // 10 + 1)
+def test_a_sparse_export_of_60_columns_is_parsed():
+    # A CRM export: five filled columns and 55 empty ones, about half the byte cap.
+    crm = ",".join(f"crm_field_{i}" for i in range(55))
+    header = f"phone_number,first_name,last_name,email,company,{crm}\n"
+    contacts = 45_000
+    text = header + "".join(
+        f"+346{i:08d},Maria,Garcia,maria{i}@example.com,Acme SL" + "," * 55 + "\n"
+        for i in range(contacts)
+    )
     assert len(text) < csv_module.MAX_CAMPAIGN_CSV_BYTES
+    rows = CSVSyncService()._parse_csv(text)
+    assert len(rows) == contacts + 1 and len(rows[-1]) == 60
+
+
+def test_a_rectangular_csv_of_short_empty_cells_is_parsed():
+    # Sync pads nothing in a rectangular file: the byte cap bounds its cells.
+    count = PADDED_CELLS // 10 + 1
+    rows = CSVSyncService()._parse_csv(",,,,,,,,,\n" * count)
+    assert len(rows) == count and rows[-1] == [""] * 10
+
+
+def test_rows_wider_than_the_header_cost_no_padding():
+    # Nine cells past the header's width per row, more in all than the padding bound.
+    header = ",".join(["phone_number"] + [f"c{i}" for i in range(9)]) + "\n"
+    count = PADDED_CELLS // 9 + 1
+    wide = header + ("+34600000000" + "," * 18 + "\n") * count
+    assert len(wide) < csv_module.MAX_CAMPAIGN_CSV_BYTES
+    assert len(CSVSyncService()._parse_csv(wide)) == count + 1
+    # Nor do they offset the padding of blank rows past the bound.
+    blank = "\n" * (PADDED_CELLS // 10 + 1)
+    assert len(wide + blank) < csv_module.MAX_CAMPAIGN_CSV_BYTES
     with pytest.raises(ValueError) as raised:
-        CSVSyncService()._parse_csv(text)
-    assert str(raised.value) == f"CSV file has more than {CELL_BUDGET} cells"
+        CSVSyncService()._parse_csv(wide + blank)
+    assert str(raised.value) == PADDING_REFUSED
 
 
-def test_a_wide_header_over_blank_rows_past_the_cell_budget_is_refused():
+def test_a_wide_header_over_blank_rows_past_the_padding_bound_is_refused():
     # Sync pads every row to the header's width, so a blank row costs that width.
     width = 2**17
-    text = ",".join(["a"] * width) + "\n" + "\n" * (CELL_BUDGET // width)
+    text = ",".join(["a"] * width) + "\n" + "\n" * (PADDED_CELLS // width + 1)
     assert len(text) < csv_module.MAX_CAMPAIGN_CSV_BYTES
     with pytest.raises(ValueError) as raised:
         CSVSyncService()._parse_csv(text)
-    assert str(raised.value) == f"CSV file has more than {CELL_BUDGET} cells"
+    assert str(raised.value) == PADDING_REFUSED
+
+
+@pytest.mark.parametrize(
+    ("char", "count"), [("a", 72), ("\x01", 12)], ids=["ascii", "escaped"]
+)
+def test_long_header_names_repeated_past_the_key_bound_are_refused(char, count):
+    # Sync stores every name, as json.dumps writes it, in every row's context.
+    names = ["phone_number"] + [f"{i:02d}{char * 131_000}" for i in range(count)]
+    allowed = KEY_BYTES // len(json.dumps(names))  # parsed rows, header included
+
+    def csv_of(parsed_rows):
+        phones = "".join(f"+346{i:08d}\n" for i in range(parsed_rows - 1))
+        return ",".join(names) + "\n" + phones
+
+    assert 30 < allowed < 40
+    assert len(csv_of(allowed + 1).encode()) < csv_module.MAX_CAMPAIGN_CSV_BYTES
+    assert len(CSVSyncService()._parse_csv(csv_of(allowed))) == allowed
+    with pytest.raises(ValueError) as raised:
+        CSVSyncService()._parse_csv(csv_of(allowed + 1))
+    assert str(raised.value) == KEYS_REFUSED
 
 
 def test_the_read_cap_matches_the_upload_limit():
