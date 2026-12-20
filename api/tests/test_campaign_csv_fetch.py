@@ -176,6 +176,22 @@ async def test_an_identity_encoded_csv_is_parsed():
     assert rows == [["name", "phone"], ["Jose", "+34600000000"]]
 
 
+@pytest.mark.parametrize("charset", ["iso-8859-1", "punycode", "zlib"])
+async def test_a_declared_charset_is_ignored_and_the_csv_is_decoded_as_utf8(charset):
+    # The uploader sets the stored Content-Type: its charset must not pick the codec.
+    body = "name,phone\nJosé,+34600000000\n".encode() + b"\xff,+34600000001\n"
+    stored = _StoredObject(body)
+    with storage_serving(
+        stored.serve({"Content-Type": f"text/csv; charset={charset}"})
+    ):
+        rows = await CSVSyncService()._fetch_csv_data("campaigns/7/contacts.csv", 7)
+    assert rows == [
+        ["name", "phone"],
+        ["José", "+34600000000"],
+        ["\ufffd", "+34600000001"],
+    ]
+
+
 @pytest.mark.parametrize("size", [CAP, CAP + 1], ids=["read", "refused"])
 async def test_the_streamed_response_is_closed_after_the_read(monkeypatch, size):
     monkeypatch.setattr(csv_module, "MAX_CAMPAIGN_CSV_BYTES", CAP)
