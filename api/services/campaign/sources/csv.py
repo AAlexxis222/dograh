@@ -1,5 +1,6 @@
 import csv
 import hashlib
+import json
 from io import StringIO
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -16,11 +17,12 @@ from api.services.storage import storage_fs
 from api.utils.storage_keys import is_under_org_prefix
 
 MAX_CAMPAIGN_CSV_BYTES = 10_485_760  # same limit as PresignedUploadUrlRequest.file_size
-# Memory bounds, not product limits: a contact row needs about 10 bytes, a cell about 4.
-# With the byte cap and the fixed decode they bound what one CSV costs to read, parse
-# and pad to the header's width; what an accepted file costs per contact is the sync.
+# Memory bounds, not product limits: a contact row needs about 10 bytes. The others bound
+# what the sync adds to a file: the cells padding short rows to the header's width, and
+# the header names stored on every row. The byte cap alone bounds the file's own cells.
 MAX_CAMPAIGN_CSV_ROWS = MAX_CAMPAIGN_CSV_BYTES // 10
-MAX_CAMPAIGN_CSV_CELLS = MAX_CAMPAIGN_CSV_BYTES // 4
+MAX_CAMPAIGN_CSV_PADDED_CELLS = MAX_CAMPAIGN_CSV_BYTES // 4
+MAX_CAMPAIGN_CSV_KEY_BYTES = 32 * MAX_CAMPAIGN_CSV_BYTES
 
 
 async def _read_capped(response: httpx.Response, file_key: str) -> bytearray:
@@ -226,17 +228,29 @@ class CSVSyncService(CampaignSourceSyncService):
         return len(queued_runs)
 
     def _parse_csv(self, csv_content: str) -> List[List[str]]:
-        """Parse CSV content into rows, refusing it past the row or the cell bound."""
+        """Parse CSV content into rows, refusing it past the row bound or the bounds on
+        what sync adds to it."""
         rows: List[List[str]] = []
-        cells = 0
+        width = key_bytes_per_row = padded_cells = key_bytes = 0
         for row in _csv_rows(csv_content):
             if len(rows) == MAX_CAMPAIGN_CSV_ROWS:
                 raise ValueError(f"CSV file has more than {MAX_CAMPAIGN_CSV_ROWS} rows")
-            # What the row holds parsed, or once sync pads it to the header's width.
-            cells += max(len(row), len(rows[0]) if rows else 0)
-            if cells > MAX_CAMPAIGN_CSV_CELLS:
+            if not rows:
+                # The header names as sync stores them in every row's context.
+                width = len(row)
+                key_bytes_per_row = len(json.dumps(self.normalize_headers(row)))
+            # Sync pads a short row to the header's width; a wider row adds nothing.
+            padded_cells += max(width - len(row), 0)
+            if padded_cells > MAX_CAMPAIGN_CSV_PADDED_CELLS:
                 raise ValueError(
-                    f"CSV file has more than {MAX_CAMPAIGN_CSV_CELLS} cells"
+                    f"CSV file has more than {MAX_CAMPAIGN_CSV_PADDED_CELLS} missing "
+                    "cells in rows shorter than its header"
+                )
+            key_bytes += key_bytes_per_row
+            if key_bytes > MAX_CAMPAIGN_CSV_KEY_BYTES:
+                raise ValueError(
+                    "CSV file column names, repeated on every row, take more than "
+                    f"{MAX_CAMPAIGN_CSV_KEY_BYTES} bytes"
                 )
             rows.append(row)
         return rows
