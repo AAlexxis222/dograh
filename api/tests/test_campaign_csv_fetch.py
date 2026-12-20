@@ -176,6 +176,25 @@ async def test_an_identity_encoded_csv_is_parsed():
     assert rows == [["name", "phone"], ["Jose", "+34600000000"]]
 
 
+async def test_the_csv_is_requested_unencoded_from_the_presigned_url():
+    # A server or proxy that compresses on request would answer with a refused coding.
+    seen: list[httpx.Request] = []
+    serve = _StoredObject(b"name,phone\nJose,+34600000000\n").serve()
+
+    def handler(request):
+        seen.append(request)
+        return serve(request)
+
+    with storage_serving(handler):
+        await CSVSyncService()._fetch_csv_data("campaigns/7/contacts.csv", 7)
+    [request] = seen
+    async with _REAL_CLIENT() as client:
+        default = client.build_request("GET", SIGNED)
+    assert request.method == "GET" and request.url == default.url
+    assert set(request.headers) == set(default.headers)  # no header added
+    assert request.headers["accept-encoding"] == "identity"
+
+
 @pytest.mark.parametrize("charset", ["iso-8859-1", "punycode", "zlib"])
 async def test_a_declared_charset_is_ignored_and_the_csv_is_decoded_as_utf8(charset):
     # The uploader sets the stored Content-Type: its charset must not pick the codec.
