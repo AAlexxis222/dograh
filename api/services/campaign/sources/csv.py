@@ -103,9 +103,9 @@ class CSVSyncService(CampaignSourceSyncService):
                 async with client.stream("GET", signed_url) as response:
                     response.raise_for_status()
                     body = await _read_capped(response, file_key)
-                    csv_content = body.decode(
-                        response.encoding or "utf-8", errors="replace"
-                    )
+                    # The uploader sets the stored charset, and some codecs (punycode)
+                    # decode in quadratic time: always decode as UTF-8.
+                    csv_content = body.decode("utf-8", errors="replace")
             except httpx.HTTPError as e:
                 # The URL is presigned (a credential): log and return the key and the failure only.
                 status = (
