@@ -13,12 +13,14 @@ import pytest
 from fastapi import HTTPException
 from loguru import logger
 
+from api import constants
 from api.db.models import OrganizationModel, TelephonyPhoneNumberModel
 from api.routes.public_agent import (
     ResolvedAgentTarget,
     TriggerCallRequest,
     _execute_resolved_target,
 )
+from api.services.telephony import ws_auth
 from api.services.telephony.ari_manager import ARIConnection
 from api.services.telephony.providers.ari.provider import ARIProvider
 from api.services.telephony.providers.cloudonix.provider import CloudonixProvider
@@ -265,6 +267,37 @@ def test_cloudonix_inbound_webhook_masks_the_caller_and_the_called_number(log_li
     )
 
     _assert_masked(log_lines, "2671", "0188")
+
+
+@pytest.fixture
+def secret(monkeypatch):
+    monkeypatch.setattr(constants, "TELEPHONY_WS_TOKEN_SECRET", "unit-test-secret")
+
+
+def _assert_media_token_masked(log_lines):
+    text = "\n".join(log_lines)
+    assert ws_auth.mint_ws_token(7, 9, 42) not in text
+    assert "/api/v1/telephony/ws/7/9/42/[REDACTED]" in text, (
+        "no masked media socket URL in the log: the line did not run"
+    )
+
+
+@pytest.mark.asyncio
+async def test_telnyx_dial_payload_masks_the_media_token(secret, log_lines):
+    await _drive(
+        _telnyx(), "initiate_call", {"data": {"call_control_id": "cc-1"}}, **_outbound()
+    )
+
+    _assert_media_token_masked(log_lines)
+
+
+@pytest.mark.asyncio
+async def test_cloudonix_outbound_payload_masks_the_media_token(secret, log_lines):
+    await _drive(
+        _cloudonix(), "initiate_call", {"token": "sess-1", "domainId": 1}, **_outbound()
+    )
+
+    _assert_media_token_masked(log_lines)
 
 
 def _transfer_config(source: str) -> dict:
