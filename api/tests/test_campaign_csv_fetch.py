@@ -121,24 +121,13 @@ class _StoredObject(httpx.AsyncByteStream):
         return lambda request: httpx.Response(200, headers=headers, stream=self)
 
 
-def _oversized_object(pulled: list[int]):
-    """A 10 KB object streamed in 16-byte chunks with no Content-Length; records each chunk pulled."""
-
-    async def body():
-        for _ in range(10_240 // CHUNK):
-            pulled.append(CHUNK)
-            yield b"x" * CHUNK
-
-    return lambda request: httpx.Response(200, content=body())
-
-
 async def test_an_oversized_csv_is_refused_while_it_streams(monkeypatch):
     monkeypatch.setattr(csv_module, "MAX_CAMPAIGN_CSV_BYTES", CAP)
-    pulled: list[int] = []
+    stored = _StoredObject(b"x" * 10_240)  # 10 KB in 16-byte chunks, no Content-Length
     lines: list[str] = []
     sink = logger.add(lines.append, level="DEBUG", format="{message}")
     try:
-        with storage_serving(_oversized_object(pulled)):
+        with storage_serving(stored.serve()):
             with pytest.raises(ValueError) as raised:
                 await CSVSyncService()._fetch_csv_data("campaigns/7/contacts.csv", 7)
     finally:
@@ -146,7 +135,7 @@ async def test_an_oversized_csv_is_refused_while_it_streams(monkeypatch):
     assert "larger than the" in str(raised.value)
     assert "MB limit" in str(raised.value)
     # the read stopped; the object was not loaded
-    assert len(pulled) <= CAP // CHUNK + 1
+    assert stored.pulled <= CAP // CHUNK + 1
     assert SECRET not in str(raised.value)
     assert SECRET not in "\n".join(lines)
 
@@ -198,7 +187,7 @@ async def test_the_streamed_response_is_closed_after_the_read(monkeypatch, size)
 
 async def test_validate_source_reports_an_oversized_csv_as_invalid(monkeypatch):
     monkeypatch.setattr(csv_module, "MAX_CAMPAIGN_CSV_BYTES", CAP)
-    with storage_serving(_oversized_object([])):
+    with storage_serving(_StoredObject(b"x" * 10_240).serve()):
         result = await CSVSyncService().validate_source("campaigns/7/x.csv", 7)
     assert result.is_valid is False
     assert "MB limit" in result.error.message
