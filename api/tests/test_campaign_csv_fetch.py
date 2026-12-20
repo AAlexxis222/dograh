@@ -237,6 +237,28 @@ def test_a_csv_of_phone_numbers_that_fills_the_byte_cap_is_parsed():
     assert rows[0] == ["phone_number"] and rows[-1] == ["+34600000000"]
 
 
+CELL_BUDGET = csv_module.MAX_CAMPAIGN_CSV_BYTES // 4  # a cell needs ~4 bytes
+
+
+def test_a_csv_of_short_empty_cells_past_the_cell_budget_is_refused():
+    # Ten bytes per row stays under the row bound, but holds ten cells per row.
+    text = ",,,,,,,,,\n" * (CELL_BUDGET // 10 + 1)
+    assert len(text) < csv_module.MAX_CAMPAIGN_CSV_BYTES
+    with pytest.raises(ValueError) as raised:
+        CSVSyncService()._parse_csv(text)
+    assert str(raised.value) == f"CSV file has more than {CELL_BUDGET} cells"
+
+
+def test_a_wide_header_over_blank_rows_past_the_cell_budget_is_refused():
+    # Sync pads every row to the header's width, so a blank row costs that width.
+    width = 2**17
+    text = ",".join(["a"] * width) + "\n" + "\n" * (CELL_BUDGET // width)
+    assert len(text) < csv_module.MAX_CAMPAIGN_CSV_BYTES
+    with pytest.raises(ValueError) as raised:
+        CSVSyncService()._parse_csv(text)
+    assert str(raised.value) == f"CSV file has more than {CELL_BUDGET} cells"
+
+
 def test_the_read_cap_matches_the_upload_limit():
     limit = csv_module.MAX_CAMPAIGN_CSV_BYTES
     PresignedUploadUrlRequest(file_name="a.csv", file_size=limit)
