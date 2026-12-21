@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
@@ -88,7 +89,10 @@ async def get_effective_ai_model_configuration_for_workflow(
     *,
     organization_id: int | None,
     workflow_configurations: dict | None,
+    checked_sections: Collection[str] | None = None,
 ) -> EffectiveAIModelConfiguration:
+    """The configuration a workflow runs with. *checked_sections* names the sections whose keys the caller sends
+    (None: every section); only those refuse a moved destination, see ``resolve_effective_config``."""
     workflow_configurations = workflow_configurations or {}
     v2_override = workflow_configurations.get(
         WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY
@@ -104,6 +108,7 @@ async def get_effective_ai_model_configuration_for_workflow(
     return resolve_effective_config(
         resolved_config.effective,
         workflow_configurations.get("model_overrides"),
+        checked_sections=checked_sections,
     )
 
 

@@ -4,6 +4,7 @@ This module provides reusable quota checking functionality that can be used
 across different endpoints (WebRTC signaling, telephony, public API triggers).
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -657,18 +658,22 @@ async def _effective_config_or_refusal(
     organization_id: int,
     workflow_id: int,
     workflow_configurations: dict | None,
+    checked_sections: Collection[str] | None,
 ) -> tuple[Any, QuotaCheckResult | None]:
     """The configuration the run freezes, or the refusal that stops the run before it exists."""
     try:
         user_config = await get_effective_ai_model_configuration_for_workflow(
             organization_id=organization_id,
             workflow_configurations=workflow_configurations,
+            checked_sections=checked_sections,
         )
     except MaskedSecretUnmatched as exc:
         return None, _refused_start(
             workflow_id, exc.code, exc.where, exc.reason, exc.hint, refusal=exc
         )
 
+    if checked_sections is not None and "stt" not in checked_sections:
+        return user_config, None
     # The factory refuses the same thing inside the pipeline; here it is refused before the run exists.
     flux_refusal = flux_tuned_url_refusal(
         user_config.stt, (workflow_configurations or {}).get("service_tuning")
@@ -730,8 +735,12 @@ async def authorize_workflow_run_start(
     workflow_run_id: int | None = None,
     actor_user: UserModel | None = None,
     definition_id: int | None = None,
+    checked_sections: Collection[str] | None = None,
 ) -> QuotaCheckResult:
     """Authorize a workflow run before any billable call/text runtime starts.
+
+    *checked_sections* names the model sections whose keys the run sends (None: every section, a voice run);
+    only those refuse a moved destination or a Flux tuned URL.
 
     The workflow organization is the billing subject for hosted deployments.
     OSS deployments are billed per service key instead. The workflow owner is
@@ -899,6 +908,7 @@ async def authorize_workflow_run_start(
             organization_id=organization_id,
             workflow_id=workflow_id,
             workflow_configurations=workflow_configurations,
+            checked_sections=checked_sections,
         )
         if refusal is not None:
             return refusal

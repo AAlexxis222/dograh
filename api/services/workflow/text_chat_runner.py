@@ -72,6 +72,8 @@ TEXT_CHAT_CHECKPOINT_VERSION = 1
 TEXT_CHAT_TURN_TIMEOUT_SECONDS = 60.0
 TEXT_CHAT_IDLE_SETTLE_SECONDS = 0.2
 TEXT_CHAT_INTERNAL_CANCEL_REASON = "text_chat_turn_complete"
+# The model sections whose keys text chat sends: it builds only an LLM, never STT, TTS or realtime.
+TEXT_CHAT_SECTIONS = ("llm",)
 
 
 def _pipecat_type_tag(type_: type) -> str:

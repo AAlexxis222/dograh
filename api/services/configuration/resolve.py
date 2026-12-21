@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from api.errors.masked_secret import (
@@ -10,11 +10,15 @@ from api.errors.masked_secret import (
     RUN_TIME_DESTINATION_CHANGED_HINT,
 )
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
-from api.services.configuration.masking import refuse_moved_secrets
+from api.services.configuration.masking import (
+    SERVICE_SECRET_FIELDS,
+    refuse_moved_secrets,
+)
 from api.services.configuration.registry import (
     REGISTRY,
     ServiceType,
 )
+from api.services.configuration.secret_destination import same_service_destination
 
 # Maps override key → (EffectiveAIModelConfiguration field, ServiceType for registry lookup)
 _SECTION_MAP: dict[str, ServiceType] = {
@@ -48,9 +52,22 @@ def inherits_global_section(override: Mapping[str, Any], global_provider: Any) -
     )
 
 
+def _without_inherited_secrets(section: Any, override: Mapping[str, Any]) -> Any:
+    """*section* with every secret its override does not bring set to None: no organization key is left in it."""
+    return section.model_copy(
+        update={
+            field: None
+            for field in SERVICE_SECRET_FIELDS
+            if field in type(section).model_fields and override.get(field) is None
+        }
+    )
+
+
 def resolve_effective_config(
     user_config: EffectiveAIModelConfiguration,
     model_overrides: dict | None,
+    *,
+    checked_sections: Collection[str] | None = None,
 ) -> EffectiveAIModelConfiguration:
     """Deep-merge workflow model_overrides onto global user config.
 
@@ -59,7 +76,9 @@ def resolve_effective_config(
       - If the global section is None, construct a new config from the override.
       - If the provider changes, construct a new config from the override.
       - Otherwise, merge override fields onto the existing config (model_copy), unless that would send
-        a secret the override does not bring to another destination: that raises SecretDestinationChanged.
+        a secret the override does not bring to another destination: for a section in *checked_sections*
+        (None: every section) that raises SecretDestinationChanged; any other section, one the caller sends
+        no key from, keeps no secret the override does not bring.
     - is_realtime is a simple boolean override.
     - Sections not in the override are inherited from global unchanged.
     - The original user_config is never mutated.
@@ -94,6 +113,13 @@ def resolve_effective_config(
             # Same provider — merge fields onto existing config
             merged = base.model_copy(update=override)
             base_values = base.model_dump()
+            if checked_sections is not None and section_key not in checked_sections:
+                if not same_service_destination(
+                    section_key, merged.model_dump(), base_values
+                ):
+                    merged = _without_inherited_secrets(merged, override)
+                setattr(effective, section_key, merged)
+                continue
             # At run time only an omitted override key inherits the organization's; a mask is not looked at here.
             refuse_moved_secrets(
                 section_key,

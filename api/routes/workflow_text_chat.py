@@ -13,6 +13,7 @@ from api.services.auth.depends import get_user_with_selected_organization
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
+from api.services.workflow.text_chat_runner import TEXT_CHAT_SECTIONS
 from api.services.workflow.text_chat_session_service import (
     TextChatPendingTurnLostError,
     TextChatSessionExecutionError,
@@ -113,6 +114,7 @@ async def _ensure_text_chat_quota(
         organization_id=user.selected_organization_id,
         workflow_run_id=workflow_run_id,
         actor_user=user,
+        checked_sections=TEXT_CHAT_SECTIONS,
     )
     if not quota_result.has_quota:
         raise HTTPException(status_code=402, detail=quota_result.error_message)
