@@ -15,6 +15,7 @@ from api.constants import (
 from api.db import db_client
 from api.db.models import UserModel
 from api.enums import OrganizationConfigurationKey
+from api.routes.run_start_refusal import start_refusal_error
 from api.schemas.campaign import (
     CampaignTrafficStatsResponse,
     TrafficSplitRequest,
@@ -447,7 +448,7 @@ async def _authorize_campaign_variants(campaign, user) -> None:
             **({"definition_id": definition_id} if definition_id is not None else {}),
         )
         if not result.has_quota:
-            raise HTTPException(status_code=402, detail=result.error_message)
+            raise start_refusal_error(result)
 
 
 @router.get("/{campaign_id}/traffic-stats")

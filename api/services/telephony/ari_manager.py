@@ -1123,8 +1123,8 @@ class ARIConnection:
             )
             if not quota_result.has_quota:
                 logger.warning(
-                    f"[ARI org={self.organization_id}] Quota exceeded for user {user_id} "
-                    f"— hanging up inbound call {channel_id}"
+                    f"[ARI org={self.organization_id}] Run start refused for user {user_id} "
+                    f"({quota_result.error_code}) — hanging up inbound call {channel_id}"
                 )
                 await mark_workflow_run_failed(
                     workflow_run.id, quota_result.error_message or "Quota exceeded"

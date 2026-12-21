@@ -1012,7 +1012,8 @@ async def handle_inbound_run(request: Request):
             )
             if not quota_result.has_quota:
                 logger.warning(
-                    f"User {user_id} has exceeded quota: {quota_result.error_message}"
+                    f"Inbound run start refused for user {user_id} "
+                    f"({quota_result.error_code}): {quota_result.error_message}"
                 )
                 await mark_workflow_run_failed(
                     workflow_run_id, quota_result.error_message or "Quota exceeded"
@@ -1222,8 +1223,8 @@ async def handle_inbound_telephony(
             )
             if not quota_result.has_quota:
                 logger.warning(
-                    f"User {user_id} has exceeded quota for inbound calls: "
-                    f"{quota_result.error_message}"
+                    f"Inbound run start refused for user {user_id} "
+                    f"({quota_result.error_code}): {quota_result.error_message}"
                 )
                 await mark_workflow_run_failed(
                     workflow_run_id, quota_result.error_message or "Quota exceeded"

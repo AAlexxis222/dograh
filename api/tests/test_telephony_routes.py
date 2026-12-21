@@ -4,6 +4,7 @@ from unittest.mock import ANY, AsyncMock, Mock, patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from loguru import logger
 
 from api.enums import WorkflowRunMode, WorkflowRunState
 from api.errors.masked_secret import (
@@ -670,6 +671,108 @@ async def test_inbound_answers_a_bind_failure_with_its_true_carrier_answer(
     # The bind released the slot before it raised; neither answer releases it again.
     mock_concurrency.release_slot.assert_not_awaited()
     mock_concurrency.release_workflow_run_slot.assert_not_awaited()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.asyncio
+async def test_inbound_logs_a_configuration_refusal_by_its_code(legacy):
+    """RUL-r1-5: the carrier keeps its rejection; the log names the refusal instead of an exceeded quota."""
+    request = SimpleNamespace(headers={}, url="https://api.example.com/inbound/run")
+    provider_class = SimpleNamespace(
+        PROVIDER_NAME="twilio",
+        generate_validation_error_response=Mock(return_value="carrier-answer"),
+    )
+    normalized_data = SimpleNamespace(
+        provider="twilio",
+        direction="inbound",
+        to_number="+15551230000",
+        from_number="+15557650000",
+        to_country="US",
+        from_country="US",
+        account_id="acct-1",
+        call_id="call-1",
+        raw_data={},
+    )
+    config = SimpleNamespace(
+        id=55, organization_id=11, name="Twilio", credentials={"account_sid": "AC123"}
+    )
+    phone_row = SimpleNamespace(id=77, address="+15551230000", inbound_workflow_id=33)
+    provider_instance = SimpleNamespace(
+        verify_inbound_signature=AsyncMock(return_value=True),
+        start_inbound_stream=AsyncMock(),
+    )
+    legacy_context = {
+        "user_id": 99,
+        "organization_id": 11,
+        "provider": "twilio",
+        "telephony_configuration_id": 55,
+    }
+    mark_failed = AsyncMock()
+    lines = []
+    sink_id = logger.add(lambda message: lines.append(str(message)), level="WARNING")
+    try:
+        with (
+            patch(
+                "api.routes.telephony.parse_webhook_request",
+                new=AsyncMock(return_value=({}, "raw-body")),
+            ),
+            patch(
+                "api.routes.telephony._detect_provider",
+                new=AsyncMock(return_value=provider_class),
+            ),
+            patch(
+                "api.routes.telephony.normalize_webhook_data",
+                return_value=normalized_data,
+            ),
+            patch("api.routes.telephony.db_client") as mock_db,
+            patch(
+                "api.routes.telephony.get_telephony_provider_by_id",
+                new=AsyncMock(return_value=provider_instance),
+            ),
+            patch(
+                "api.routes.telephony._validate_inbound_request",
+                new=AsyncMock(
+                    return_value=(True, None, legacy_context, provider_instance)
+                ),
+            ),
+            patch(
+                "api.routes.telephony._create_inbound_workflow_run",
+                new=AsyncMock(return_value=501),
+            ),
+            patch(
+                "api.routes.telephony.authorize_workflow_run_start",
+                new=AsyncMock(return_value=_REFUSED),
+            ),
+            patch("api.routes.telephony.mark_workflow_run_failed", new=mark_failed),
+            patch("api.routes.telephony.call_concurrency") as mock_concurrency,
+        ):
+            mock_configuration_cascade(mock_db)
+            mock_db.find_inbound_route_by_account = AsyncMock(
+                return_value=(config, phone_row)
+            )
+            mock_db.get_workflow = AsyncMock(
+                return_value=SimpleNamespace(id=33, user_id=99)
+            )
+            mock_concurrency.acquire_org_slot = AsyncMock(return_value=object())
+            mock_concurrency.bind_workflow_run = AsyncMock()
+            mock_concurrency.release_workflow_run_slot = AsyncMock()
+
+            if legacy:
+                response = await handle_inbound_telephony(33, request)
+            else:
+                response = await handle_inbound_run(request)
+    finally:
+        logger.remove(sink_id)
+
+    assert response == "carrier-answer"
+    provider_class.generate_validation_error_response.assert_called_once_with(
+        TelephonyError.QUOTA_EXCEEDED
+    )
+    mark_failed.assert_awaited_once_with(501, _REFUSED.error_message)
+    mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
+    log = "\n".join(lines)
+    assert "masked_secret_unmatched" in log  # red today: "has exceeded quota"
+    assert "exceeded quota" not in log
 
 
 @pytest.mark.asyncio
