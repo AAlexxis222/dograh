@@ -19,7 +19,13 @@ from api.services.configuration.ai_model_configuration import (
     ResolvedAIModelConfiguration,
     merge_ai_model_configuration_v2_secrets,
 )
-from api.services.configuration.masking import MaskedSecretUnmatched, mask_key, same_destination
+from api.services.configuration.masking import (
+    MaskedSecretUnmatched,
+    mask_key,
+    same_destination,
+    same_service_destination,
+    same_url_origin,
+)
 from api.services.configuration.merge import merge_user_configurations, merge_workflow_configuration_secrets
 from api.services.configuration.options.deepgram import DEEPGRAM_DEFAULT_BASE_URL
 from api.services.configuration.registry import DeepgramSTTConfiguration, OpenAILLMService, OpenAITTSService
@@ -70,10 +76,68 @@ def test_same_destination_with_no_fields_is_a_fixed_destination():
         ("{{base}}/hook", "https://crm.example.com/hook", False),
         ("https://h:{{p}}/x", "https://h:{{p}}/x", True),  # R8: the port does not parse, the whole text decides
         ("https://h:{{p}}/x", "https://h:{{q}}/x", False),
+        ("https://hooks.zapier.com/x?id=A", "https://hooks.zapier.com/x?id=B", False),  # same receiver, other query
+        ("https://hooks.zapier.com/x?id=A", "https://hooks.zapier.com/x?id=A", True),
+        ("https://h/hook/", "https://h/hook", True),  # a final slash does not count
+        ("https://h", "https://h/", True),  # an empty path is "/"
+        ("h/hook", "https://h/hook", True),  # no scheme reads as https
+        ("h/hook", "https://attacker.example/hook", False),
+        ("wss://h/x", "https://h/x", True),  # wss and https are one class
+        ("ws://h:80/x", "http://h/x", True),  # ws and http are one class, port 80
+        ("ws://h/x", "https://h/x", False),  # ... and the two classes differ
     ],
 )
 def test_templated_tool_url_is_compared_by_full_destination(incoming, stored, same):
     assert same_destination({"config": {"url": incoming}}, {"config": {"url": stored}}, ("config.url",)) is same
+
+
+def test_same_destination_takes_the_default_on_both_sides():
+    default = "https://api.eu.deepgram.com"
+    defaults = {"base_url": default}
+    fields = ("base_url",)
+    assert same_destination({}, {"base_url": default}, fields, defaults=defaults)  # absent = the default
+    assert same_destination({"base_url": ""}, {"base_url": None}, fields, defaults=defaults)
+    assert same_destination({"base_url": default}, {}, fields, defaults=defaults)
+    assert not same_destination({}, {"base_url": EVIL}, fields, defaults=defaults)
+    assert not same_destination({"base_url": EVIL}, {}, fields, defaults=defaults)
+    assert not same_destination({}, {"base_url": default}, fields)  # no defaults: absent is None
+
+
+def test_qa_endpoint_only_counts_for_an_azure_qa_provider():
+    fields = ("data.qa_provider", "data.qa_endpoint")
+    defaults = secret_surfaces.SECRET_DESTINATION_DEFAULTS
+
+    def node(provider, endpoint):
+        return {"data": {"qa_provider": provider, "qa_endpoint": endpoint}}
+
+    assert same_destination(node("openai", "https://a"), node("openai", "https://b"), fields)  # never sent
+    assert not same_destination(node("azure", "https://a"), node("azure", "https://b"), fields)
+    assert same_destination(node("azure", "https://a"), node("azure", "https://a"), fields)
+    assert not same_destination(node("azure", "https://a"), node("openai", "https://a"), fields)
+    # an absent provider is "openai" (the default) on both sides
+    assert same_destination({"data": {"qa_endpoint": "https://a"}}, node("openai", "https://b"), fields, defaults=defaults)
+    assert not same_destination({"data": {}}, node("azure", None), fields, defaults=defaults)
+
+
+def test_same_service_destination_applies_the_registry_defaults():
+    stored = {"provider": "deepgram", "base_url": DEEPGRAM_DEFAULT_BASE_URL}
+    assert same_service_destination("stt", {"provider": "deepgram"}, stored)  # base_url omitted = the default
+    assert same_service_destination("stt", {"base_url": DEEPGRAM_DEFAULT_BASE_URL}, stored)  # provider omitted = stored
+    assert not same_service_destination("stt", {"provider": "deepgram", "base_url": EVIL}, stored)
+    assert not same_service_destination("stt", {"provider": "deepgram"}, {**stored, "base_url": EVIL})
+
+
+def test_same_service_destination_has_no_default_for_a_required_endpoint():
+    azure = {"provider": "azure", "endpoint": "https://res.openai.azure.com"}
+    assert same_service_destination("llm", dict(azure), azure)
+    assert not same_service_destination("llm", {"provider": "azure"}, azure)  # required, no default: absent differs
+    assert not same_service_destination("llm", {**azure, "endpoint": EVIL}, azure)
+
+
+def test_same_url_origin_ignores_the_path_and_the_query():
+    assert same_url_origin("https://h/a?x=1", "https://H.:443/b")
+    assert not same_url_origin("https://h/a", "https://other/a")
+    assert not same_url_origin("https://h/a", "http://h/a")
 
 
 def test_every_graph_and_tool_secret_declares_its_destination():
