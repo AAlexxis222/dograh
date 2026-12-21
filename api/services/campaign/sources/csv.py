@@ -1,7 +1,8 @@
 import csv
 import hashlib
+import json
 from io import StringIO
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 import httpx
 from loguru import logger
@@ -14,6 +15,49 @@ from api.services.campaign.source_sync import (
 )
 from api.services.storage import storage_fs
 from api.utils.storage_keys import is_under_org_prefix
+
+MAX_CAMPAIGN_CSV_BYTES = 10_485_760  # same limit as PresignedUploadUrlRequest.file_size
+# Memory bounds, not product limits: a contact row needs about 10 bytes. The others bound
+# what the sync adds to a file: the cells padding short rows to the header's width, and
+# the header names stored on every row. The byte cap alone bounds the file's own cells.
+MAX_CAMPAIGN_CSV_ROWS = MAX_CAMPAIGN_CSV_BYTES // 10
+MAX_CAMPAIGN_CSV_PADDED_CELLS = MAX_CAMPAIGN_CSV_BYTES // 4
+MAX_CAMPAIGN_CSV_KEY_BYTES = 32 * MAX_CAMPAIGN_CSV_BYTES
+
+
+async def _read_capped(response: httpx.Response, file_key: str) -> bytearray:
+    """Read the body as stored, refusing it once it passes MAX_CAMPAIGN_CSV_BYTES (never loaded whole)."""
+    # httpx decodes each raw read whole, per Content-Encoding token, before any cap could
+    # see it: refuse an encoded object and read raw bytes, so httpx decodes nothing.
+    encodings = {
+        value.strip().lower()
+        for value in response.headers.get_list("content-encoding", split_commas=True)
+    }
+    if encodings - {"identity"}:
+        logger.warning(
+            f"CSV file {file_key} is stored with Content-Encoding {response.headers['content-encoding']!r}"
+        )
+        raise ValueError("CSV file must be uploaded uncompressed")
+    body = bytearray()
+    async for chunk in response.aiter_raw():
+        body.extend(chunk)
+        if len(body) > MAX_CAMPAIGN_CSV_BYTES:
+            logger.warning(
+                f"CSV file {file_key} exceeds the {MAX_CAMPAIGN_CSV_BYTES} byte limit"
+            )
+            raise ValueError(
+                f"CSV file is larger than the {MAX_CAMPAIGN_CSV_BYTES // 1048576} MB limit"
+            )
+    return body
+
+
+def _csv_rows(csv_content: str) -> Iterator[List[str]]:
+    """Yield the parsed rows one by one, reporting a malformed CSV as a ValueError."""
+    try:
+        yield from csv.reader(StringIO(csv_content))
+    except Exception as e:
+        logger.error(f"Failed to parse CSV: {e}")
+        raise ValueError(f"Invalid CSV format: {str(e)}")
 
 
 class CSVSyncService(CampaignSourceSyncService):
@@ -69,9 +113,15 @@ class CSVSyncService(CampaignSourceSyncService):
 
         async with httpx.AsyncClient() as client:
             try:
-                response = await client.get(signed_url)
-                response.raise_for_status()
-                csv_content = response.text
+                # Ask for the object as stored: _read_capped refuses any other coding.
+                async with client.stream(
+                    "GET", signed_url, headers={"Accept-Encoding": "identity"}
+                ) as response:
+                    response.raise_for_status()
+                    body = await _read_capped(response, file_key)
+                    # The uploader sets the stored charset, and some codecs (punycode)
+                    # decode in quadratic time: always decode as UTF-8.
+                    csv_content = body.decode("utf-8", errors="replace")
             except httpx.HTTPError as e:
                 # The URL is presigned (a credential): log and return the key and the failure only.
                 status = (
@@ -178,11 +228,29 @@ class CSVSyncService(CampaignSourceSyncService):
         return len(queued_runs)
 
     def _parse_csv(self, csv_content: str) -> List[List[str]]:
-        """Parse CSV content into rows"""
-        try:
-            csv_file = StringIO(csv_content)
-            reader = csv.reader(csv_file)
-            return list(reader)
-        except Exception as e:
-            logger.error(f"Failed to parse CSV: {e}")
-            raise ValueError(f"Invalid CSV format: {str(e)}")
+        """Parse CSV content into rows, refusing it past the row bound or the bounds on
+        what sync adds to it."""
+        rows: List[List[str]] = []
+        width = key_bytes_per_row = padded_cells = key_bytes = 0
+        for row in _csv_rows(csv_content):
+            if len(rows) == MAX_CAMPAIGN_CSV_ROWS:
+                raise ValueError(f"CSV file has more than {MAX_CAMPAIGN_CSV_ROWS} rows")
+            if not rows:
+                # The header names as sync stores them in every row's context.
+                width = len(row)
+                key_bytes_per_row = len(json.dumps(self.normalize_headers(row)))
+            # Sync pads a short row to the header's width; a wider row adds nothing.
+            padded_cells += max(width - len(row), 0)
+            if padded_cells > MAX_CAMPAIGN_CSV_PADDED_CELLS:
+                raise ValueError(
+                    f"CSV file has more than {MAX_CAMPAIGN_CSV_PADDED_CELLS} missing "
+                    "cells in rows shorter than its header"
+                )
+            key_bytes += key_bytes_per_row
+            if key_bytes > MAX_CAMPAIGN_CSV_KEY_BYTES:
+                raise ValueError(
+                    "CSV file column names, repeated on every row, take more than "
+                    f"{MAX_CAMPAIGN_CSV_KEY_BYTES} bytes"
+                )
+            rows.append(row)
+        return rows
