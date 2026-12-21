@@ -284,7 +284,7 @@ def test_ari_destinations_are_the_fields_the_pbx_guard_checks():
 
 
 def test_masked_secret_unmatched_keeps_its_texts_and_takes_a_reason():
-    from api.services.configuration.masking import DESTINATION_CHANGED
+    from api.errors.masked_secret import DESTINATION_CHANGED
 
     plain = MaskedSecretUnmatched("x")
     assert (
@@ -729,7 +729,7 @@ def test_v2_provider_change_keeps_today_s_path():  # R26, regression (D-5): noth
 
 
 def test_run_time_override_does_not_inherit_the_org_key_for_a_new_base_url():
-    from api.services.configuration.masking import (
+    from api.errors.masked_secret import (
         RUN_TIME_DESTINATION_CHANGED,
         RUN_TIME_DESTINATION_CHANGED_HINT,
     )

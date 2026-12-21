@@ -3,14 +3,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from api.services.call_concurrency import (
-    AdmissionBackendUnavailableError,
-    CallConcurrencyLimitError,
-)
-from api.services.configuration.masking import (
+from api.errors.masked_secret import (
     RUN_TIME_DESTINATION_CHANGED,
     RUN_TIME_DESTINATION_CHANGED_HINT,
     MaskedSecretUnmatched,
+)
+from api.services.call_concurrency import (
+    AdmissionBackendUnavailableError,
+    CallConcurrencyLimitError,
 )
 from api.services.quota_service import QuotaCheckResult
 

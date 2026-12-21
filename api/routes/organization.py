@@ -21,6 +21,7 @@ from api.db.telephony_phone_number_client import TelephonyPhoneNumberConflictErr
 from api.db.telephony_trunk_client import TelephonyTrunkConflictError
 from api.enums import OrganizationConfigurationKey, PostHogEvent
 from api.errors.failure import ErrorSource, classify_exception, log_failure
+from api.errors.masked_secret import SecretDestinationChanged
 from api.errors.mps import MPSUnavailableError
 from api.schemas.ai_model_configuration import (
     DOGRAH_DEFAULT_LANGUAGE,
@@ -82,8 +83,6 @@ from api.services.configuration.default_configurations import (
 )
 from api.services.configuration.defaults import DEFAULT_SERVICE_PROVIDERS
 from api.services.configuration.masking import (
-    DESTINATION_CHANGED,
-    MaskedSecretUnmatched,
     is_mask_of,
     mask_key,
     mask_user_config,
@@ -879,10 +878,7 @@ def preserve_masked_fields(provider: str, request_dict: dict, existing: dict):
                 url_fields=secret_surfaces.TELEPHONY_DESTINATION_URL_FIELDS,
                 defaults=_TELEPHONY_DESTINATION_DEFAULTS.get(provider),
             ):
-                raise MaskedSecretUnmatched(
-                    f"telephony_configuration:{field_name}",
-                    reason=DESTINATION_CHANGED,
-                )
+                raise SecretDestinationChanged(f"telephony_configuration:{field_name}")
             _set_nested_field(request_dict, field_name, existing_value)
 
 
@@ -1941,10 +1937,7 @@ async def save_langfuse_credentials_for_organization(
         for field_name in ("public_key", "secret_key"):
             if is_mask_of(getattr(request, field_name), stored.get(field_name, "")):
                 if not same_host:
-                    raise MaskedSecretUnmatched(
-                        f"langfuse_credentials:{field_name}",
-                        reason=DESTINATION_CHANGED,
-                    )
+                    raise SecretDestinationChanged(f"langfuse_credentials:{field_name}")
                 config_value[field_name] = stored[field_name]
 
     await db_client.upsert_configuration(

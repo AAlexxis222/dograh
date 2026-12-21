@@ -21,6 +21,7 @@ from api.errors.failure import (
     classify_exception,
     log_failure,
 )
+from api.errors.masked_secret import MASKED_SECRET_UNMATCHED, MaskedSecretUnmatched
 from api.services.configuration.ai_model_configuration import (
     get_effective_ai_model_configuration_for_workflow,
 )
@@ -31,10 +32,6 @@ from api.services.configuration.cascade import (
     run_config_with_credentials,
 )
 from api.services.configuration.client_urls import flux_tuned_url_refusal
-from api.services.configuration.masking import (
-    MASKED_SECRET_UNMATCHED,
-    MaskedSecretUnmatched,
-)
 from api.services.configuration.registry import ServiceProviders
 from api.services.managed_model_services import (
     MPS_CORRELATION_ID_CONTEXT_KEY,

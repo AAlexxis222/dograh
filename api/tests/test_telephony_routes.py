@@ -6,6 +6,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.enums import WorkflowRunMode, WorkflowRunState
+from api.errors.masked_secret import (
+    RUN_TIME_DESTINATION_CHANGED,
+    RUN_TIME_DESTINATION_CHANGED_HINT,
+    MaskedSecretUnmatched,
+)
 from api.errors.telephony_errors import TelephonyError
 from api.routes.telephony import (
     _handle_telephony_websocket,
@@ -18,11 +23,6 @@ from api.services.call_concurrency import (
     AdmissionBackendUnavailableError,
     CallConcurrencyLimitError,
     WorkflowRunSlotAlreadyBoundError,
-)
-from api.services.configuration.masking import (
-    RUN_TIME_DESTINATION_CHANGED,
-    RUN_TIME_DESTINATION_CHANGED_HINT,
-    MaskedSecretUnmatched,
 )
 from api.services.quota_service import QuotaCheckResult
 from api.services.runtime.durations import cell_durations

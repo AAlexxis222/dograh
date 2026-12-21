@@ -5,6 +5,11 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from api.errors.masked_secret import (
+    RUN_TIME_DESTINATION_CHANGED,
+    RUN_TIME_DESTINATION_CHANGED_HINT,
+    MaskedSecretUnmatched,
+)
 from api.routes.public_agent import (
     ResolvedAgentTarget,
     TriggerCallRequest,
@@ -14,11 +19,6 @@ from api.routes.public_agent import (
 from api.services.call_concurrency import (
     AdmissionBackendUnavailableError,
     CallConcurrencyLimitError,
-)
-from api.services.configuration.masking import (
-    RUN_TIME_DESTINATION_CHANGED,
-    RUN_TIME_DESTINATION_CHANGED_HINT,
-    MaskedSecretUnmatched,
 )
 from api.services.quota_service import QuotaCheckResult
 from api.services.runtime.durations import cell_durations

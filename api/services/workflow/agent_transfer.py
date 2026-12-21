@@ -16,7 +16,7 @@ from pipecat.frames.frames import (
     LLMMessagesAppendFrame,
 )
 
-from api.services.configuration.masking import MaskedSecretUnmatched
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.services.pipecat.agent_runtime_factory import AgentBuildError
 from api.services.pipecat.audio_playback import play_hold_audio_loop
 from api.services.workflow.agent_handoff_context import build_handoff_snapshot

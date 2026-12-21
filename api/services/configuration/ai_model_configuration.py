@@ -12,6 +12,7 @@ from api.constants import MPS_API_URL
 from api.db import db_client
 from api.db.models import OrganizationConfigurationModel
 from api.enums import OrganizationConfigurationKey
+from api.errors.masked_secret import MaskedSecretUnmatched, SecretDestinationChanged
 from api.schemas.ai_model_configuration import (
     DOGRAH_DEFAULT_LANGUAGE,
     DOGRAH_DEFAULT_VOICE,
@@ -26,9 +27,7 @@ from api.schemas.ai_model_configuration import (
     compile_ai_model_configuration_v2,
 )
 from api.services.configuration.masking import (
-    DESTINATION_CHANGED,
     SERVICE_SECRET_FIELDS,
-    MaskedSecretUnmatched,
     contains_masked_key,
     mask_key,
     resolve_masked_api_keys,
@@ -416,9 +415,7 @@ def _merge_service_secret_fields(
             and existing_secret
             and (incoming_secret is None or contains_masked_key(incoming_secret))
         ):
-            raise MaskedSecretUnmatched(
-                f"{where}.{secret_field}", reason=DESTINATION_CHANGED
-            )
+            raise SecretDestinationChanged(f"{where}.{secret_field}")
         if incoming_secret is None:
             incoming[secret_field] = existing_secret
         elif contains_masked_key(incoming_secret):

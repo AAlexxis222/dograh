@@ -20,7 +20,7 @@ from api.errors.failure import (
     classify_exception,
     log_failure,
 )
-from api.services.configuration.masking import MaskedSecretUnmatched
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.services.integrations import (
     IntegrationCompletionContext,
     has_completion_handlers,

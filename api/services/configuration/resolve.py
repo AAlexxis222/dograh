@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
-from api.services.configuration.masking import (
+from api.errors.masked_secret import (
     RUN_TIME_DESTINATION_CHANGED,
     RUN_TIME_DESTINATION_CHANGED_HINT,
-    SERVICE_SECRET_FIELDS,
-    MaskedSecretUnmatched,
+    SecretDestinationChanged,
 )
+from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
+from api.services.configuration.masking import SERVICE_SECRET_FIELDS
 from api.services.configuration.registry import (
     REGISTRY,
     ServiceType,
@@ -47,7 +47,7 @@ def resolve_effective_config(
       - If the global section is None, construct a new config from the override.
       - If the provider changes, construct a new config from the override.
       - Otherwise, merge override fields onto the existing config (model_copy), unless that would send
-        a secret the override does not bring to another destination: that raises MaskedSecretUnmatched.
+        a secret the override does not bring to another destination: that raises SecretDestinationChanged.
     - is_realtime is a simple boolean override.
     - Sections not in the override are inherited from global unchanged.
     - The original user_config is never mutated.
@@ -92,7 +92,7 @@ def resolve_effective_config(
                     if override.get(secret_field) is None and base_values.get(
                         secret_field
                     ):
-                        raise MaskedSecretUnmatched(
+                        raise SecretDestinationChanged(
                             f"model_overrides:{section_key}.{secret_field}",
                             reason=RUN_TIME_DESTINATION_CHANGED,
                             hint=RUN_TIME_DESTINATION_CHANGED_HINT,

@@ -7,13 +7,12 @@ stored, while honouring masked API keys.
 import copy
 from typing import Any, Dict
 
+from api.errors.masked_secret import SecretDestinationChanged
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.masking import (
-    DESTINATION_CHANGED,
     MODEL_OVERRIDE_FIELDS,
     SERVICE_SECRET_FIELDS,
     VOICEMAIL_DETECTION_KEY,
-    MaskedSecretUnmatched,
     contains_masked_key,
     is_mask_of,
     resolve_masked_api_keys,
@@ -73,9 +72,7 @@ def _merge_service_secret_fields(
             else preserve_missing
         )
         if restores_stored and existing_secret and not same_destination:
-            raise MaskedSecretUnmatched(
-                f"{where}.{secret_field}", reason=DESTINATION_CHANGED
-            )
+            raise SecretDestinationChanged(f"{where}.{secret_field}")
         if incoming_secret is not None:
             if contains_masked_key(incoming_secret):
                 incoming_cfg[secret_field] = (

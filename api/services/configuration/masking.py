@@ -16,6 +16,11 @@ from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any, Dict, Optional
 
+# MaskedSecretUnmatched lived here before api/errors/masked_secret.py: re-exported for the imports that name this module.
+from api.errors.masked_secret import (
+    MaskedSecretUnmatched as MaskedSecretUnmatched,
+)
+from api.errors.masked_secret import SecretDestinationChanged
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.credential_refs import is_credential_marker
 from api.services.configuration.registry import ServiceConfig
@@ -68,38 +73,6 @@ def check_for_masked_keys(config: "EffectiveAIModelConfiguration") -> None:
                     f"The {field} {secret_field} appears to be masked. "
                     "Please provide the actual value, not the masked value."
                 )
-
-
-MASKED_SECRET_UNMATCHED = "masked_secret_unmatched"
-_UNMATCHED_REASON = "a masked value was sent where no stored value matches it"
-_UNMATCHED_HINT = (
-    "type the full value again; a mask only keeps the value it was read with"
-)
-# VOZ-N0-42: the stored secret was saved for another destination than the one this request names.
-DESTINATION_CHANGED = "the stored value was saved for another destination (its URL, region or provider changed)"
-# At run time a workflow override that moves a service to another destination does not inherit the organization's key.
-RUN_TIME_DESTINATION_CHANGED = "the workflow override points this service at another destination and has no key of its own"
-RUN_TIME_DESTINATION_CHANGED_HINT = (
-    "set the key in the workflow override, or remove its destination change"
-)
-
-
-class MaskedSecretUnmatched(Exception):
-    """A masked secret came back with no stored value it masks (VOZ-AC-B0-28 shape).
-
-    Storing it would replace the real secret with its mask. Never carries a
-    value: ``where`` names the field. ``reason`` and ``hint`` replace the
-    default texts when the cause is a changed destination (VOZ-N0-42)."""
-
-    def __init__(
-        self, where: str, *, reason: str | None = None, hint: str | None = None
-    ):
-        self.code, self.where = MASKED_SECRET_UNMATCHED, where
-        self.reason = reason or _UNMATCHED_REASON
-        self.hint = hint or _UNMATCHED_HINT
-        super().__init__(
-            f"code={self.code} where={where} reason={self.reason} hint={self.hint}"
-        )
 
 
 def mask_key(real_key: str, visible: int = VISIBLE_CHARS) -> str:
@@ -343,9 +316,7 @@ def merge_masked_paths(
                     defaults=secret_surfaces.SECRET_DESTINATION_DEFAULTS,
                     conditions=secret_surfaces.SECRET_DESTINATION_CONDITIONS,
                 ):
-                    raise MaskedSecretUnmatched(
-                        f"{where}:{_describe(identity)}", reason=DESTINATION_CHANGED
-                    )
+                    raise SecretDestinationChanged(f"{where}:{_describe(identity)}")
                 container[key] = real
             elif contains_masked_key(value) and pattern not in keep_unmatched:
                 raise MaskedSecretUnmatched(f"{where}:{_describe(identity)}")
