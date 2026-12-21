@@ -59,9 +59,11 @@ async def create_qa_llm_service(
 
     workflow_configurations = run_config_with_credentials(workflow_run)
 
+    # QA builds only the LLM: a moved STT, TTS or realtime destination is not its to refuse.
     user_configuration = await get_effective_ai_model_configuration_for_workflow(
         organization_id=workflow_run.workflow.organization_id,
         workflow_configurations=workflow_configurations,
+        checked_sections=("llm",),
     )
     if user_configuration.llm is None:
         return None

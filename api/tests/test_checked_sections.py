@@ -6,7 +6,7 @@ section."""
 
 from secrets import token_hex
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -22,6 +22,7 @@ from api.services.configuration.registry import (
     OpenAITTSService,
 )
 from api.services.configuration.resolve import resolve_effective_config
+from api.services.workflow.qa.llm_config import create_qa_llm_service
 from api.tests.test_quota_service import _patch_workflow_context
 
 LLM_KEY, STT_KEY, TTS_KEY = (token_hex(12) for _ in range(3))  # generated per run
@@ -132,3 +133,49 @@ async def test_an_llm_only_run_start_still_refuses_a_moved_llm(monkeypatch):
     assert result.has_quota is False
     assert result.refusal.where == "model_overrides:llm.api_key"
 
+
+async def _qa_with(overrides):
+    factory = Mock(return_value=object())
+    run = SimpleNamespace(
+        workflow=SimpleNamespace(organization_id=1), initial_context={}
+    )
+    with (
+        patch(
+            "api.services.workflow.qa.llm_config.run_config_with_credentials",
+            return_value={"model_overrides": overrides},
+        ),
+        patch(
+            "api.services.configuration.ai_model_configuration.get_resolved_ai_model_configuration",
+            AsyncMock(
+                return_value=ResolvedAIModelConfiguration(
+                    effective=_stored(), source="organization_v2"
+                )
+            ),
+        ),
+        patch(
+            "api.services.workflow.qa.llm_config.create_llm_service_with_model_override",
+            factory,
+        ),
+    ):
+        result = await create_qa_llm_service(
+            SimpleNamespace(qa_use_workflow_llm=True, qa_model="default"), run
+        )
+    return result, factory
+
+
+@pytest.mark.asyncio
+async def test_post_call_qa_is_not_refused_for_a_moved_stt():
+    result, factory = await _qa_with(
+        MOVED_STT
+    )  # red today: MaskedSecretUnmatched for model_overrides:stt.api_key
+    assert result is not None and result[1] == "gpt-4.1"
+    config = factory.call_args.args[0]
+    assert config.llm.api_key == LLM_KEY
+    assert config.stt.get_all_api_keys() == []
+
+
+@pytest.mark.asyncio
+async def test_post_call_qa_still_refuses_a_moved_llm():
+    with pytest.raises(MaskedSecretUnmatched) as refused:
+        await _qa_with(MOVED_LLM)
+    assert refused.value.where == "model_overrides:llm.api_key"

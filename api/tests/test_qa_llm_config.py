@@ -147,6 +147,7 @@ async def test_workflow_llm_delegates_typed_config_to_central_factory():
     config_resolver.assert_awaited_once_with(
         organization_id=1,
         workflow_configurations={"source": "frozen"},
+        checked_sections=("llm",),
     )
     factory.assert_called_once_with(
         config,
