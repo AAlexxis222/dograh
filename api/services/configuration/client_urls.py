@@ -15,6 +15,7 @@ from api.services.configuration.options import (
 )
 from api.services.configuration.registry import ServiceProviders
 from api.services.configuration.secret_destination import same_url_origin
+from api.services.pipecat.service_tuning import tuning_for
 from api.services.security.egress_flag import url_guard_enforced
 from api.services.security.egress_guard import EgressBlocked
 
@@ -71,12 +72,16 @@ def validate_deepgram_nova_url(base_url: str) -> None:
     )
 
 
-def flux_tuned_url_refusal(stt_config, ctor_url: str | None) -> KnobRefusal | None:
+def flux_tuned_url_refusal(stt_config, tuning: dict | None) -> KnobRefusal | None:
     """The refusal for a tuned Flux ``ctor.url`` on another host or port than the STT endpoint the key was saved for.
 
-    Flux connects to ``ctor.url`` instead of the endpoint, so the STT key would go there (VOZ-N0-42, site 4).
-    ``None`` when there is nothing to refuse: no tuned URL, no Deepgram Flux STT, or the same origin as the endpoint.
+    ``tuning`` is the run's ``service_tuning`` document; the tuned URL is read from it here, so the run-start check
+    and the service factory refuse the same URL. Flux connects to ``ctor.url`` instead of the endpoint, so the STT
+    key would go there (VOZ-N0-42, site 4). ``None`` when there is nothing to refuse: no tuned URL, no Deepgram Flux
+    STT, or the same origin as the endpoint.
     """
+    plan = tuning_for(tuning, "stt", ServiceProviders.DEEPGRAM.value)
+    ctor_url = plan.ctor.get("url")
     if (
         ctor_url is None
         or stt_config is None
