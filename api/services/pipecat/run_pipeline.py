@@ -10,6 +10,7 @@ from loguru import logger
 from api.db import db_client
 from api.enums import WorkflowRunMode
 from api.errors.failure import mark_failure_reported, url_origin
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.schemas.answer_supervisor import resolve_answer_supervisor_config
 from api.schemas.turn_configuration import (
     DEFAULT_HYBRID_HOLD_MS,
@@ -109,6 +110,7 @@ from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.pipecat_engine import PipecatEngine
 from api.services.workflow.voz_bug_18 import resolve_turn_start
 from api.services.workflow.workflow_graph import WorkflowGraph
+from api.services.workflow_run_failure import mark_workflow_run_failed
 from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -401,6 +403,31 @@ def _create_realtime_user_turn_config(provider: str, model: str | None = None):
     return local_vad_turn_config(enable_interruptions=True)
 
 
+async def _resolve_run_model_configuration(
+    workflow_run_id: int, organization_id: int | None, run_configs: dict
+):
+    """The run's model overrides resolved onto the live organization configuration.
+
+    The run-start check resolved them already; an organization edit since then can make this resolve refuse a moved
+    destination (VOZ-AC-B0-31). The run then ends by name before any service is built, and the refusal propagates
+    as before. Its text names the code, reason and field, never a value or a URL."""
+    # Imported here so tests can patch it on its source module.
+    from api.services.configuration.ai_model_configuration import (
+        get_effective_ai_model_configuration_for_workflow,
+    )
+
+    try:
+        return await get_effective_ai_model_configuration_for_workflow(
+            organization_id=organization_id,
+            workflow_configurations=run_configs,
+        )
+    except MaskedSecretUnmatched as e:
+        await mark_workflow_run_failed(
+            workflow_run_id, f"{e.code}: {e.reason} ({e.where})"
+        )
+        raise
+
+
 @asynccontextmanager
 async def _call_lifetime(workflow_run_id: int) -> AsyncIterator[None]:
     """The lifetime of one call on this worker. It is registered before any async setup, so deploy drains see calls
@@ -497,10 +524,6 @@ async def _run_pipeline_telephony_impl(
     # Resolve effective org config here so the transport can tune its
     # bot-stopped-speaking fallback based on is_realtime; pass the resolved
     # values into _run_pipeline so it doesn't fetch them again.
-    from api.services.configuration.ai_model_configuration import (
-        get_effective_ai_model_configuration_for_workflow,
-    )
-
     # Read every setting from the configuration frozen on the run. The workflow
     # row's workflow_configurations column tracks the latest *draft*, and the
     # pinned definition can still be edited, so either would let later edits
@@ -509,9 +532,8 @@ async def _run_pipeline_telephony_impl(
     ambient_noise_config = scope_ambient_noise_to_org(
         run_configs.get("ambient_noise_configuration"), workflow.organization_id
     )
-    user_config = await get_effective_ai_model_configuration_for_workflow(
-        organization_id=workflow.organization_id,
-        workflow_configurations=run_configs,
+    user_config = await _resolve_run_model_configuration(
+        workflow_run_id, workflow.organization_id, run_configs
     )
     is_realtime = bool(user_config.is_realtime and user_config.realtime is not None)
 
@@ -609,10 +631,6 @@ async def _run_pipeline_smallwebrtc_impl(
     # Resolve workflow_run + effective org config here so the transport can
     # tune its bot-stopped-speaking fallback based on is_realtime. _run_pipeline
     # reuses these via kwargs so we don't fetch twice.
-    from api.services.configuration.ai_model_configuration import (
-        get_effective_ai_model_configuration_for_workflow,
-    )
-
     workflow_run = await db_client.get_workflow_run(workflow_run_id, **workflow_scope)
     if not workflow_run:
         raise HTTPException(status_code=404, detail="Workflow run not found")
@@ -628,9 +646,8 @@ async def _run_pipeline_smallwebrtc_impl(
         run_configs.get("ambient_noise_configuration"),
         workflow.organization_id if workflow else None,
     )
-    user_config = await get_effective_ai_model_configuration_for_workflow(
-        organization_id=workflow.organization_id if workflow else None,
-        workflow_configurations=run_configs,
+    user_config = await _resolve_run_model_configuration(
+        workflow_run_id, workflow.organization_id if workflow else None, run_configs
     )
     is_realtime = bool(user_config.is_realtime and user_config.realtime is not None)
 
@@ -794,13 +811,8 @@ async def _run_pipeline_impl(
     # Resolve model overrides from the version onto global org config (skip
     # when the caller already resolved it).
     if resolved_user_config is None:
-        from api.services.configuration.ai_model_configuration import (
-            get_effective_ai_model_configuration_for_workflow,
-        )
-
-        user_config = await get_effective_ai_model_configuration_for_workflow(
-            organization_id=workflow.organization_id,
-            workflow_configurations=run_configs,
+        user_config = await _resolve_run_model_configuration(
+            workflow_run_id, workflow.organization_id, run_configs
         )
     else:
         user_config = resolved_user_config

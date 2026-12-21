@@ -19,6 +19,7 @@ from starlette.websockets import WebSocketDisconnect
 from api.db import db_client
 from api.enums import CallType, WorkflowRunState
 from api.routes.admission_answers import ws_close
+from api.routes.run_start_refusal import websocket_close_reason
 from api.services.call_concurrency import (
     CallConcurrencyLimitError,
     call_concurrency,
@@ -130,9 +131,7 @@ async def agent_stream_websocket(
             workflow_run.id, quota_result.error_message or "Quota exceeded"
         )
         await call_concurrency.release_workflow_run_slot(workflow_run.id)
-        await websocket.close(
-            code=1008, reason=quota_result.error_message or "Quota exceeded"
-        )
+        await websocket.close(code=1008, reason=websocket_close_reason(quota_result))
         return
 
     try:

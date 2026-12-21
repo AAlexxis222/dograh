@@ -15,11 +15,17 @@ from loguru import logger
 
 from api import constants
 from api.db.models import OrganizationModel, TelephonyPhoneNumberModel
+from api.errors.masked_secret import (
+    RUN_TIME_DESTINATION_CHANGED,
+    RUN_TIME_DESTINATION_CHANGED_HINT,
+    MaskedSecretUnmatched,
+)
 from api.routes.public_agent import (
     ResolvedAgentTarget,
     TriggerCallRequest,
     _execute_resolved_target,
 )
+from api.services.quota_service import QuotaCheckResult
 from api.services.telephony import ws_auth
 from api.services.telephony.ari_manager import ARIConnection
 from api.services.telephony.providers.ari.provider import ARIProvider
@@ -359,9 +365,8 @@ ARI_INBOUND_ROWS = {
 }
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("row", sorted(ARI_INBOUND_ROWS))
-async def test_ari_inbound_masks_the_caller_and_the_called_number(log_lines, row):
+async def _run_ari_inbound(row, quota_result):
+    """The StasisStart line, then the inbound handler it would schedule, for this route row and run-start result."""
     connection = ARIConnection(
         organization_id=9,
         telephony_configuration_id=10,
@@ -385,6 +390,7 @@ async def test_ari_inbound_masks_the_caller_and_the_called_number(log_lines, row
     )
     db.get_workflow = AsyncMock(return_value=SimpleNamespace(user_id=1))
     db.create_workflow_run = AsyncMock(return_value=SimpleNamespace(id=42))
+    delete_channel = AsyncMock()
     module = "api.services.telephony.ari_manager"
     inbound = connection._handle_inbound_stasis_start
     with (
@@ -400,12 +406,10 @@ async def test_ari_inbound_masks_the_caller_and_the_called_number(log_lines, row
         ),
         patch(
             f"{module}.authorize_workflow_run_start",
-            new=AsyncMock(
-                return_value=SimpleNamespace(has_quota=False, error_message="quota")
-            ),
+            new=AsyncMock(return_value=quota_result),
         ),
         patch(f"{module}.mark_workflow_run_failed", new=AsyncMock()),
-        patch.object(connection, "_delete_channel", new=AsyncMock()),
+        patch.object(connection, "_delete_channel", new=delete_channel),
         patch.object(connection, "_is_ext_channel", new=AsyncMock(return_value=False)),
     ):
         concurrency.acquire_org_slot = AsyncMock(return_value=object())
@@ -416,7 +420,15 @@ async def test_ari_inbound_masks_the_caller_and_the_called_number(log_lines, row
         with patch.object(connection, "_handle_inbound_stasis_start", new=AsyncMock()):
             await connection._handle_event(json.dumps(event))
         await inbound("chan-in", "Ring", event)
+    return db, delete_channel
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", sorted(ARI_INBOUND_ROWS))
+async def test_ari_inbound_masks_the_caller_and_the_called_number(log_lines, row):
+    db, _ = await _run_ari_inbound(
+        row, SimpleNamespace(has_quota=False, error_message="quota", error_code="")
+    )
     if row == "created":
         # No behaviour change in what is stored: only the log line is masked.
         run = db.create_workflow_run.call_args.kwargs
@@ -424,6 +436,27 @@ async def test_ari_inbound_masks_the_caller_and_the_called_number(log_lines, row
         assert run["initial_context"]["caller_number"] == OTHER_PARTY
         assert run["initial_context"]["called_number"] == OWN_NUMBER
     _assert_masked(log_lines, "2671", "0188")
+
+
+@pytest.mark.asyncio
+async def test_ari_inbound_logs_a_configuration_refusal_by_its_code(log_lines):
+    """RUL-r1-5: the channel is still deleted; the log names the refusal instead of an exceeded quota."""
+    refusal = MaskedSecretUnmatched(
+        "model_overrides:stt.api_key",
+        reason=RUN_TIME_DESTINATION_CHANGED,
+        hint=RUN_TIME_DESTINATION_CHANGED_HINT,
+    )
+    refused = QuotaCheckResult(
+        has_quota=False,
+        error_code=refusal.code,
+        error_message=f"{refusal.reason} ({refusal.where}). {refusal.hint}",
+        refusal=refusal,
+    )
+    _, delete_channel = await _run_ari_inbound("created", refused)
+    delete_channel.assert_awaited_once_with("chan-in")
+    log = "\n".join(log_lines)
+    assert "masked_secret_unmatched" in log  # red today: "Quota exceeded for user"
+    assert "Quota exceeded" not in log
 
 
 @pytest.mark.asyncio
@@ -463,7 +496,9 @@ async def test_public_agent_dial_masks_the_callee(log_lines):
         patch(
             f"{module}.authorize_workflow_run_start",
             new=AsyncMock(
-                return_value=SimpleNamespace(has_quota=False, error_message="quota")
+                return_value=SimpleNamespace(
+                    has_quota=False, error_message="quota", error_code=""
+                )
             ),
         ),
         patch(f"{module}.mark_workflow_run_failed", new=AsyncMock()),

@@ -28,6 +28,7 @@ from api.routes.admission_answers import (
     carrier_error,
     http_response,
 )
+from api.routes.run_start_refusal import start_refusal_error
 from api.sdk_expose import sdk_expose
 from api.services.auth.depends import get_user
 from api.services.call_concurrency import (
@@ -265,7 +266,7 @@ async def initiate_call(
             workflow_run_id, quota_result.error_message or "Quota exceeded"
         )
         await call_concurrency.release_workflow_run_slot(workflow_run_id)
-        raise HTTPException(status_code=402, detail=quota_result.error_message)
+        raise start_refusal_error(quota_result)
 
     try:
         # Construct webhook URL based on provider type
@@ -1011,7 +1012,8 @@ async def handle_inbound_run(request: Request):
             )
             if not quota_result.has_quota:
                 logger.warning(
-                    f"User {user_id} has exceeded quota: {quota_result.error_message}"
+                    f"Inbound run start refused for user {user_id} "
+                    f"({quota_result.error_code}): {quota_result.error_message}"
                 )
                 await mark_workflow_run_failed(
                     workflow_run_id, quota_result.error_message or "Quota exceeded"
@@ -1221,8 +1223,8 @@ async def handle_inbound_telephony(
             )
             if not quota_result.has_quota:
                 logger.warning(
-                    f"User {user_id} has exceeded quota for inbound calls: "
-                    f"{quota_result.error_message}"
+                    f"Inbound run start refused for user {user_id} "
+                    f"({quota_result.error_code}): {quota_result.error_message}"
                 )
                 await mark_workflow_run_failed(
                     workflow_run_id, quota_result.error_message or "Quota exceeded"

@@ -71,6 +71,52 @@ WORKFLOW_GRAPH_COLUMNS: tuple[tuple[str, str], ...] = (
     ("workflow_templates", "template_json"),
 )
 
+# Fields that decide where a model service sends its key (VOZ-N0-42): a stored key is re-attached only when they are unchanged.
+SERVICE_DESTINATION_FIELDS: tuple[str, ...] = (
+    "provider",
+    "base_url",
+    "endpoint",
+    "url",
+    "region",
+    "aws_region",
+    "location",
+)
+# Of those, the ones holding a URL: compared by scheme class, host, port, path and query, the whole destination
+# (VOZ-N0-42, C1). The others are exact.
+SERVICE_DESTINATION_URL_FIELDS: frozenset[str] = frozenset(
+    {"base_url", "endpoint", "url"}
+)
+
+# Graph and tool secrets: secret pattern -> destination fields, dotted, relative to the item of the first list the pattern
+# crosses (the node, for "nodes"), or to the document root when it crosses none. () is a destination fixed in code.
+SECRET_DESTINATIONS: dict[tuple[str, ...], tuple[str, ...]] = {
+    ("nodes", "data", "custom_headers", "value"): ("data.endpoint_url",),
+    ("nodes", "data", "qa_api_key"): ("data.qa_provider", "data.qa_endpoint"),
+    ("nodes", "data", "noveum_api_key"): (),
+    ("nodes", "data", "paygent_api_key"): (),
+    ("nodes", "data", "tuner_api_key"): (),
+    ("config", "headers", "*"): ("config.url",),
+    ("config", "resolver", "headers", "*"): ("config.resolver.url",),
+}
+
+# The graph and tool destination fields holding a URL (compared as whole destinations); data.qa_provider is exact.
+SECRET_DESTINATION_URL_FIELDS: frozenset[str] = frozenset(
+    {"data.endpoint_url", "data.qa_endpoint", "config.url", "config.resolver.url"}
+)
+
+# Defaults the code applies to a graph destination field that is absent, None or "" (VOZ-N0-42, C1): both sides of the
+# comparison take them. api/services/workflow/qa/llm_config.py:35 applies "openai" inline and exposes no constant.
+SECRET_DESTINATION_DEFAULTS: dict[str, str] = {"data.qa_provider": "openai"}
+
+# A destination field that only counts when another field (same anchor, after its default) has this value:
+# qa_endpoint is only sent to an Azure QA provider (api/services/workflow/qa/llm_config.py:42-43).
+SECRET_DESTINATION_CONDITIONS: dict[str, tuple[str, str]] = {
+    "data.qa_endpoint": ("data.qa_provider", "azure")
+}
+
+LANGFUSE_DESTINATION_FIELDS: tuple[str, ...] = ("host",)
+LANGFUSE_DESTINATION_URL_FIELDS: frozenset[str] = frozenset({"host"})
+
 
 @dataclass(frozen=True)
 class SecretSurface:

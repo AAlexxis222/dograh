@@ -150,6 +150,7 @@ async def test_authorize_workflow_run_uses_workflow_org_for_hosted_v2(
     get_config.assert_awaited_once_with(
         organization_id=42,
         workflow_configurations={"model_overrides": {}},
+        checked_sections=None,
     )
     authorize.assert_awaited_once_with(
         organization_id=42,
@@ -829,6 +830,7 @@ async def test_authorize_workflow_run_resolves_config_from_pinned_definition(
     get_config.assert_awaited_once_with(
         organization_id=42,
         workflow_configurations=pinned_configs,
+        checked_sections=None,
     )
 
 
@@ -878,7 +880,9 @@ async def test_campaign_preflight_uses_selected_definition_configuration(
         assert result.has_quota
         assert load_effective.await_args.kwargs["definition_id"] == 88
         get_config.assert_awaited_once_with(
-            organization_id=42, workflow_configurations=resolved_config
+            organization_id=42,
+            workflow_configurations=resolved_config,
+            checked_sections=None,
         )
     else:
         assert not result.has_quota
@@ -929,6 +933,7 @@ async def test_authorize_workflow_run_prefers_frozen_configuration_over_pinned(
     get_config.assert_awaited_once_with(
         organization_id=42,
         workflow_configurations=frozen_configs,
+        checked_sections=None,
     )
     # A run already carries its resolved document; resolving again would let a
     # later organization edit change what an in-flight run is billed for.
@@ -974,6 +979,7 @@ async def test_authorize_workflow_run_ignores_workflow_column_without_definition
     get_config.assert_awaited_once_with(
         organization_id=42,
         workflow_configurations={},
+        checked_sections=None,
     )
 
 

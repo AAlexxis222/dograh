@@ -10,6 +10,10 @@ from api.constants import (
     LANGFUSE_PUBLIC_KEY,
     LANGFUSE_SECRET_KEY,
 )
+from api.errors.masked_secret import SecretDestinationChanged
+from api.services.configuration.masking import is_mask_of
+from api.services.configuration.secret_destination import same_destination
+from api.services.security import secret_surfaces
 from pipecat.utils.run_context import get_current_org_id
 from pipecat.utils.tracing.langfuse_helpers import (
     set_trace_public_resolver,
@@ -32,6 +36,26 @@ def normalize_langfuse_host(host: str | None) -> str:
     if not host:
         return ""
     return re.split(r"/project/", host.strip().rstrip("/"))[0].rstrip("/")
+
+
+def restore_masked_langfuse_keys(config_value: dict, stored: dict | None) -> None:
+    """Put back each key of *config_value* that masks the stored one, only while the host is the same (VOZ-N0-42).
+
+    Rows saved before normalize_langfuse_host existed were stored without it, so the stored host is normalized
+    here; a masked key sent to another host is refused."""
+    if not stored:
+        return
+    same_host = same_destination(
+        {"host": config_value["host"]},
+        {"host": normalize_langfuse_host(stored.get("host"))},
+        secret_surfaces.LANGFUSE_DESTINATION_FIELDS,
+        url_fields=secret_surfaces.LANGFUSE_DESTINATION_URL_FIELDS,
+    )
+    for field_name in ("public_key", "secret_key"):
+        if is_mask_of(config_value[field_name], stored.get(field_name, "")):
+            if not same_host:
+                raise SecretDestinationChanged(f"langfuse_credentials:{field_name}")
+            config_value[field_name] = stored[field_name]
 
 
 class _OrgAttributeSpanProcessor(SpanProcessor):

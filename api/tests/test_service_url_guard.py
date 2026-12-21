@@ -1221,6 +1221,11 @@ def test_the_pinned_azure_connect_copies_the_current_pipecat_body():
 def _flux_service(*, with_ctor_url: bool):
     build, args, kwargs = FACTORY_CASES["stt.deepgram/flux-ctor-url"]
     if not with_ctor_url:
+        # The case's base_url is the tuned URL's host (a ctor.url on another host is refused), so the
+        # untuned Flux is built on the regional endpoint.
+        build, args, kwargs = _case_with_base_url(
+            "stt.deepgram/flux-ctor-url", "https://api.eu.deepgram.com"
+        )
         kwargs = {**kwargs, "tuning": None}
     return build_resolving_service_hosts(build, *args, **kwargs)
 
@@ -1231,7 +1236,9 @@ async def test_flux_is_pinned_to_the_tuned_ctor_url(enforced, monkeypatch):
     flux = await _flux_service(with_ctor_url=True)
     await flux._websocket_connect("wss://flux.example.com/v2/listen")
     assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
-    # the base URL's host is not the one the service was pinned to
+    # A host other than the tuned URL's is refused. The pin compares hosts only, and a ctor.url on another host
+    # than base_url is refused at build, so the case's base_url shares this host: this test cannot tell a pin on
+    # ctor.url from one on base_url. The untuned test below pins base_url on a different host.
     with pytest.raises(egress_guard.ToolUrlBlocked):
         await flux._websocket_connect("wss://api.eu.deepgram.com/v2/listen")
 

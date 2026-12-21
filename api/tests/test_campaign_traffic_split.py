@@ -4,8 +4,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 
+from api.errors.masked_secret import (
+    RUN_TIME_DESTINATION_CHANGED,
+    RUN_TIME_DESTINATION_CHANGED_HINT,
+    MaskedSecretUnmatched,
+)
 from api.routes.campaign import CreateCampaignRequest, _authorize_campaign_variants
 from api.schemas.campaign import TrafficSplitRequest
 from api.services.campaign.source_sync import ValidationResult
@@ -16,6 +22,7 @@ from api.services.campaign.traffic_split import (
     resolve_variants,
     validate_variant_templates,
 )
+from api.services.quota_service import QuotaCheckResult
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
 from api.tests import test_campaign_outbound_capacity as fixtures
 from api.tests.conftest import DEFAULT_WORKFLOW_DEFINITION
@@ -218,3 +225,37 @@ async def test_campaign_preflight_checks_each_resolved_version():
         8,
         9,
     }
+
+
+_REFUSAL = MaskedSecretUnmatched(
+    "model_overrides:stt.api_key",
+    reason=RUN_TIME_DESTINATION_CHANGED,
+    hint=RUN_TIME_DESTINATION_CHANGED_HINT,
+)
+
+
+@pytest.mark.asyncio
+async def test_campaign_preflight_raises_the_configuration_refusal_and_402_otherwise():
+    """RUL-r1-5: a configuration refusal is the named 422 (the app handler answers the refusal itself); the
+    quota answers stay 402. Start and resume both go through this preflight."""
+    refused = QuotaCheckResult(
+        has_quota=False,
+        error_code=_REFUSAL.code,
+        error_message=f"{_REFUSAL.reason} ({_REFUSAL.where}). {_REFUSAL.hint}",
+        refusal=_REFUSAL,
+    )
+    exhausted = QuotaCheckResult(
+        has_quota=False, error_code="quota_exceeded", error_message="no credits"
+    )
+    campaign = SimpleNamespace(
+        organization_id=2, workflow_id=1, orchestrator_metadata=None
+    )
+    user = SimpleNamespace(selected_organization_id=2)
+    authorize = AsyncMock(side_effect=[refused, exhausted])
+    with patch("api.routes.campaign.authorize_workflow_run_start", authorize):
+        with pytest.raises(MaskedSecretUnmatched) as configuration:
+            await _authorize_campaign_variants(campaign, user)
+        with pytest.raises(HTTPException) as quota:
+            await _authorize_campaign_variants(campaign, user)
+    assert configuration.value is _REFUSAL
+    assert (quota.value.status_code, quota.value.detail) == (402, "no credits")

@@ -8,6 +8,7 @@ from loguru import logger
 from api.db import db_client
 from api.db.models import EmbedSessionModel, EmbedTokenModel
 from api.services.quota_service import QuotaCheckResult, authorize_workflow_run_start
+from api.services.workflow.text_chat_runner import TEXT_CHAT_SECTIONS
 
 
 class EmbedSessionValidationError(Exception):
@@ -124,11 +125,15 @@ async def resolve_embed_session(
 async def authorize_embed_workflow_run_start(
     *, embed_token: EmbedTokenModel, workflow_run_id: int
 ) -> QuotaCheckResult:
-    """Authorize an embed run using the token creator as the scoped actor."""
+    """Authorize an embed chat run using the token creator as the scoped actor.
+
+    Its turns run through the text-chat runner, so only the sections text chat sends keys from are checked.
+    """
     actor_user = await db_client.get_user_by_id(embed_token.created_by)
     return await authorize_workflow_run_start(
         workflow_id=embed_token.workflow_id,
         organization_id=embed_token.organization_id,
         workflow_run_id=workflow_run_id,
         actor_user=actor_user,
+        checked_sections=TEXT_CHAT_SECTIONS,
     )

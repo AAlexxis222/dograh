@@ -307,7 +307,7 @@ register(SPEC)
 | `transport_factory` | `run_pipeline_telephony` |
 | `audio_config` | `create_audio_config()` and `run_pipeline_telephony` |
 | `config_request_cls` / `config_response_cls` | `TelephonyConfigRequest` discriminated union |
-| `ui_metadata` | `GET /api/v1/organizations/telephony-providers/metadata` (drives the form UI) and the `_sensitive_fields` masking helper |
+| `ui_metadata` | `GET /api/v1/organizations/telephony-providers/metadata` (drives the form UI) and the `sensitive_credential_fields` masking helper; every sensitive field also needs its entry in `TELEPHONY_SECRET_DESTINATIONS` (`api/services/telephony/secret_destinations.py`), or saving its masked value is refused |
 | `account_id_credential_field` | Inbound webhook routing across multiple configs of the same provider |
 
 ### 5. Wire the package into the registry import chain

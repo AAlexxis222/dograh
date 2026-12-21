@@ -4,6 +4,7 @@ This module provides reusable quota checking functionality that can be used
 across different endpoints (WebRTC signaling, telephony, public API triggers).
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +21,7 @@ from api.errors.failure import (
     classify_exception,
     log_failure,
 )
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.services.configuration.ai_model_configuration import (
     get_effective_ai_model_configuration_for_workflow,
 )
@@ -29,6 +31,7 @@ from api.services.configuration.cascade import (
     load_effective_workflow_configurations,
     run_config_with_credentials,
 )
+from api.services.configuration.client_urls import flux_tuned_url_refusal
 from api.services.configuration.registry import ServiceProviders
 from api.services.managed_model_services import (
     MPS_CORRELATION_ID_CONTEXT_KEY,
@@ -78,6 +81,7 @@ class QuotaCheckResult:
     has_quota: bool
     error_message: str = ""
     error_code: str = ""
+    refusal: MaskedSecretUnmatched | None = None
 
 
 def _log_mps_exception(
@@ -189,6 +193,32 @@ def _managed_v2_authorization_failed_result() -> QuotaCheckResult:
         error_code="quota_check_failed",
         error_message="Could not verify Dograh credits. Please try again.",
     )
+
+
+def _invalid_service_key_result() -> QuotaCheckResult:
+    return QuotaCheckResult(
+        has_quota=False,
+        error_code="invalid_service_key",
+        error_message=(
+            "You have invalid keys in your model configuration. "
+            "Please validate the service keys."
+        ),
+    )
+
+
+def _missing_service_key_result(
+    message: str,
+    *,
+    organization_id: int | None = None,
+    workflow_run_id: int | None = None,
+) -> QuotaCheckResult:
+    _log_mps_system_failure(
+        "invalid-service-key",
+        message,
+        organization_id=organization_id,
+        workflow_run_id=workflow_run_id,
+    )
+    return _invalid_service_key_result()
 
 
 def _required_correlation_id(authorization: dict[str, Any]) -> str | None:
@@ -309,19 +339,10 @@ async def _authorize_hosted_workflow_run_start(
         get_dograh_service_api_key(user_config) if requires_correlation else None
     )
     if requires_correlation and not service_key:
-        _log_mps_system_failure(
-            "invalid-service-key",
+        return _missing_service_key_result(
             "Managed-v2 workflow configuration has no Dograh service key",
             organization_id=organization_id,
             workflow_run_id=workflow_run_id,
-        )
-        return QuotaCheckResult(
-            has_quota=False,
-            error_code="invalid_service_key",
-            error_message=(
-                "You have invalid keys in your model configuration. "
-                "Please validate the service keys."
-            ),
         )
 
     try:
@@ -443,11 +464,7 @@ async def _authorize_oss_dograh_keys(
             _log_mps_exception(e, operation="OSS service-key quota check")
             error_str = str(e)
             if "404" in error_str or "not found" in error_str.lower():
-                return QuotaCheckResult(
-                    has_quota=False,
-                    error_code="invalid_service_key",
-                    error_message="You have invalid keys in your model configuration. Please validate the service keys.",
-                )
+                return _invalid_service_key_result()
             return QuotaCheckResult(
                 has_quota=False,
                 error_code="quota_check_failed",
@@ -468,18 +485,9 @@ async def _authorize_oss_managed_v2_correlation(
 
     service_key = get_dograh_service_api_key(user_config)
     if not service_key:
-        _log_mps_system_failure(
-            "invalid-service-key",
+        return _missing_service_key_result(
             "OSS managed-v2 workflow configuration has no Dograh service key",
             workflow_run_id=workflow_run_id,
-        )
-        return QuotaCheckResult(
-            has_quota=False,
-            error_code="invalid_service_key",
-            error_message=(
-                "You have invalid keys in your model configuration. "
-                "Please validate the service keys."
-            ),
         )
 
     try:
@@ -625,6 +633,101 @@ async def _authorize_oss_managed_v2_run(
     return QuotaCheckResult(has_quota=True)
 
 
+def _refused_start(
+    workflow_id: int,
+    code: str,
+    where: str,
+    reason: str,
+    hint: str,
+    refusal: MaskedSecretUnmatched | None = None,
+) -> QuotaCheckResult:
+    """A configuration refusal that stops the run before it exists, logged once."""
+    logger.warning(
+        "Workflow start refused for workflow {}: {} ({})", workflow_id, where, code
+    )
+    return QuotaCheckResult(
+        has_quota=False,
+        error_code=code,
+        error_message=f"{reason} ({where}). {hint}",
+        refusal=refusal,
+    )
+
+
+async def _effective_config_or_refusal(
+    *,
+    organization_id: int,
+    workflow_id: int,
+    workflow_configurations: dict | None,
+    checked_sections: Collection[str] | None,
+) -> tuple[Any, QuotaCheckResult | None]:
+    """The configuration the run freezes, or the refusal that stops the run before it exists."""
+    try:
+        user_config = await get_effective_ai_model_configuration_for_workflow(
+            organization_id=organization_id,
+            workflow_configurations=workflow_configurations,
+            checked_sections=checked_sections,
+        )
+    except MaskedSecretUnmatched as exc:
+        return None, _refused_start(
+            workflow_id, exc.code, exc.where, exc.reason, exc.hint, refusal=exc
+        )
+
+    if checked_sections is not None and "stt" not in checked_sections:
+        return user_config, None
+    # The factory refuses the same thing inside the pipeline; here it is refused before the run exists.
+    flux_refusal = flux_tuned_url_refusal(
+        user_config.stt, (workflow_configurations or {}).get("service_tuning")
+    )
+    if flux_refusal is not None:
+        return None, _refused_start(
+            workflow_id,
+            flux_refusal.code,
+            flux_refusal.where,
+            flux_refusal.reason,
+            flux_refusal.hint,
+        )
+    return user_config, None
+
+
+async def _authorize_oss_workflow_run_start(
+    *,
+    organization_id: int,
+    workflow_id: int,
+    workflow_run_id: int | None,
+    user_config: Any,
+) -> QuotaCheckResult:
+    dograh_api_keys = _dograh_api_keys(user_config)
+    if workflow_run_id is None or not uses_managed_model_services_v2(user_config):
+        if dograh_api_keys:
+            return await _authorize_oss_dograh_keys(
+                dograh_api_keys=dograh_api_keys,
+            )
+        return QuotaCheckResult(has_quota=True)
+
+    correlation_service_key = get_dograh_service_api_key(user_config)
+    if not correlation_service_key:
+        return _missing_service_key_result(
+            "Managed-v2 workflow configuration has no Dograh service key",
+            organization_id=organization_id,
+            workflow_run_id=workflow_run_id,
+        )
+
+    keys_requiring_legacy_check = dograh_api_keys - {correlation_service_key}
+    if keys_requiring_legacy_check:
+        oss_result = await _authorize_oss_dograh_keys(
+            dograh_api_keys=keys_requiring_legacy_check,
+        )
+        if not oss_result.has_quota:
+            return oss_result
+
+    return await _authorize_oss_managed_v2_run(
+        workflow_id=workflow_id,
+        workflow_run_id=workflow_run_id,
+        service_key=correlation_service_key,
+        user_config=user_config,
+    )
+
+
 async def authorize_workflow_run_start(
     *,
     workflow_id: int,
@@ -632,8 +735,12 @@ async def authorize_workflow_run_start(
     workflow_run_id: int | None = None,
     actor_user: UserModel | None = None,
     definition_id: int | None = None,
+    checked_sections: Collection[str] | None = None,
 ) -> QuotaCheckResult:
     """Authorize a workflow run before any billable call/text runtime starts.
+
+    *checked_sections* names the model sections whose keys the run sends (None: every section, a voice run);
+    only those refuse a moved destination or a Flux tuned URL.
 
     The workflow organization is the billing subject for hosted deployments.
     OSS deployments are billed per service key instead. The workflow owner is
@@ -797,10 +904,14 @@ async def authorize_workflow_run_start(
                     error_message="Workflow has no published definition",
                 )
 
-        user_config = await get_effective_ai_model_configuration_for_workflow(
+        user_config, refusal = await _effective_config_or_refusal(
             organization_id=organization_id,
+            workflow_id=workflow_id,
             workflow_configurations=workflow_configurations,
+            checked_sections=checked_sections,
         )
+        if refusal is not None:
+            return refusal
 
         if DEPLOYMENT_MODE != "oss":
             return await _authorize_hosted_workflow_run_start(
@@ -811,43 +922,10 @@ async def authorize_workflow_run_start(
                 user_config=user_config,
             )
 
-        dograh_api_keys = _dograh_api_keys(user_config)
-        if workflow_run_id is None or not uses_managed_model_services_v2(user_config):
-            if dograh_api_keys:
-                return await _authorize_oss_dograh_keys(
-                    dograh_api_keys=dograh_api_keys,
-                )
-            return QuotaCheckResult(has_quota=True)
-
-        correlation_service_key = get_dograh_service_api_key(user_config)
-        if not correlation_service_key:
-            _log_mps_system_failure(
-                "invalid-service-key",
-                "Managed-v2 workflow configuration has no Dograh service key",
-                organization_id=organization_id,
-                workflow_run_id=workflow_run_id,
-            )
-            return QuotaCheckResult(
-                has_quota=False,
-                error_code="invalid_service_key",
-                error_message=(
-                    "You have invalid keys in your model configuration. "
-                    "Please validate the service keys."
-                ),
-            )
-
-        keys_requiring_legacy_check = dograh_api_keys - {correlation_service_key}
-        if keys_requiring_legacy_check:
-            oss_result = await _authorize_oss_dograh_keys(
-                dograh_api_keys=keys_requiring_legacy_check,
-            )
-            if not oss_result.has_quota:
-                return oss_result
-
-        return await _authorize_oss_managed_v2_run(
+        return await _authorize_oss_workflow_run_start(
+            organization_id=organization_id,
             workflow_id=workflow.id,
             workflow_run_id=workflow_run_id,
-            service_key=correlation_service_key,
             user_config=user_config,
         )
 

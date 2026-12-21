@@ -13,18 +13,27 @@ The rules are simple:
 
 import copy
 from collections import defaultdict
+from collections.abc import Mapping
 from typing import Any, Dict, Optional
 
+from api.errors.masked_secret import DESTINATION_CHANGED, SecretDestinationChanged
+from api.errors.masked_secret import (  # lived here before api/errors: re-exported
+    MaskedSecretUnmatched as MaskedSecretUnmatched,
+)
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.credential_refs import is_credential_marker
 from api.services.configuration.registry import ServiceConfig
+from api.services.configuration.secret_destination import (
+    same_destination,
+    same_service_destination,
+)
 from api.services.configuration.secrets_registry import mask_secrets
 from api.services.security import secret_surfaces
 from api.services.security.secret_surfaces import (
     MODEL_OVERRIDE_SECTIONS,
     SECRET_LEAF_NAMES,
 )
-from api.services.security.secret_walk import iter_leaves
+from api.services.security.secret_walk import iter_leaves, value_at
 
 VISIBLE_CHARS = 4  # number of trailing characters to reveal
 MASK_CHAR = "*"
@@ -68,23 +77,6 @@ def check_for_masked_keys(config: "EffectiveAIModelConfiguration") -> None:
                 )
 
 
-class MaskedSecretUnmatched(Exception):
-    """A masked secret came back with no stored value it masks (VOZ-AC-B0-28 shape).
-
-    Storing it would replace the real secret with its mask. Never carries a
-    value: ``where`` names the field."""
-
-    def __init__(self, where: str):
-        self.code, self.where = "masked_secret_unmatched", where
-        self.reason = "a masked value was sent where no stored value matches it"
-        self.hint = (
-            "type the full value again; a mask only keeps the value it was read with"
-        )
-        super().__init__(
-            f"code={self.code} where={where} reason={self.reason} hint={self.hint}"
-        )
-
-
 def mask_key(real_key: str, visible: int = VISIBLE_CHARS) -> str:
     """Return a masked representation of *real_key*.
 
@@ -124,6 +116,43 @@ def is_mask_of(masked: str, real_key: str) -> bool:
     if not real_key:
         return masked == ""
     return masked in (mask_key(real_key), _length_revealing_mask(real_key))
+
+
+def refuse_moved_secrets(
+    section: str,
+    incoming: Mapping[str, Any],
+    stored: Mapping[str, Any],
+    *,
+    where: str,
+    restores_missing: bool,
+    restores_masks: bool = True,
+    reason: str = DESTINATION_CHANGED,
+    hint: str | None = None,
+    destination_documents: tuple[Mapping[str, Any], Mapping[str, Any]] | None = None,
+) -> None:
+    """Refuse a stored service secret that would come back for a section whose destination moved (VOZ-N0-42).
+
+    A stored secret comes back when the incoming one is omitted (if *restores_missing*) or a mask (if
+    *restores_masks*). The destination is compared on the two sections, or on *destination_documents*
+    (incoming, stored) when the sections alone do not carry every destination field. Raises
+    ``SecretDestinationChanged`` naming ``where``.``field`` for the first secret field that would come back."""
+    if same_service_destination(
+        section, *(destination_documents or (incoming, stored))
+    ):
+        return
+    for secret_field in SERVICE_SECRET_FIELDS:
+        if not stored.get(secret_field):
+            continue
+        incoming_secret = incoming.get(secret_field)
+        restores_stored = (
+            restores_missing
+            if incoming_secret is None
+            else restores_masks and contains_masked_key(incoming_secret)
+        )
+        if restores_stored:
+            raise SecretDestinationChanged(
+                f"{where}.{secret_field}", reason=reason, hint=hint
+            )
 
 
 def resolve_masked_api_keys(
@@ -257,6 +286,28 @@ def _describe(identity: tuple[Any, ...]) -> str:
     return text
 
 
+def _anchor(document: Any, path: tuple[str | int, ...]) -> Any:
+    """The item of the first list *path* crosses (the node, for ``nodes``), or *document* when it crosses none:
+    what a destination field of ``SECRET_DESTINATIONS`` is relative to."""
+    for position, part in enumerate(path):
+        if isinstance(part, int):
+            return value_at(document, path[: position + 1])[1]
+    return document
+
+
+def _stored_candidates(
+    stored: Any, pattern: tuple[str, ...]
+) -> dict[tuple[Any, ...], list[tuple[Any, Any]]]:
+    """The stored leaves of *pattern* by identity, each with the anchor it was stored under."""
+    candidates: dict[tuple[Any, ...], list[tuple[Any, Any]]] = defaultdict(list)
+    if stored:
+        for path, container, key in iter_leaves(stored, pattern, (), indexed=True):
+            candidates[_identity(stored, path)].append(
+                (container[key], _anchor(stored, path))
+            )
+    return candidates
+
+
 def merge_masked_paths(
     incoming: Any,
     stored: Any,
@@ -264,18 +315,22 @@ def merge_masked_paths(
     *,
     where: str,
     keep_unmatched: frozenset[tuple[str, ...]] = frozenset(),
+    destinations: Mapping[tuple[str, ...], tuple[str, ...]] | None = None,
 ) -> Any:
     """Restore, in place, each masked leaf of *incoming* from the *stored* leaf with the
     same identity, each stored value used once. A leaf left out of *incoming* is gone. A
     mask with no stored value it masks is refused (``MaskedSecretUnmatched``) rather than
-    stored, except under the patterns in *keep_unmatched*, where it is kept as sent."""
+    stored, except under the patterns in *keep_unmatched*, where it is kept as sent.
+
+    A pattern with an entry in *destinations* (its destination fields, relative to the anchor of
+    ``_anchor``) is restored only when those fields are unchanged (``same_destination``); otherwise
+    the mask is refused, also under *keep_unmatched*. A pattern without an entry is restored as before."""
     if not incoming:
         return incoming
+    destinations = destinations or {}
     for pattern in paths:
-        candidates: dict[tuple[Any, ...], list[Any]] = defaultdict(list)
-        if stored:
-            for path, container, key in iter_leaves(stored, pattern, (), indexed=True):
-                candidates[_identity(stored, path)].append(container[key])
+        fields = destinations.get(pattern)
+        candidates = _stored_candidates(stored, pattern)
         for path, container, key in iter_leaves(incoming, pattern, (), indexed=True):
             value = container[key]
             if not isinstance(value, str):
@@ -285,13 +340,23 @@ def merge_masked_paths(
             match = next(
                 (
                     index
-                    for index, real in enumerate(pool)
+                    for index, (real, _) in enumerate(pool)
                     if isinstance(real, str) and real and is_mask_of(value, real)
                 ),
                 None,
             )
             if match is not None:
-                container[key] = pool.pop(match)
+                real, stored_anchor = pool.pop(match)
+                if fields is not None and not same_destination(
+                    _anchor(incoming, path),
+                    stored_anchor,
+                    fields,
+                    url_fields=secret_surfaces.SECRET_DESTINATION_URL_FIELDS,
+                    defaults=secret_surfaces.SECRET_DESTINATION_DEFAULTS,
+                    conditions=secret_surfaces.SECRET_DESTINATION_CONDITIONS,
+                ):
+                    raise SecretDestinationChanged(f"{where}:{_describe(identity)}")
+                container[key] = real
             elif contains_masked_key(value) and pattern not in keep_unmatched:
                 raise MaskedSecretUnmatched(f"{where}:{_describe(identity)}")
     return incoming
@@ -320,6 +385,7 @@ def merge_workflow_api_keys(
         secret_surfaces.WORKFLOW_GRAPH_SECRET_PATHS,
         where="workflow_definition",
         keep_unmatched=_node_secret_field_paths(),
+        destinations=secret_surfaces.SECRET_DESTINATIONS,
     )
 
 
@@ -345,7 +411,13 @@ def mask_tool_definition(definition: dict | None) -> dict | None:
 
 def merge_tool_headers(incoming: dict, stored: dict | None) -> dict:
     """Restore masked secrets in a tool *incoming* definition from the *stored* one."""
-    return merge_masked_paths(incoming, stored, _tool_paths(), where="tools.definition")
+    return merge_masked_paths(
+        incoming,
+        stored,
+        _tool_paths(),
+        where="tools.definition",
+        destinations=secret_surfaces.SECRET_DESTINATIONS,
+    )
 
 
 def refuse_masked_tool_headers(definition: dict) -> dict:

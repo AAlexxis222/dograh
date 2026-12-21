@@ -2,11 +2,23 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping
+from typing import Any
+
+from api.errors.masked_secret import (
+    RUN_TIME_DESTINATION_CHANGED,
+    RUN_TIME_DESTINATION_CHANGED_HINT,
+)
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
+from api.services.configuration.masking import (
+    SERVICE_SECRET_FIELDS,
+    refuse_moved_secrets,
+)
 from api.services.configuration.registry import (
     REGISTRY,
     ServiceType,
 )
+from api.services.configuration.secret_destination import same_service_destination
 
 # Maps override key → (EffectiveAIModelConfiguration field, ServiceType for registry lookup)
 _SECTION_MAP: dict[str, ServiceType] = {
@@ -29,9 +41,33 @@ def _build_section_from_override(service_type: ServiceType, override: dict):
     return config_cls(**override)
 
 
+def inherits_global_section(override: Mapping[str, Any], global_provider: Any) -> bool:
+    """Whether a workflow override section is laid over the organization's section of the same service.
+
+    *global_provider* is the provider of the organization's section, ``None`` when the organization has
+    no such section. The override inherits it unless it carries a ``provider`` key with another value
+    (an explicit ``None`` included): then the section is built from the override alone."""
+    return global_provider is not None and (
+        "provider" not in override or override["provider"] == global_provider
+    )
+
+
+def _without_inherited_secrets(section: Any, override: Mapping[str, Any]) -> Any:
+    """*section* with every secret its override does not bring set to None: no organization key is left in it."""
+    return section.model_copy(
+        update={
+            field: None
+            for field in SERVICE_SECRET_FIELDS
+            if field in type(section).model_fields and override.get(field) is None
+        }
+    )
+
+
 def resolve_effective_config(
     user_config: EffectiveAIModelConfiguration,
     model_overrides: dict | None,
+    *,
+    checked_sections: Collection[str] | None = None,
 ) -> EffectiveAIModelConfiguration:
     """Deep-merge workflow model_overrides onto global user config.
 
@@ -39,7 +75,10 @@ def resolve_effective_config(
     - For each section (llm, tts, stt, realtime), if the override contains that key:
       - If the global section is None, construct a new config from the override.
       - If the provider changes, construct a new config from the override.
-      - Otherwise, merge override fields onto the existing config (model_copy).
+      - Otherwise, merge override fields onto the existing config (model_copy), unless that would send
+        a secret the override does not bring to another destination: for a section in *checked_sections*
+        (None: every section) that raises SecretDestinationChanged; any other section, one the caller sends
+        no key from, keeps no secret the override does not bring.
     - is_realtime is a simple boolean override.
     - Sections not in the override are inherited from global unchanged.
     - The original user_config is never mutated.
@@ -61,15 +100,10 @@ def resolve_effective_config(
         override = model_overrides[section_key]
         base = getattr(effective, section_key)
 
-        if base is None:
-            # No global config for this section — build from override
-            setattr(
-                effective,
-                section_key,
-                _build_section_from_override(service_type, override),
-            )
-        elif "provider" in override and override["provider"] != base.provider:
-            # Provider changed — must construct new typed object
+        if not inherits_global_section(
+            override, base.provider if base is not None else None
+        ):
+            # No global config for this section, or the provider changed: build from override
             setattr(
                 effective,
                 section_key,
@@ -78,6 +112,26 @@ def resolve_effective_config(
         else:
             # Same provider — merge fields onto existing config
             merged = base.model_copy(update=override)
+            base_values = base.model_dump()
+            if checked_sections is not None and section_key not in checked_sections:
+                if not same_service_destination(
+                    section_key, merged.model_dump(), base_values
+                ):
+                    merged = _without_inherited_secrets(merged, override)
+                setattr(effective, section_key, merged)
+                continue
+            # At run time only an omitted override key inherits the organization's; a mask is not looked at here.
+            refuse_moved_secrets(
+                section_key,
+                override,
+                base_values,
+                where=f"model_overrides:{section_key}",
+                restores_missing=True,
+                restores_masks=False,
+                reason=RUN_TIME_DESTINATION_CHANGED,
+                hint=RUN_TIME_DESTINATION_CHANGED_HINT,
+                destination_documents=(merged.model_dump(), base_values),
+            )
             setattr(effective, section_key, merged)
 
     return effective

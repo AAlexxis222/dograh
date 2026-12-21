@@ -72,6 +72,8 @@ TEXT_CHAT_CHECKPOINT_VERSION = 1
 TEXT_CHAT_TURN_TIMEOUT_SECONDS = 60.0
 TEXT_CHAT_IDLE_SETTLE_SECONDS = 0.2
 TEXT_CHAT_INTERNAL_CANCEL_REASON = "text_chat_turn_complete"
+# The model sections whose keys text chat sends: it builds only an LLM, never STT, TTS or realtime.
+TEXT_CHAT_SECTIONS = ("llm",)
 
 
 def _pipecat_type_tag(type_: type) -> str:
@@ -521,6 +523,7 @@ async def execute_text_chat_pending_turn(
     user_config = await get_effective_ai_model_configuration_for_workflow(
         organization_id=workflow.organization_id,
         workflow_configurations=run_configs,
+        checked_sections=TEXT_CHAT_SECTIONS,
     )
     if user_config.llm is None:
         raise ValueError("Text chat requires an LLM configuration")
@@ -973,6 +976,7 @@ async def extract_text_chat_final_variables(
         user_config = await get_effective_ai_model_configuration_for_workflow(
             organization_id=organization_id,
             workflow_configurations=run_configs,
+            checked_sections=TEXT_CHAT_SECTIONS,
         )
         if user_config.llm is None:
             return {}

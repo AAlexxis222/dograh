@@ -14,8 +14,10 @@ from api.services.configuration.masking import (
     VOICEMAIL_DETECTION_KEY,
     contains_masked_key,
     is_mask_of,
+    refuse_moved_secrets,
     resolve_masked_api_keys,
 )
+from api.services.configuration.resolve import inherits_global_section
 from api.services.configuration.secrets_registry import find_secret_paths
 
 SERVICE_FIELDS = ("llm", "tts", "stt", "embeddings", "realtime")
@@ -30,11 +32,14 @@ def _same_provider(incoming_cfg: dict, existing_cfg: dict) -> bool:
 
 
 def _merge_service_secret_fields(
+    section: str,
     incoming_cfg: dict,
     existing_cfg: dict,
     *,
+    where: str,
     preserve_missing: bool,
     masked_value_preserves_full_secret: bool = False,
+    destination_documents: tuple[dict, dict] | None = None,
 ) -> dict:
     """Restore existing real secrets when incoming values are masked.
 
@@ -42,10 +47,22 @@ def _merge_service_secret_fields(
     copied from the existing config. User config updates need that behavior;
     workflow model overrides leave missing secrets blank so later enrichment can
     copy from the current global config.
+
+    A stored secret is restored only when the section keeps its destination
+    (VOZ-N0-42): ``refuse_moved_secrets`` refuses a mask, or an omission that
+    would be copied, otherwise.
     """
     if not _same_provider(incoming_cfg, existing_cfg):
         return incoming_cfg
 
+    refuse_moved_secrets(
+        section,
+        incoming_cfg,
+        existing_cfg,
+        where=where,
+        restores_missing=preserve_missing,
+        destination_documents=destination_documents,
+    )
     for secret_field in SERVICE_SECRET_FIELDS:
         if secret_field not in existing_cfg:
             continue
@@ -96,8 +113,10 @@ def merge_user_configurations(
         old_cfg = merged.get(service_name, {})
         if old_cfg:
             incoming_cfg = _merge_service_secret_fields(
+                service_name,
                 incoming_cfg,
                 old_cfg,
+                where=f"configurations.user:{service_name}",
                 preserve_missing=True,
             )
 
@@ -192,9 +211,22 @@ def _merge_registered_secret_leaves(merged: dict, existing_config: dict) -> None
             incoming_node[leaf] = existing_value
 
 
+def _override_destination_view(
+    global_section: dict | None, override_section: dict
+) -> dict:
+    """What a workflow override section sends: the organization's section with the override on top
+    when ``inherits_global_section`` says the run lays it there, otherwise the override alone."""
+    global_provider = global_section.get("provider") if global_section else None
+    if inherits_global_section(override_section, global_provider):
+        return {**global_section, **override_section}
+    return override_section
+
+
 def merge_workflow_configuration_secrets(
     incoming_config: dict | None,
     existing_config: dict | None,
+    *,
+    global_config: EffectiveAIModelConfiguration | None,
 ) -> dict | None:
     """Restore persisted workflow override secrets when the client sends masks.
 
@@ -205,6 +237,12 @@ def merge_workflow_configuration_secrets(
     Unlike user config updates, a missing workflow override secret is not copied
     from the existing workflow config. Missing means "copy from current global"
     during the later enrichment step.
+
+    A stored override secret comes back only while the section keeps its
+    destination (VOZ-N0-42). The destination is compared the way the run
+    resolves the override over ``global_config``, the organization's
+    configuration; ``None`` means the save read none (it carries no override
+    section) and is compared as an organization without sections.
     """
     if not incoming_config or not existing_config:
         return incoming_config
@@ -220,6 +258,7 @@ def merge_workflow_configuration_secrets(
     ):
         return merged
 
+    global_dump = global_config.model_dump(exclude_none=True) if global_config else {}
     for section in MODEL_OVERRIDE_FIELDS:
         incoming_section = incoming_overrides.get(section)
         existing_section = existing_overrides.get(section)
@@ -228,11 +267,18 @@ def merge_workflow_configuration_secrets(
         ):
             continue
 
+        global_section = global_dump.get(section)
         incoming_overrides[section] = _merge_service_secret_fields(
+            section,
             incoming_section,
             existing_section,
+            where=f"workflow_configurations.model_overrides:{section}",
             preserve_missing=False,
             masked_value_preserves_full_secret=True,
+            destination_documents=(
+                _override_destination_view(global_section, incoming_section),
+                _override_destination_view(global_section, existing_section),
+            ),
         )
 
     return merged

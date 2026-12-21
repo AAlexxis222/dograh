@@ -341,7 +341,7 @@ def test_update_workflow_accepts_a_secret_under_a_registered_path():
         ),
         patch(
             "api.routes.workflow.merge_workflow_configuration_secrets",
-            lambda incoming, _existing: incoming,
+            lambda incoming, _existing, **_: incoming,
         ),
         patch(
             "api.routes.workflow.get_resolved_ai_model_configuration",

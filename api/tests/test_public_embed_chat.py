@@ -941,6 +941,7 @@ async def test_embed_authorization_resolves_token_creator_with_org_scope(monkeyp
         "organization_id": _CHAT_TOKEN.organization_id,
         "workflow_run_id": 123,
         "actor_user": actor,
+        "checked_sections": ("llm",),  # an embed chat sends only its LLM key
     }
 
 

@@ -9,12 +9,15 @@ Module under test: api.services.configuration.resolve
 
 import pytest
 
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.masking import (
     contains_masked_key,
+    mask_key,
     mask_workflow_configurations,
 )
 from api.services.configuration.merge import merge_workflow_configuration_secrets
+from api.services.configuration.options.deepgram import DEEPGRAM_DEFAULT_BASE_URL
 from api.services.configuration.registry import (
     DeepgramSTTConfiguration,
     ElevenlabsTTSConfiguration,
@@ -494,7 +497,9 @@ class TestWorkflowConfigurationSecrets:
         elif incoming_key == "ABSENT":
             del incoming["voicemail_detection"]["api_key"]
 
-        merged = merge_workflow_configuration_secrets(incoming, existing)
+        merged = merge_workflow_configuration_secrets(
+            incoming, existing, global_config=EffectiveAIModelConfiguration()
+        )
 
         assert merged["voicemail_detection"]["api_key"] == "sk-real-voicemail-key"
         assert merged["voicemail_detection"]["enabled"] is False
@@ -504,7 +509,9 @@ class TestWorkflowConfigurationSecrets:
         existing = {"voicemail_detection": {"api_key": "sk-old-voicemail-key"}}
         incoming = {"voicemail_detection": {"api_key": "sk-new-voicemail-key"}}
 
-        merged = merge_workflow_configuration_secrets(incoming, existing)
+        merged = merge_workflow_configuration_secrets(
+            incoming, existing, global_config=EffectiveAIModelConfiguration()
+        )
 
         assert merged["voicemail_detection"]["api_key"] == "sk-new-voicemail-key"
 
@@ -514,9 +521,9 @@ class TestWorkflowConfigurationSecrets:
         }
         same = mask_workflow_configurations(existing)
         assert (
-            merge_workflow_configuration_secrets(same, existing)["voicemail_detection"][
-                "api_key"
-            ]
+            merge_workflow_configuration_secrets(
+                same, existing, global_config=EffectiveAIModelConfiguration()
+            )["voicemail_detection"]["api_key"]
             == "sk-openai-key"
         )
 
@@ -524,7 +531,9 @@ class TestWorkflowConfigurationSecrets:
         # not carry the OpenAI key over to Groq.
         switched = mask_workflow_configurations(existing)
         switched["voicemail_detection"]["provider"] = "groq"
-        merged = merge_workflow_configuration_secrets(switched, existing)
+        merged = merge_workflow_configuration_secrets(
+            switched, existing, global_config=EffectiveAIModelConfiguration()
+        )
         assert "api_key" not in merged["voicemail_detection"]
         assert merged["voicemail_detection"]["provider"] == "groq"
 
@@ -534,7 +543,9 @@ class TestWorkflowConfigurationSecrets:
         assert mask_workflow_configurations(stored) == stored
 
         existing = {"voicemail_detection": {"api_key": "sk-real-voicemail-key"}}
-        merged = merge_workflow_configuration_secrets(stored, existing)
+        merged = merge_workflow_configuration_secrets(
+            stored, existing, global_config=EffectiveAIModelConfiguration()
+        )
         assert merged["voicemail_detection"]["api_key"] == bad_key
 
     def test_restores_masked_model_override_secrets_from_existing_config(self):
@@ -550,7 +561,9 @@ class TestWorkflowConfigurationSecrets:
         incoming = mask_workflow_configurations(existing)
         incoming["model_overrides"]["tts"]["voice"] = "Bella"
 
-        merged = merge_workflow_configuration_secrets(incoming, existing)
+        merged = merge_workflow_configuration_secrets(
+            incoming, existing, global_config=EffectiveAIModelConfiguration()
+        )
 
         assert merged["model_overrides"]["tts"]["api_key"] == "el-real-tts-key"
         assert merged["model_overrides"]["tts"]["voice"] == "Bella"
@@ -571,9 +584,49 @@ class TestWorkflowConfigurationSecrets:
             "llm"
         ]["api_key"][0]
 
-        merged = merge_workflow_configuration_secrets(incoming, existing)
+        merged = merge_workflow_configuration_secrets(
+            incoming, existing, global_config=EffectiveAIModelConfiguration()
+        )
 
         assert merged["model_overrides"]["llm"]["api_key"] == [
             "sk-workflow-1",
             "sk-workflow-2",
         ]
+
+    @pytest.mark.parametrize(
+        ("stored_base_url", "refused"),
+        [(None, True), (DEEPGRAM_DEFAULT_BASE_URL, False)],
+        ids=["stored-on-org-url", "stored-on-default-url"],
+    )
+    def test_override_with_null_provider_is_compared_as_the_run_builds_it(
+        self, stored_base_url, refused
+    ):
+        # The run builds an override section whose "provider" key differs from the
+        # organization's from the override alone, an explicit None included, so its
+        # destination is the override's own, not the organization's base_url.
+        org = EffectiveAIModelConfiguration(
+            stt=DeepgramSTTConfiguration(
+                api_key="dg-org-key", base_url="https://deepgram.org-proxy.example"
+            )
+        )
+        stored = {"provider": "deepgram", "api_key": "dg-workflow-key"}
+        if stored_base_url:
+            stored["base_url"] = stored_base_url
+        existing = {"model_overrides": {"stt": stored}}
+        incoming = {
+            "model_overrides": {
+                "stt": {"provider": None, "api_key": mask_key("dg-workflow-key")}
+            }
+        }
+        assert resolve_effective_config(org, incoming["model_overrides"]).stt is None
+
+        if refused:
+            with pytest.raises(MaskedSecretUnmatched):
+                merge_workflow_configuration_secrets(
+                    incoming, existing, global_config=org
+                )
+        else:
+            merged = merge_workflow_configuration_secrets(
+                incoming, existing, global_config=org
+            )
+            assert merged["model_overrides"]["stt"]["api_key"] == "dg-workflow-key"

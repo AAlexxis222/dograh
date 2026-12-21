@@ -20,6 +20,7 @@ from api.errors.failure import (
     classify_exception,
     log_failure,
 )
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.services.integrations import (
     IntegrationCompletionContext,
     has_completion_handlers,
@@ -124,6 +125,11 @@ async def _run_qa_nodes(
                 f"QA analysis complete for '{node_name}': "
                 f"{len(node_results)} nodes analyzed"
             )
+        except MaskedSecretUnmatched as e:
+            logger.error(
+                f"QA analysis refused for node '{node_name}': {e.where} ({e.code})"
+            )
+            results[f"qa_{node_id}"] = {"error": str(e), "code": e.code}
         except Exception as e:
             logger.error(f"QA analysis failed for node '{node_name}': {e}")
             results[f"qa_{node_id}"] = {"error": str(e)}

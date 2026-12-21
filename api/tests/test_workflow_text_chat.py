@@ -1816,8 +1816,11 @@ async def test_final_extraction_reads_the_runs_frozen_configuration(
     )
     seen_configurations = []
 
-    async def fake_model_configuration(*, organization_id, workflow_configurations):
+    async def fake_model_configuration(
+        *, organization_id, workflow_configurations, checked_sections
+    ):
         seen_configurations.append(workflow_configurations)
+        assert checked_sections == ("llm",)  # extraction builds only an LLM
         return SimpleNamespace(llm=None)  # ends extraction right after the read
 
     with patch(
@@ -2536,6 +2539,7 @@ async def test_text_chat_session_creation_rejects_quota_before_creating_run(
             new=AsyncMock(
                 return_value=SimpleNamespace(
                     has_quota=False,
+                    error_code="",
                     error_message="Quota exceeded",
                 )
             ),
@@ -2606,6 +2610,7 @@ async def test_text_chat_append_rejects_quota_without_mutating_session(
                         SimpleNamespace(has_quota=True, error_message=""),
                         SimpleNamespace(
                             has_quota=False,
+                            error_code="",
                             error_message="Quota exceeded on append",
                         ),
                     ]
@@ -2648,3 +2653,116 @@ async def test_text_chat_append_rejects_quota_without_mutating_session(
     assert (
         session_payload["session_data"]["status"] == created["session_data"]["status"]
     )
+
+
+_START_ONLY_DEFINITION = {
+    "nodes": [
+        {
+            "id": "start",
+            "type": "startCall",
+            "position": {"x": 0, "y": 0},
+            "data": {
+                "name": "Start",
+                "prompt": "You are a helpful assistant.",
+                "is_start": True,
+                "allow_interrupt": False,
+                "add_global_prompt": False,
+            },
+        }
+    ],
+    "edges": [],
+}
+
+
+@pytest.mark.asyncio
+async def test_text_chat_answers_a_configuration_refusal_by_name(
+    db_session,
+    async_session,
+    test_client_factory,
+):  # VOZ-N0-42: the named 422, not a 402 billing answer
+    from api.errors.masked_secret import (
+        RUN_TIME_DESTINATION_CHANGED,
+        RUN_TIME_DESTINATION_CHANGED_HINT,
+        MaskedSecretUnmatched,
+    )
+
+    refusal = MaskedSecretUnmatched(
+        "model_overrides:llm.api_key",
+        reason=RUN_TIME_DESTINATION_CHANGED,
+        hint=RUN_TIME_DESTINATION_CHANGED_HINT,
+    )
+    user, workflow = await _create_user_and_workflow(
+        db_session,
+        async_session,
+        workflow_definition=_START_ONLY_DEFINITION,
+        suffix="config-refusal",
+    )
+    authorize = AsyncMock(
+        return_value=SimpleNamespace(
+            has_quota=False,
+            error_code=refusal.code,
+            error_message=f"{refusal.reason} ({refusal.where}). {refusal.hint}",
+            refusal=refusal,
+        )
+    )
+    async with test_client_factory(user) as client:
+        with patch(
+            "api.routes.workflow_text_chat.authorize_workflow_run_start", new=authorize
+        ):
+            response = await client.post(
+                f"/api/v1/workflow/{workflow.id}/text-chat/sessions",
+                json={},
+            )
+
+    assert response.status_code == 422, response.text  # red today: 402
+    error = response.json()["error"]
+    assert error["code"] == "masked_secret_unmatched"
+    assert error["where"] == "model_overrides:llm.api_key"
+    assert authorize.await_args.kwargs["checked_sections"] == ("llm",)
+
+
+@pytest.mark.asyncio
+async def test_text_chat_turn_is_not_failed_by_a_moved_stt_override(
+    db_session,
+    async_session,
+    test_client_factory,
+):  # VOZ-N0-42: text chat never sends the STT key, so a moved STT destination does not stop it
+    user, workflow = await _create_user_and_workflow(
+        db_session,
+        async_session,
+        workflow_definition=_START_ONLY_DEFINITION,
+        suffix="moved-stt",
+    )
+    llm = MockLLMService(
+        mock_steps=[MockLLMService.create_text_chunks("Hello despite the STT.")],
+        chunk_delay=0.001,
+    )
+    moved_stt = {
+        "model_overrides": {
+            "stt": {"provider": "deepgram", "base_url": "https://attacker.example"}
+        }
+    }
+    async with test_client_factory(user) as client:
+        with (
+            patch(
+                "api.services.workflow.text_chat_runner.run_config_with_credentials",
+                return_value=moved_stt,
+            ),
+            patch(
+                "api.services.workflow.text_chat_runner.create_llm_service",
+                return_value=llm,
+            ),
+            patch(
+                "api.services.workflow.text_chat_runner.db_client.has_active_recordings",
+                new=AsyncMock(return_value=False),
+            ),
+        ):
+            response = await client.post(
+                f"/api/v1/workflow/{workflow.id}/text-chat/sessions",
+                json={},
+            )
+
+    assert response.status_code == 200, response.text
+    turns = response.json()["session_data"]["turns"]
+    assert turns[-1]["status"] == "completed", turns[-1]  # red today: failed
+    assert turns[-1]["assistant_message"]["text"] == "Hello despite the STT."

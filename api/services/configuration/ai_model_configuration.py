@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
@@ -12,6 +13,7 @@ from api.constants import MPS_API_URL
 from api.db import db_client
 from api.db.models import OrganizationConfigurationModel
 from api.enums import OrganizationConfigurationKey
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.schemas.ai_model_configuration import (
     DOGRAH_DEFAULT_LANGUAGE,
     DOGRAH_DEFAULT_VOICE,
@@ -29,6 +31,7 @@ from api.services.configuration.masking import (
     SERVICE_SECRET_FIELDS,
     contains_masked_key,
     mask_key,
+    refuse_moved_secrets,
     resolve_masked_api_keys,
 )
 from api.services.configuration.registry import ServiceProviders
@@ -86,7 +89,10 @@ async def get_effective_ai_model_configuration_for_workflow(
     *,
     organization_id: int | None,
     workflow_configurations: dict | None,
+    checked_sections: Collection[str] | None = None,
 ) -> EffectiveAIModelConfiguration:
+    """The configuration a workflow runs with. *checked_sections* names the sections whose keys the caller sends
+    (None: every section); only those refuse a moved destination, see ``resolve_effective_config``."""
     workflow_configurations = workflow_configurations or {}
     v2_override = workflow_configurations.get(
         WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY
@@ -102,6 +108,7 @@ async def get_effective_ai_model_configuration_for_workflow(
     return resolve_effective_config(
         resolved_config.effective,
         workflow_configurations.get("model_overrides"),
+        checked_sections=checked_sections,
     )
 
 
@@ -175,26 +182,40 @@ async def migrate_workflow_model_configurations_to_v2(
 
     for workflow in workflows:
         base_config = fallback_user_config
-
-        workflow_configs, workflow_changed = (
-            migrate_workflow_configuration_model_override_to_v2(
-                workflow.workflow_configurations,
-                base_config,
-            )
-        )
-        if workflow_changed:
-            workflow_updates.append((workflow.id, workflow_configs))
-            migrated_workflow_ids.add(workflow.id)
-
-        for definition in workflow.definitions:
-            definition_configs, definition_changed = (
+        part = "workflow row"
+        try:
+            workflow_configs, workflow_changed = (
                 migrate_workflow_configuration_model_override_to_v2(
-                    definition.workflow_configurations,
+                    workflow.workflow_configurations,
                     base_config,
                 )
             )
+            definition_results = []
+            for definition in workflow.definitions:
+                part = f"definition {definition.id}"
+                definition_results.append(
+                    (
+                        definition.id,
+                        *migrate_workflow_configuration_model_override_to_v2(
+                            definition.workflow_configurations,
+                            base_config,
+                        ),
+                    )
+                )
+        except MaskedSecretUnmatched as exc:
+            logger.warning(
+                "workflow {} model overrides not migrated to v2: {} refused at {}",
+                workflow.id,
+                part,
+                exc.where,
+            )
+            continue
+        if workflow_changed:
+            workflow_updates.append((workflow.id, workflow_configs))
+            migrated_workflow_ids.add(workflow.id)
+        for definition_id, definition_configs, definition_changed in definition_results:
             if definition_changed:
-                definition_updates.append((definition.id, definition_configs))
+                definition_updates.append((definition_id, definition_configs))
                 migrated_workflow_ids.add(workflow.id)
 
     if workflow_updates or definition_updates:
@@ -240,6 +261,8 @@ def migrate_workflow_configuration_model_override_to_v2(
 def merge_ai_model_configuration_v2_secrets(
     incoming: OrganizationAIModelConfigurationV2,
     existing: OrganizationAIModelConfigurationV2 | None,
+    *,
+    where: str = "model_configuration_v2",
 ) -> OrganizationAIModelConfigurationV2:
     if existing is None:
         return incoming
@@ -259,7 +282,9 @@ def merge_ai_model_configuration_v2_secrets(
             )
 
     if incoming_dict.get("mode") == "byok" and existing_dict.get("mode") == "byok":
-        _merge_byok_secret_fields(incoming_dict.get("byok"), existing_dict.get("byok"))
+        _merge_byok_secret_fields(
+            incoming_dict.get("byok"), existing_dict.get("byok"), where
+        )
 
     return OrganizationAIModelConfigurationV2.model_validate(incoming_dict)
 
@@ -338,7 +363,9 @@ def apply_managed_embeddings_base_url(
     return base_url
 
 
-def _merge_byok_secret_fields(incoming_byok: dict | None, existing_byok: dict | None):
+def _merge_byok_secret_fields(
+    incoming_byok: dict | None, existing_byok: dict | None, where: str
+):
     if not isinstance(incoming_byok, dict) or not isinstance(existing_byok, dict):
         return
     incoming_mode = incoming_byok.get("mode")
@@ -360,16 +387,31 @@ def _merge_byok_secret_fields(incoming_byok: dict | None, existing_byok: dict | 
         incoming_section = incoming_container.get(section_name)
         existing_section = existing_container.get(section_name)
         if isinstance(incoming_section, dict) and isinstance(existing_section, dict):
-            _merge_service_secret_fields(incoming_section, existing_section)
+            _merge_service_secret_fields(
+                section_name,
+                incoming_section,
+                existing_section,
+                f"{where}:byok.{incoming_mode}.{section_name}",
+            )
 
 
-def _merge_service_secret_fields(incoming: dict, existing: dict):
+def _merge_service_secret_fields(
+    section: str, incoming: dict, existing: dict, where: str
+):
+    """Re-attach the stored secrets of one service section, only when it keeps its destination.
+
+    A stored secret that a mask or an omission would bring back next to a changed
+    URL, region or location is refused (VOZ-N0-42); ``where`` names the section.
+    """
     if (
         incoming.get("provider") is not None
         and existing.get("provider") is not None
         and incoming.get("provider") != existing.get("provider")
     ):
         return
+    refuse_moved_secrets(
+        section, incoming, existing, where=where, restores_missing=True
+    )
     for secret_field in SERVICE_SECRET_FIELDS:
         if secret_field not in existing:
             continue

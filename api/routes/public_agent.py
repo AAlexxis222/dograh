@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from api.db import db_client
 from api.enums import TriggerState, WorkflowStatus
 from api.routes.admission_answers import http_response
+from api.routes.run_start_refusal import public_start_refusal_error
 from api.services.call_concurrency import (
     CallConcurrencyLimitError,
     call_concurrency,
@@ -327,7 +328,7 @@ async def _execute_resolved_target(
             workflow_run.id, quota_result.error_message or "Quota exceeded"
         )
         await call_concurrency.release_workflow_run_slot(workflow_run.id)
-        raise HTTPException(status_code=402, detail=quota_result.error_message)
+        raise public_start_refusal_error(quota_result)
 
     # 9. Construct webhook URL for telephony provider callback
     try:

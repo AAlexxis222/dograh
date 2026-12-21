@@ -81,7 +81,10 @@ from api.services.configuration.default_configurations import (
     build_default_configurations_response,
 )
 from api.services.configuration.defaults import DEFAULT_SERVICE_PROVIDERS
-from api.services.configuration.masking import is_mask_of, mask_key, mask_user_config
+from api.services.configuration.masking import (
+    mask_key,
+    mask_user_config,
+)
 from api.services.configuration.registry import (
     DOGRAH_MULTILINGUAL_AUTODETECT_LANGUAGES,
     DOGRAH_STT_LANGUAGES,
@@ -90,6 +93,7 @@ from api.services.configuration.registry import (
     ServiceProviders,
     ServiceType,
 )
+from api.services.configuration.secret_destination import field_at, set_field_at
 from api.services.mps_billing import ensure_hosted_mps_billing_account_v2
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.observability.call_events.configuration import (
@@ -111,7 +115,10 @@ from api.services.organization_workflow_configuration_defaults import (
     get_organization_workflow_configuration_defaults,
     upsert_organization_workflow_configuration_defaults,
 )
-from api.services.pipecat.tracing_config import normalize_langfuse_host
+from api.services.pipecat.tracing_config import (
+    normalize_langfuse_host,
+    restore_masked_langfuse_keys,
+)
 from api.services.posthog_client import capture_event
 from api.services.telephony import registry as telephony_registry
 from api.services.telephony.base import ProviderPhoneNumberLookupError
@@ -131,6 +138,10 @@ from api.services.telephony.inbound_routing import (
     canonical_address,
 )
 from api.services.telephony.registry import ProviderConnectivity, TrunkDesiredState
+from api.services.telephony.secret_destinations import (
+    restore_masked_credentials,
+    sensitive_credential_fields,
+)
 from api.services.worker_sync.manager import get_worker_sync_manager
 from api.services.worker_sync.protocol import WorkerSyncEventType
 from api.services.workflow.disposition_codes import (
@@ -183,18 +194,6 @@ _UNTARGETED_WRITE = {
 }
 
 
-def _sensitive_fields(provider_name: str) -> List[str]:
-    """Field names that should be masked when displaying stored config.
-
-    Sourced from ProviderUIField.sensitive in the registry — the same source
-    of truth that drives the form-rendering UI.
-    """
-    spec = telephony_registry.get_optional(provider_name)
-    if spec is None or spec.ui_metadata is None:
-        return []
-    return [f.name for f in spec.ui_metadata.fields if f.sensitive]
-
-
 def _credentials_for_display(provider_name: str, value: dict) -> dict:
     """Return a copy of ``value`` fit to hand back to a client.
 
@@ -204,10 +203,10 @@ def _credentials_for_display(provider_name: str, value: dict) -> dict:
     echoing them back is noise the UI would only have to hide again.
     """
     out = deepcopy(value)
-    for field_name in _sensitive_fields(provider_name):
-        v = _get_nested_field(out, field_name)
+    for field_name in sensitive_credential_fields(provider_name):
+        v = field_at(out, field_name)
         if v:
-            _set_nested_field(out, field_name, mask_key(str(v)))
+            set_field_at(out, field_name, mask_key(str(v)))
 
     spec = telephony_registry.get_optional(provider_name)
     if spec:
@@ -844,36 +843,6 @@ async def get_model_configuration_preferences_legacy(
     return await get_preferences(user=user)
 
 
-def preserve_masked_fields(provider: str, request_dict: dict, existing: dict):
-    """If the client re-submitted a masked sensitive field, restore the original."""
-    for field_name in _sensitive_fields(provider):
-        v = _get_nested_field(request_dict, field_name)
-        existing_value = _get_nested_field(existing, field_name)
-        if v and is_mask_of(v, existing_value or ""):
-            _set_nested_field(request_dict, field_name, existing_value)
-
-
-def _get_nested_field(value: dict, dotted_path: str):
-    current = value
-    for part in dotted_path.split("."):
-        if not isinstance(current, dict):
-            return None
-        current = current.get(part)
-    return current
-
-
-def _set_nested_field(value: dict, dotted_path: str, field_value) -> None:
-    current = value
-    parts = dotted_path.split(".")
-    for part in parts[:-1]:
-        child = current.get(part)
-        if not isinstance(child, dict):
-            child = {}
-            current[part] = child
-        current = child
-    current[parts[-1]] = field_value
-
-
 def _credentials_from_payload(config: TelephonyConfigRequest) -> dict:
     """Provider credentials only — strip provider/from_numbers from the payload."""
     payload = config.model_dump()
@@ -1166,7 +1135,7 @@ async def update_telephony_configuration(
                 detail="Provider cannot be changed; create a new configuration instead.",
             )
         credentials = _credentials_from_payload(request.config)
-        preserve_masked_fields(
+        restore_masked_credentials(
             existing.provider, credentials, existing.credentials or {}
         )
         credentials = await _run_preprocess_hook(
@@ -1904,12 +1873,9 @@ async def save_langfuse_credentials_for_organization(
         "traces_public": request.traces_public,
     }
 
-    # Preserve masked fields
-    if existing_config and existing_config.value:
-        if is_mask_of(request.public_key, existing_config.value.get("public_key", "")):
-            config_value["public_key"] = existing_config.value["public_key"]
-        if is_mask_of(request.secret_key, existing_config.value.get("secret_key", "")):
-            config_value["secret_key"] = existing_config.value["secret_key"]
+    restore_masked_langfuse_keys(
+        config_value, existing_config.value if existing_config else None
+    )
 
     await db_client.upsert_configuration(
         target.organization_id,

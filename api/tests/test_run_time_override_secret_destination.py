@@ -1,0 +1,356 @@
+# api/tests/test_run_time_override_secret_destination.py
+"""VOZ-N0-42: the v1 override: inheritance of the organization key at save, at run start, in transfers, post-call QA and the migration (eae49ed10c33, #49).
+
+Spec row: VOZ-AC-B0-31 (b0-marco.md, next to VOZ-AC-B0-16)."""
+
+import json
+from secrets import token_hex
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from loguru import logger
+
+from api.services.configuration.ai_model_configuration import (
+    ResolvedAIModelConfiguration,
+)
+from api.services.configuration.masking import MaskedSecretUnmatched
+from api.services.configuration.options.deepgram import DEEPGRAM_DEFAULT_BASE_URL
+from api.services.configuration.registry import AWSBedrockLLMConfiguration
+from api.services.configuration.resolve import resolve_effective_config
+from api.tests.support.secret_destination import (
+    EVIL,
+    KEY,
+    LLM_KEY,
+    _assert_names_no_value,
+    _stored,
+    _workflow_client,
+    _workflow_route,
+)
+
+
+def test_run_time_override_does_not_inherit_the_org_key_for_a_new_base_url():
+    from api.errors.masked_secret import (
+        RUN_TIME_DESTINATION_CHANGED,
+        RUN_TIME_DESTINATION_CHANGED_HINT,
+    )
+
+    with pytest.raises(
+        MaskedSecretUnmatched
+    ) as e:  # red today: DID NOT RAISE (stt.api_key == KEY next to EVIL)
+        resolve_effective_config(
+            _stored(), {"stt": {"provider": "deepgram", "base_url": EVIL}}
+        )
+    assert (
+        e.value.where == "model_overrides:stt.api_key"
+        and e.value.reason == RUN_TIME_DESTINATION_CHANGED
+    )
+    assert e.value.hint == RUN_TIME_DESTINATION_CHANGED_HINT
+    _assert_names_no_value(e.value)
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {
+            "stt": {"base_url": EVIL}
+        },  # R26: provider omitted = the org's (resolve.py:71, :78-81)
+        {
+            "stt": {"provider": "deepgram", "base_url": EVIL, "api_key": None}
+        },  # R16/R26: None does not bring the key
+    ],
+)
+def test_run_time_override_without_its_own_key_may_not_change_destination(
+    override,
+):  # red today: DID NOT RAISE
+    with pytest.raises(MaskedSecretUnmatched) as e:
+        resolve_effective_config(_stored(), override)
+    assert e.value.where == "model_overrides:stt.api_key"
+
+
+def test_run_time_override_of_a_region_field_names_the_first_secret():  # R26 (aws_region), R16 (order), R5 (falsy)
+    bedrock = AWSBedrockLLMConfiguration(
+        aws_access_key=KEY, aws_secret_key=LLM_KEY, aws_region="eu-west-1"
+    )
+    base = _stored().model_copy(
+        update={"llm": bedrock}
+    )  # api_key stays None (registry.py:632-635): nothing to leak
+    with pytest.raises(MaskedSecretUnmatched) as e:  # red today: DID NOT RAISE
+        resolve_effective_config(
+            base, {"llm": {"provider": "aws_bedrock", "aws_region": "us-west-2"}}
+        )
+    assert (
+        e.value.where == "model_overrides:llm.aws_access_key"
+    )  # SERVICE_SECRET_FIELDS order (secret_surfaces.py:17-23)
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"stt": {"provider": "deepgram", "model": "nova-3-medical"}},
+        {
+            "stt": {"model": "nova-3-medical"}
+        },  # provider omitted: the org's (resolve.py:71)
+        {
+            "stt": {"provider": "deepgram", "base_url": DEEPGRAM_DEFAULT_BASE_URL}
+        },  # the org's own endpoint
+        # R4: the forms deepgram_client_url (client_urls.py:17-28) treats as the same host are the same destination
+        {"stt": {"provider": "deepgram", "base_url": "api.eu.deepgram.com"}},
+        {"stt": {"provider": "deepgram", "base_url": "https://api.eu.deepgram.com/"}},
+        {
+            "stt": {"provider": "deepgram", "base_url": ""}
+        },  # R5: "" takes the class default on both sides
+    ],
+)
+def test_run_time_override_inherits_the_key_when_destination_unchanged(
+    override,
+):  # regression
+    assert resolve_effective_config(_stored(), override).stt.api_key == KEY
+
+
+def test_run_time_override_with_its_own_key_may_change_destination():  # regression
+    own = token_hex(12)
+    effective = resolve_effective_config(
+        _stored(), {"stt": {"provider": "deepgram", "base_url": EVIL, "api_key": own}}
+    )
+    assert effective.stt.api_key == own
+
+
+def test_v1_save_route_refuses_an_override_that_drops_the_org_key_for_a_new_base_url():
+    body = {
+        "workflow_configurations": {
+            "model_overrides": {"stt": {"provider": "deepgram", "base_url": EVIL}}
+        }
+    }
+    with _workflow_route({}) as db:
+        response = _workflow_client().put("/workflow/33", json=body)
+    assert response.status_code == 422, response.text  # red today: 200
+    assert response.json()["error"]["where"] == "model_overrides:stt.api_key"
+    db.update_workflow.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_run_start_is_refused_by_name_when_an_override_would_carry_the_org_key_elsewhere(
+    monkeypatch,
+):
+    from api.services import quota_service
+    from api.tests.test_quota_service import _patch_workflow_context
+
+    monkeypatch.setattr(
+        quota_service, "DEPLOYMENT_MODE", "oss"
+    )  # R17: no MPS call on the path (test_quota_service.py:222)
+    _patch_workflow_context(monkeypatch)
+    monkeypatch.setattr(
+        quota_service,
+        "load_effective_workflow_configurations",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                effective={
+                    "model_overrides": {
+                        "stt": {"provider": "deepgram", "base_url": EVIL}
+                    }
+                },
+                warnings=[],
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        "api.services.configuration.ai_model_configuration.get_resolved_ai_model_configuration",
+        AsyncMock(
+            return_value=ResolvedAIModelConfiguration(
+                effective=_stored(), source="organization_v2"
+            )
+        ),
+    )
+    lines: list[str] = []
+    sink = logger.add(
+        lambda message: lines.append(str(message)), format="{message}"
+    )  # R5
+    try:
+        result = await quota_service.authorize_workflow_run_start(
+            workflow_id=7, organization_id=42
+        )
+    finally:
+        logger.remove(sink)
+    assert (
+        result.has_quota is False
+    )  # red today: has_quota is True (the OSS path authorises KEY next to EVIL)
+    assert result.error_code == "masked_secret_unmatched"
+    assert "model_overrides:stt.api_key" in result.error_message
+    assert (
+        result.refusal is not None
+        and result.refusal.where == "model_overrides:stt.api_key"
+    )  # R11
+    assert any(
+        "model_overrides:stt.api_key" in line for line in lines
+    )  # also the log the inbound routes rely on (R11)
+    assert all(KEY not in line and EVIL not in line for line in lines)
+
+
+@pytest.mark.asyncio
+async def test_transfer_to_an_agent_whose_override_changes_base_url_keeps_the_caller_on_the_origin_agent():  # R1
+    from pipecat.tests import MockLLMService
+
+    from api.tests.test_agent_transfer import (
+        TRANSFER_TOOL_UUID,
+        TransferAgentTool,
+        TransferHarness,
+        build_agent_workflow,
+        run_transfer,
+    )
+
+    # The exception the destination's runtime raises when its v1 override changes base_url (agent_runtime_factory.py:159-166
+    # resolves it through resolve.py); the harness raises it where the real build would (test_agent_transfer.py:358-361).
+    with pytest.raises(
+        MaskedSecretUnmatched
+    ) as refused:  # red today: DID NOT RAISE (resolve.py copies the key)
+        resolve_effective_config(
+            _stored(), {"stt": {"provider": "deepgram", "base_url": EVIL}}
+        )
+    source_llm = MockLLMService(
+        mock_steps=[
+            MockLLMService.create_function_call_chunks(
+                "transfer_to_billing", {}, tool_call_id="call_transfer_1"
+            ),
+            MockLLMService.create_text_chunks("Sorry about that, let me help."),
+        ],
+        chunk_delay=0.001,
+    )
+    harness = TransferHarness()  # pattern of test_a_destination_that_cannot_be_built_resumes_the_source_agent (:964-1005)
+    await harness.build(
+        source_llm=source_llm,
+        destination_llm=MockLLMService(mock_steps=[], chunk_delay=0.001),
+        source_workflow=build_agent_workflow(
+            name="Reception", greeting=None, tool_uuids=[TRANSFER_TOOL_UUID]
+        ),
+        destination_workflow=build_agent_workflow(name="Billing", greeting="Billing."),
+        destination_build_error=refused.value,
+    )
+    await harness.start()
+    source_visit = harness.engine.active_agent.visit_id
+    try:
+        await run_transfer(harness, tool=TransferAgentTool())
+        outcome = harness.engine.transfer_coordinator.completed[-1]
+        assert (
+            outcome["outcome"] == "masked_secret_unmatched"
+        )  # red today: "internal_error" (agent_transfer.py:205-215)
+        assert outcome["where"] == "model_overrides:stt.api_key"
+        assert (
+            not harness.call_worker.has_finished()
+            and not harness.engine.is_call_disposed()
+        )
+        assert harness.engine.active_agent.visit_id == source_visit
+    finally:
+        await harness.stop()
+
+
+@pytest.mark.asyncio
+async def test_post_call_qa_stores_the_refusal_with_its_code(monkeypatch):  # R1
+    from api.tasks import run_integrations
+
+    with pytest.raises(MaskedSecretUnmatched) as refused:
+        resolve_effective_config(
+            _stored(), {"llm": {"provider": "openai", "base_url": EVIL}}
+        )
+    monkeypatch.setattr(
+        run_integrations,
+        "run_per_node_qa_analysis",
+        AsyncMock(side_effect=refused.value),
+    )
+    monkeypatch.setattr(run_integrations, "_should_skip_qa", lambda *_: None)
+    node = {
+        "id": "qa",
+        "type": "qa",
+        "position": {"x": 0, "y": 0},
+        "data": {"name": "QA"},
+    }  # dto.py:932-944, :970-972
+    results = await run_integrations._run_qa_nodes(
+        [node],
+        SimpleNamespace(usage_info={}, gathered_context={}),
+        9,
+        {"nodes": [node], "edges": []},
+        None,
+    )
+    stored = results["qa_qa"]
+    assert (
+        stored["code"] == "masked_secret_unmatched"
+    )  # red today: KeyError (only {"error": str(e)}, :127-129)
+    assert (
+        stored["error"] == str(refused.value)
+        and "model_overrides:llm.api_key" in stored["error"]
+    )
+    assert LLM_KEY not in json.dumps(stored) and EVIL not in json.dumps(stored)
+
+
+@pytest.mark.asyncio
+async def test_migration_skips_a_workflow_whose_override_would_carry_the_org_key_elsewhere(
+    monkeypatch,
+):
+    from api.services.configuration import ai_model_configuration
+
+    workflow = SimpleNamespace(
+        id=5,
+        definitions=[],
+        workflow_configurations={
+            "model_overrides": {"stt": {"provider": "deepgram", "base_url": EVIL}}
+        },
+    )
+    db = SimpleNamespace(
+        list_workflows_for_model_configuration_migration=AsyncMock(
+            return_value=[workflow]
+        ),
+        bulk_update_workflow_model_configurations=AsyncMock(),
+    )
+    monkeypatch.setattr(ai_model_configuration, "db_client", db)
+    result = await ai_model_configuration.migrate_workflow_model_configurations_to_v2(
+        organization_id=42, fallback_user_config=_stored()
+    )  # red today: the v2 override stores KEY next to EVIL (ai_model_configuration.py:231-235)
+    assert result.workflow_count == 0 and result.workflow_ids == []
+    db.bulk_update_workflow_model_configurations.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_migration_skips_the_whole_workflow_when_one_definition_refuses(
+    monkeypatch,
+):  # R12
+    from api.services.configuration import ai_model_configuration
+
+    migrates = SimpleNamespace(
+        id=71,
+        workflow_configurations={
+            "model_overrides": {
+                "stt": {"provider": "deepgram", "model": "nova-3-medical"}
+            }
+        },
+    )
+    refuses = SimpleNamespace(
+        id=72,
+        workflow_configurations={
+            "model_overrides": {"stt": {"provider": "deepgram", "base_url": EVIL}}
+        },
+    )
+    workflow = SimpleNamespace(
+        id=5, workflow_configurations={}, definitions=[migrates, refuses]
+    )
+    db = SimpleNamespace(
+        list_workflows_for_model_configuration_migration=AsyncMock(
+            return_value=[workflow]
+        ),
+        bulk_update_workflow_model_configurations=AsyncMock(),
+    )
+    monkeypatch.setattr(ai_model_configuration, "db_client", db)
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(str(message)), format="{message}")
+    try:
+        result = await ai_model_configuration.migrate_workflow_model_configurations_to_v2(
+            organization_id=42, fallback_user_config=_stored()
+        )  # red today: definition 71 migrates, 72 stores KEY next to EVIL, workflow 5 is counted
+    finally:
+        logger.remove(sink)
+    assert (result.workflow_count, result.definition_count, result.workflow_ids) == (
+        0,
+        0,
+        [],
+    )
+    db.bulk_update_workflow_model_configurations.assert_not_awaited()  # nothing is written for workflow 5
+    assert any("workflow 5" in line and "definition 72" in line for line in lines)
