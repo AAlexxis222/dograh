@@ -17,6 +17,7 @@ from api.services.configuration.masking import (
     refuse_moved_secrets,
     resolve_masked_api_keys,
 )
+from api.services.configuration.resolve import inherits_global_section
 from api.services.configuration.secrets_registry import find_secret_paths
 
 SERVICE_FIELDS = ("llm", "tts", "stt", "embeddings", "realtime")
@@ -213,10 +214,10 @@ def _merge_registered_secret_leaves(merged: dict, existing_config: dict) -> None
 def _override_destination_view(
     global_section: dict | None, override_section: dict
 ) -> dict:
-    """What a workflow override section sends: the organization's section with the override on top,
-    unless the override names another provider (the same order as ``resolve_effective_config``)."""
-    provider = override_section.get("provider")
-    if global_section and provider in (None, global_section.get("provider")):
+    """What a workflow override section sends: the organization's section with the override on top
+    when ``inherits_global_section`` says the run lays it there, otherwise the override alone."""
+    global_provider = global_section.get("provider") if global_section else None
+    if inherits_global_section(override_section, global_provider):
         return {**global_section, **override_section}
     return override_section
 
@@ -225,7 +226,7 @@ def merge_workflow_configuration_secrets(
     incoming_config: dict | None,
     existing_config: dict | None,
     *,
-    global_config: EffectiveAIModelConfiguration | None = None,
+    global_config: EffectiveAIModelConfiguration | None,
 ) -> dict | None:
     """Restore persisted workflow override secrets when the client sends masks.
 
@@ -238,9 +239,10 @@ def merge_workflow_configuration_secrets(
     during the later enrichment step.
 
     A stored override secret comes back only while the section keeps its
-    destination (VOZ-N0-42). The destination is compared the way the override
-    resolves, on top of the section of ``global_config``; without it, on the
-    two override sections as they are.
+    destination (VOZ-N0-42). The destination is compared the way the run
+    resolves the override over ``global_config``, the organization's
+    configuration; ``None`` means the save read none (it carries no override
+    section) and is compared as an organization without sections.
     """
     if not incoming_config or not existing_config:
         return incoming_config

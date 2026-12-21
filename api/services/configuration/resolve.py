@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from api.errors.masked_secret import (
     RUN_TIME_DESTINATION_CHANGED,
     RUN_TIME_DESTINATION_CHANGED_HINT,
@@ -32,6 +35,17 @@ def _build_section_from_override(service_type: ServiceType, override: dict):
     if config_cls is None:
         return None
     return config_cls(**override)
+
+
+def inherits_global_section(override: Mapping[str, Any], global_provider: Any) -> bool:
+    """Whether a workflow override section is laid over the organization's section of the same service.
+
+    *global_provider* is the provider of the organization's section, ``None`` when the organization has
+    no such section. The override inherits it unless it carries a ``provider`` key with another value
+    (an explicit ``None`` included): then the section is built from the override alone."""
+    return global_provider is not None and (
+        "provider" not in override or override["provider"] == global_provider
+    )
 
 
 def resolve_effective_config(
@@ -67,15 +81,10 @@ def resolve_effective_config(
         override = model_overrides[section_key]
         base = getattr(effective, section_key)
 
-        if base is None:
-            # No global config for this section — build from override
-            setattr(
-                effective,
-                section_key,
-                _build_section_from_override(service_type, override),
-            )
-        elif "provider" in override and override["provider"] != base.provider:
-            # Provider changed — must construct new typed object
+        if not inherits_global_section(
+            override, base.provider if base is not None else None
+        ):
+            # No global config for this section, or the provider changed: build from override
             setattr(
                 effective,
                 section_key,
