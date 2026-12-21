@@ -516,8 +516,12 @@ def _google_vertex_location(location: str | None, service: str) -> str:
     return GOOGLE_VERTEX_DEFAULT_LOCATION
 
 
-def _validated_flux_tuned_url(stt_config, url: str, tuning: dict | None):
-    """The egress target of a tuned Flux URL, refused when the STT key was saved for another endpoint."""
+def _validated_flux_tuned_url(stt_config, tuning: dict | None):
+    """The egress target of the tuned Flux URL in *tuning*, refused when the STT key was saved for another endpoint.
+
+    The URL is read once, from the same *tuning* the refusal judges, so the host pinned is the host judged.
+    """
+    url = tuning_for(tuning, "stt", ServiceProviders.DEEPGRAM.value).ctor["url"]
     target = validate_deepgram_url(url, "stt.deepgram.ctor.url")
     # The key was saved for the STT endpoint: it may not go to a tuned URL elsewhere.
     refusal = flux_tuned_url_refusal(stt_config, tuning)
@@ -564,9 +568,7 @@ def create_stt_service(
             endpoint = plan.ctor.get("url", dg_base_url)
             if "url" in plan.ctor:
                 # The socket opens on the tuned URL, so that is the host to pin to.
-                dg_target = _validated_flux_tuned_url(
-                    user_config.stt, plan.ctor["url"], tuning
-                )
+                dg_target = _validated_flux_tuned_url(user_config.stt, tuning)
 
     logger.info(
         f"Creating STT service: provider={user_config.stt.provider}, "
