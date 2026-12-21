@@ -12,7 +12,7 @@ from api.constants import MPS_API_URL
 from api.db import db_client
 from api.db.models import OrganizationConfigurationModel
 from api.enums import OrganizationConfigurationKey
-from api.errors.masked_secret import MaskedSecretUnmatched, SecretDestinationChanged
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.schemas.ai_model_configuration import (
     DOGRAH_DEFAULT_LANGUAGE,
     DOGRAH_DEFAULT_VOICE,
@@ -30,11 +30,11 @@ from api.services.configuration.masking import (
     SERVICE_SECRET_FIELDS,
     contains_masked_key,
     mask_key,
+    refuse_moved_secrets,
     resolve_masked_api_keys,
 )
 from api.services.configuration.registry import ServiceProviders
 from api.services.configuration.resolve import resolve_effective_config
-from api.services.configuration.secret_destination import same_service_destination
 
 AIModelConfigurationSource = Literal["organization_v2", "legacy_user_v1", "empty"]
 WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY = "model_configuration_v2_override"
@@ -404,18 +404,14 @@ def _merge_service_secret_fields(
         and incoming.get("provider") != existing.get("provider")
     ):
         return
-    same_destination = same_service_destination(section, incoming, existing)
+    refuse_moved_secrets(
+        section, incoming, existing, where=where, restores_missing=True
+    )
     for secret_field in SERVICE_SECRET_FIELDS:
         if secret_field not in existing:
             continue
         incoming_secret = incoming.get(secret_field)
         existing_secret = existing[secret_field]
-        if (
-            not same_destination
-            and existing_secret
-            and (incoming_secret is None or contains_masked_key(incoming_secret))
-        ):
-            raise SecretDestinationChanged(f"{where}.{secret_field}")
         if incoming_secret is None:
             incoming[secret_field] = existing_secret
         elif contains_masked_key(incoming_secret):

@@ -5,15 +5,13 @@ from __future__ import annotations
 from api.errors.masked_secret import (
     RUN_TIME_DESTINATION_CHANGED,
     RUN_TIME_DESTINATION_CHANGED_HINT,
-    SecretDestinationChanged,
 )
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
-from api.services.configuration.masking import SERVICE_SECRET_FIELDS
+from api.services.configuration.masking import refuse_moved_secrets
 from api.services.configuration.registry import (
     REGISTRY,
     ServiceType,
 )
-from api.services.configuration.secret_destination import same_service_destination
 
 # Maps override key → (EffectiveAIModelConfiguration field, ServiceType for registry lookup)
 _SECTION_MAP: dict[str, ServiceType] = {
@@ -86,17 +84,19 @@ def resolve_effective_config(
         else:
             # Same provider — merge fields onto existing config
             merged = base.model_copy(update=override)
-            merged_values, base_values = merged.model_dump(), base.model_dump()
-            if not same_service_destination(section_key, merged_values, base_values):
-                for secret_field in SERVICE_SECRET_FIELDS:
-                    if override.get(secret_field) is None and base_values.get(
-                        secret_field
-                    ):
-                        raise SecretDestinationChanged(
-                            f"model_overrides:{section_key}.{secret_field}",
-                            reason=RUN_TIME_DESTINATION_CHANGED,
-                            hint=RUN_TIME_DESTINATION_CHANGED_HINT,
-                        )
+            base_values = base.model_dump()
+            # At run time only an omitted override key inherits the organization's; a mask is not looked at here.
+            refuse_moved_secrets(
+                section_key,
+                override,
+                base_values,
+                where=f"model_overrides:{section_key}",
+                restores_missing=True,
+                restores_masks=False,
+                reason=RUN_TIME_DESTINATION_CHANGED,
+                hint=RUN_TIME_DESTINATION_CHANGED_HINT,
+                destination_documents=(merged.model_dump(), base_values),
+            )
             setattr(effective, section_key, merged)
 
     return effective

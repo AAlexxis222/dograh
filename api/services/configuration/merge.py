@@ -7,7 +7,6 @@ stored, while honouring masked API keys.
 import copy
 from typing import Any, Dict
 
-from api.errors.masked_secret import SecretDestinationChanged
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.masking import (
     MODEL_OVERRIDE_FIELDS,
@@ -15,9 +14,9 @@ from api.services.configuration.masking import (
     VOICEMAIL_DETECTION_KEY,
     contains_masked_key,
     is_mask_of,
+    refuse_moved_secrets,
     resolve_masked_api_keys,
 )
-from api.services.configuration.secret_destination import same_service_destination
 from api.services.configuration.secrets_registry import find_secret_paths
 
 SERVICE_FIELDS = ("llm", "tts", "stt", "embeddings", "realtime")
@@ -49,16 +48,19 @@ def _merge_service_secret_fields(
     copy from the current global config.
 
     A stored secret is restored only when the section keeps its destination
-    (VOZ-N0-42): otherwise a mask, or an omission that would be copied, raises
-    ``MaskedSecretUnmatched`` naming ``where``.``field``. The destination is
-    compared on the two sections, or on ``destination_documents`` (incoming,
-    stored) when the sections alone do not carry every destination field.
+    (VOZ-N0-42): ``refuse_moved_secrets`` refuses a mask, or an omission that
+    would be copied, otherwise.
     """
     if not _same_provider(incoming_cfg, existing_cfg):
         return incoming_cfg
 
-    same_destination = same_service_destination(
-        section, *(destination_documents or (incoming_cfg, existing_cfg))
+    refuse_moved_secrets(
+        section,
+        incoming_cfg,
+        existing_cfg,
+        where=where,
+        restores_missing=preserve_missing,
+        destination_documents=destination_documents,
     )
     for secret_field in SERVICE_SECRET_FIELDS:
         if secret_field not in existing_cfg:
@@ -66,13 +68,6 @@ def _merge_service_secret_fields(
 
         incoming_secret = incoming_cfg.get(secret_field)
         existing_secret = existing_cfg[secret_field]
-        restores_stored = (
-            contains_masked_key(incoming_secret)
-            if incoming_secret is not None
-            else preserve_missing
-        )
-        if restores_stored and existing_secret and not same_destination:
-            raise SecretDestinationChanged(f"{where}.{secret_field}")
         if incoming_secret is not None:
             if contains_masked_key(incoming_secret):
                 incoming_cfg[secret_field] = (

@@ -16,15 +16,17 @@ from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any, Dict, Optional
 
-# MaskedSecretUnmatched lived here before api/errors/masked_secret.py: re-exported for the imports that name this module.
-from api.errors.masked_secret import (
+from api.errors.masked_secret import DESTINATION_CHANGED, SecretDestinationChanged
+from api.errors.masked_secret import (  # lived here before api/errors: re-exported
     MaskedSecretUnmatched as MaskedSecretUnmatched,
 )
-from api.errors.masked_secret import SecretDestinationChanged
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.credential_refs import is_credential_marker
 from api.services.configuration.registry import ServiceConfig
-from api.services.configuration.secret_destination import same_destination
+from api.services.configuration.secret_destination import (
+    same_destination,
+    same_service_destination,
+)
 from api.services.configuration.secrets_registry import mask_secrets
 from api.services.security import secret_surfaces
 from api.services.security.secret_surfaces import (
@@ -114,6 +116,43 @@ def is_mask_of(masked: str, real_key: str) -> bool:
     if not real_key:
         return masked == ""
     return masked in (mask_key(real_key), _length_revealing_mask(real_key))
+
+
+def refuse_moved_secrets(
+    section: str,
+    incoming: Mapping[str, Any],
+    stored: Mapping[str, Any],
+    *,
+    where: str,
+    restores_missing: bool,
+    restores_masks: bool = True,
+    reason: str = DESTINATION_CHANGED,
+    hint: str | None = None,
+    destination_documents: tuple[Mapping[str, Any], Mapping[str, Any]] | None = None,
+) -> None:
+    """Refuse a stored service secret that would come back for a section whose destination moved (VOZ-N0-42).
+
+    A stored secret comes back when the incoming one is omitted (if *restores_missing*) or a mask (if
+    *restores_masks*). The destination is compared on the two sections, or on *destination_documents*
+    (incoming, stored) when the sections alone do not carry every destination field. Raises
+    ``SecretDestinationChanged`` naming ``where``.``field`` for the first secret field that would come back."""
+    if same_service_destination(
+        section, *(destination_documents or (incoming, stored))
+    ):
+        return
+    for secret_field in SERVICE_SECRET_FIELDS:
+        if not stored.get(secret_field):
+            continue
+        incoming_secret = incoming.get(secret_field)
+        restores_stored = (
+            restores_missing
+            if incoming_secret is None
+            else restores_masks and contains_masked_key(incoming_secret)
+        )
+        if restores_stored:
+            raise SecretDestinationChanged(
+                f"{where}.{secret_field}", reason=reason, hint=hint
+            )
 
 
 def resolve_masked_api_keys(
