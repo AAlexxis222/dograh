@@ -71,6 +71,89 @@ WORKFLOW_GRAPH_COLUMNS: tuple[tuple[str, str], ...] = (
     ("workflow_templates", "template_json"),
 )
 
+# Fields that decide where a model service sends its key (VOZ-N0-42): a stored key is re-attached only when they are unchanged.
+SERVICE_DESTINATION_FIELDS: tuple[str, ...] = (
+    "provider",
+    "base_url",
+    "endpoint",
+    "url",
+    "region",
+    "aws_region",
+    "location",
+)
+
+# Graph and tool secrets: secret pattern -> destination fields, dotted, relative to the item of the first list the pattern
+# crosses (the node, for "nodes"), or to the document root when it crosses none. () is a destination fixed in code.
+SECRET_DESTINATIONS: dict[tuple[str, ...], tuple[str, ...]] = {
+    ("nodes", "data", "custom_headers", "value"): ("data.endpoint_url",),
+    ("nodes", "data", "qa_api_key"): ("data.qa_provider", "data.qa_endpoint"),
+    ("nodes", "data", "noveum_api_key"): (),
+    ("nodes", "data", "paygent_api_key"): (),
+    ("nodes", "data", "tuner_api_key"): (),
+    ("config", "headers", "*"): ("config.url",),
+    ("config", "resolver", "headers", "*"): ("config.resolver.url",),
+}
+
+# Every destination field that holds a URL, in any registry below: compared by scheme class, host, port, path and query,
+# the whole destination (VOZ-N0-42, C1). The other destination fields (provider, region, aws_region, location,
+# data.qa_provider) are exact.
+DESTINATION_URL_FIELDS: frozenset[str] = frozenset(
+    {
+        "base_url",
+        "endpoint",
+        "url",
+        "data.endpoint_url",
+        "data.qa_endpoint",
+        "config.url",
+        "config.resolver.url",
+        "ari_endpoint",
+        "external_pbx.agent_api.url",
+        "external_pbx.non_agent_api.url",
+        "api_base_url",
+        "host",
+    }
+)
+
+# Defaults the code applies to a graph destination field that is absent, None or "" (VOZ-N0-42, C1): both sides of the
+# comparison take them. api/services/workflow/qa/llm_config.py:35 applies "openai" inline and exposes no constant.
+SECRET_DESTINATION_DEFAULTS: dict[str, str] = {"data.qa_provider": "openai"}
+
+# A destination field that only counts when another field (same anchor, after its default) has this value:
+# qa_endpoint is only sent to an Azure QA provider (api/services/workflow/qa/llm_config.py:42-43).
+CONDITIONAL_DESTINATION_FIELDS: dict[str, tuple[str, str]] = {
+    "data.qa_endpoint": ("data.qa_provider", "azure")
+}
+
+# Telephony: provider -> sensitive credential field -> destination fields (dotted, in the credentials document).
+# Every registered provider lists every sensitive field; () is a host fixed in code.
+TELEPHONY_SECRET_DESTINATIONS: dict[str, dict[str, tuple[str, ...]]] = {
+    "ari": {
+        "app_password": ("ari_endpoint",),
+        "external_pbx.agent_api.username": ("external_pbx.agent_api.url",),
+        "external_pbx.agent_api.password": ("external_pbx.agent_api.url",),
+        "external_pbx.non_agent_api.username": ("external_pbx.non_agent_api.url",),
+        "external_pbx.non_agent_api.password": ("external_pbx.non_agent_api.url",),
+    },
+    "exotel": {
+        "account_sid": ("api_base_url",),
+        "api_key": ("api_base_url",),
+        "api_token": ("api_base_url",),
+    },
+    "twilio": {"account_sid": (), "auth_token": ()},
+    "cloudonix": {"bearer_token": ()},
+    "plivo": {"auth_id": (), "auth_token": ()},
+    "telnyx": {"api_key": ()},
+    "vobiz": {"auth_id": (), "auth_token": ()},
+    "vonage": {
+        "private_key": (),
+        "api_key": (),
+        "api_secret": (),
+        "signature_secret": (),
+    },
+}
+
+LANGFUSE_DESTINATION_FIELDS: tuple[str, ...] = ("host",)
+
 
 @dataclass(frozen=True)
 class SecretSurface:
