@@ -2539,6 +2539,7 @@ async def test_text_chat_session_creation_rejects_quota_before_creating_run(
             new=AsyncMock(
                 return_value=SimpleNamespace(
                     has_quota=False,
+                    error_code="",
                     error_message="Quota exceeded",
                 )
             ),
@@ -2609,6 +2610,7 @@ async def test_text_chat_append_rejects_quota_without_mutating_session(
                         SimpleNamespace(has_quota=True, error_message=""),
                         SimpleNamespace(
                             has_quota=False,
+                            error_code="",
                             error_message="Quota exceeded on append",
                         ),
                     ]
@@ -2670,6 +2672,53 @@ _START_ONLY_DEFINITION = {
     ],
     "edges": [],
 }
+
+
+@pytest.mark.asyncio
+async def test_text_chat_answers_a_configuration_refusal_by_name(
+    db_session,
+    async_session,
+    test_client_factory,
+):  # VOZ-N0-42: the named 422, not a 402 billing answer
+    from api.errors.masked_secret import (
+        RUN_TIME_DESTINATION_CHANGED,
+        RUN_TIME_DESTINATION_CHANGED_HINT,
+        MaskedSecretUnmatched,
+    )
+
+    refusal = MaskedSecretUnmatched(
+        "model_overrides:llm.api_key",
+        reason=RUN_TIME_DESTINATION_CHANGED,
+        hint=RUN_TIME_DESTINATION_CHANGED_HINT,
+    )
+    user, workflow = await _create_user_and_workflow(
+        db_session,
+        async_session,
+        workflow_definition=_START_ONLY_DEFINITION,
+        suffix="config-refusal",
+    )
+    authorize = AsyncMock(
+        return_value=SimpleNamespace(
+            has_quota=False,
+            error_code=refusal.code,
+            error_message=f"{refusal.reason} ({refusal.where}). {refusal.hint}",
+            refusal=refusal,
+        )
+    )
+    async with test_client_factory(user) as client:
+        with patch(
+            "api.routes.workflow_text_chat.authorize_workflow_run_start", new=authorize
+        ):
+            response = await client.post(
+                f"/api/v1/workflow/{workflow.id}/text-chat/sessions",
+                json={},
+            )
+
+    assert response.status_code == 422, response.text  # red today: 402
+    error = response.json()["error"]
+    assert error["code"] == "masked_secret_unmatched"
+    assert error["where"] == "model_overrides:llm.api_key"
+    assert authorize.await_args.kwargs["checked_sections"] == ("llm",)
 
 
 @pytest.mark.asyncio

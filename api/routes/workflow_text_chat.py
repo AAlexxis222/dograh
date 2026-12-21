@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from api.db import db_client
 from api.db.models import UserModel, WorkflowRunTextSessionModel
 from api.enums import WorkflowRunMode
+from api.routes.run_start_refusal import start_refusal_error
 from api.services.auth.depends import get_user_with_selected_organization
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.workflow.initial_context import merge_external_initial_context
@@ -117,7 +118,7 @@ async def _ensure_text_chat_quota(
         checked_sections=TEXT_CHAT_SECTIONS,
     )
     if not quota_result.has_quota:
-        raise HTTPException(status_code=402, detail=quota_result.error_message)
+        raise start_refusal_error(quota_result)
 
 
 async def _load_text_session_or_404(
