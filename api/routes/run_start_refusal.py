@@ -5,8 +5,14 @@ route's. These take the result by its attributes, so a route's test double needs
 
 from fastapi import HTTPException
 
+from api.errors.knob_refusal import HTTP_STATUS as KNOB_REFUSAL_STATUS
 from api.errors.masked_secret import MASKED_SECRET_UNMATCHED
 from api.services.quota_service import QuotaCheckResult
+
+# RFC 6455 §5.5: a close frame carries 125 bytes, two of them the status code.
+_CLOSE_REASON_BYTES = 123
+# A named refusal is read by its code; its text (reason, where and hint) does not fit in a close reason.
+_NAMED_REFUSAL_CODES = frozenset({MASKED_SECRET_UNMATCHED, *KNOB_REFUSAL_STATUS})
 
 
 def is_configuration_refusal(result: QuotaCheckResult) -> bool:
@@ -35,7 +41,9 @@ def public_start_refusal_error(result: QuotaCheckResult) -> HTTPException:
 
 
 def websocket_close_reason(result: QuotaCheckResult) -> str:
-    """A close reason holds 123 bytes: a configuration refusal sends its bare code."""
-    if is_configuration_refusal(result):
+    """A close reason holds 123 bytes: a named refusal sends its bare code, any other text is cut on a character."""
+    if result.error_code in _NAMED_REFUSAL_CODES:
         return result.error_code
-    return result.error_message or "Quota exceeded"
+    reason = (result.error_message or "Quota exceeded").encode()[:_CLOSE_REASON_BYTES]
+    # The cut can split the last character: drop that partial character, never a whole one.
+    return reason.decode(errors="ignore")

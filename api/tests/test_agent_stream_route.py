@@ -8,11 +8,18 @@ from api.errors.masked_secret import (
     RUN_TIME_DESTINATION_CHANGED_HINT,
     MaskedSecretUnmatched,
 )
+from api.routes.run_start_refusal import websocket_close_reason
 from api.services.call_concurrency import (
     AdmissionBackendUnavailableError,
     CallConcurrencyLimitError,
 )
-from api.services.quota_service import QuotaCheckResult
+from api.services.configuration.client_urls import flux_tuned_url_refusal
+from api.services.quota_service import (
+    OSS_HOSTED_KEY_QUOTA_EXCEEDED_MESSAGE,
+    SERVICE_TOKEN_ORG_MISMATCH_MESSAGE,
+    QuotaCheckResult,
+    _refused_start,
+)
 
 DOWN = AdmissionBackendUnavailableError
 # The VOZ-AC-B0-28 record a refusal for a down slot backend must carry (code, what, where, hint).
@@ -233,8 +240,36 @@ async def test_agent_stream_rejects_when_concurrency_limit_reached(
     db_client.create_workflow_run.assert_not_awaited()
 
 
+# The Flux run-start refusal as the quota service composes it: its message is 167 bytes.
+_FLUX_REFUSAL = flux_tuned_url_refusal(
+    SimpleNamespace(
+        provider="deepgram",
+        model="flux-general-en",
+        base_url="https://api.eu.deepgram.com",
+    ),
+    {"stt": {"deepgram": {"ctor": {"url": "wss://flux.example.com/v2/listen"}}}},
+)
+_FLUX_REFUSED = _refused_start(
+    11,
+    _FLUX_REFUSAL.code,
+    _FLUX_REFUSAL.where,
+    _FLUX_REFUSAL.reason,
+    _FLUX_REFUSAL.hint,
+)
+
+
+@pytest.mark.parametrize(
+    ("refused", "close_reason"),
+    [
+        (_REFUSED, "masked_secret_unmatched"),
+        # RUL-r1-2, red before: the whole 167-byte message, above the 123 bytes of a close reason
+        (_FLUX_REFUSED, "knob_not_supported"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_agent_stream_closes_with_the_bare_code_when_the_configuration_is_refused():
+async def test_agent_stream_closes_with_the_bare_code_of_a_named_refusal(
+    refused, close_reason
+):
     from api.routes.agent_stream import agent_stream_websocket
 
     websocket = _FakeWebSocket()
@@ -256,7 +291,7 @@ async def test_agent_stream_closes_with_the_bare_code_when_the_configuration_is_
         patch("api.routes.agent_stream.call_concurrency") as mock_concurrency,
         patch(
             "api.routes.agent_stream.authorize_workflow_run_start",
-            new=AsyncMock(return_value=_REFUSED),
+            new=AsyncMock(return_value=refused),
         ),
         patch(
             "api.routes.agent_stream.mark_workflow_run_failed",
@@ -277,8 +312,29 @@ async def test_agent_stream_closes_with_the_bare_code_when_the_configuration_is_
 
         await agent_stream_websocket(websocket, "telnyx", "agent-uuid")
 
-    # red today: the reason is the whole message, ~195 characters, above the 123 bytes of a close reason
-    websocket.close.assert_awaited_once_with(
-        code=1008, reason="masked_secret_unmatched"
-    )
+    # the whole message would be over the 123 bytes of a close reason
+    websocket.close.assert_awaited_once_with(code=1008, reason=close_reason)
     db_client.update_workflow_run.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        SERVICE_TOKEN_ORG_MISMATCH_MESSAGE,
+        OSS_HOSTED_KEY_QUOTA_EXCEEDED_MESSAGE,
+        "créditos agotados: " + "ñ" * 120,
+    ],
+)
+def test_a_long_refusal_message_is_cut_to_a_close_reason_on_a_character_boundary(
+    message,
+):
+    """RUL-r1-2: an unnamed refusal keeps its text, cut to the 123 bytes RFC 6455 §5.5 leaves a close reason."""
+    reason = websocket_close_reason(
+        QuotaCheckResult(
+            has_quota=False, error_code="quota_check_failed", error_message=message
+        )
+    )
+    assert len(message.encode()) > 123
+    assert len(reason.encode()) <= 123  # red before: the whole message
+    assert message.startswith(reason)
+    assert len(reason.encode()) > 120  # cut at the limit, not before it
