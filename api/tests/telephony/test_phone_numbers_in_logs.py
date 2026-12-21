@@ -463,7 +463,9 @@ async def test_public_agent_dial_masks_the_callee(log_lines):
         patch(
             f"{module}.authorize_workflow_run_start",
             new=AsyncMock(
-                return_value=SimpleNamespace(has_quota=False, error_message="quota")
+                return_value=SimpleNamespace(
+                    has_quota=False, error_message="quota", error_code=""
+                )
             ),
         ),
         patch(f"{module}.mark_workflow_run_failed", new=AsyncMock()),
