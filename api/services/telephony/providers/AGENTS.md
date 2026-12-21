@@ -94,7 +94,7 @@ It runs over `TelephonyConfigurationModel.credentials` (the JSONB column). Don't
 
 ### Sensitive fields
 
-Mark every credential field `sensitive=True` in `ProviderUIMetadata`. The org routes derive masking from `ui_metadata`, not from a separate hardcoded list. If you re-submit a masked value, `preserve_masked_fields` restores the original — relying on this means you should never write `sensitive=False` on a real secret to "make the form simpler." Every sensitive field also needs its entry in `TELEPHONY_SECRET_DESTINATIONS` (`api/services/security/secret_surfaces.py`): the fields that decide where it is sent, or `()` for a host fixed in code. `preserve_masked_fields` restores a mask only while those fields are unchanged and refuses a field with no entry; `test_every_telephony_secret_declares_its_destination` fails until the entry exists.
+Mark every credential field `sensitive=True` in `ProviderUIMetadata`. The org routes derive masking from `ui_metadata`, not from a separate hardcoded list. If you re-submit a masked value, `preserve_masked_fields` restores the original — relying on this means you should never write `sensitive=False` on a real secret to "make the form simpler." Every sensitive field also needs its entry in `TELEPHONY_SECRET_DESTINATIONS` (`api/services/telephony/secret_destinations.py`): the fields that decide where it is sent, or `()` for a host fixed in code. `preserve_masked_fields` restores a mask only while those fields are unchanged and refuses a field with no entry; `test_every_telephony_secret_declares_its_destination` fails until the entry exists.
 
 ### Connectivity (`connectivity`)
 
