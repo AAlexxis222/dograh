@@ -26,10 +26,13 @@ from api.schemas.ai_model_configuration import (
     compile_ai_model_configuration_v2,
 )
 from api.services.configuration.masking import (
+    DESTINATION_CHANGED,
     SERVICE_SECRET_FIELDS,
+    MaskedSecretUnmatched,
     contains_masked_key,
     mask_key,
     resolve_masked_api_keys,
+    same_service_destination,
 )
 from api.services.configuration.registry import ServiceProviders
 from api.services.configuration.resolve import resolve_effective_config
@@ -240,6 +243,8 @@ def migrate_workflow_configuration_model_override_to_v2(
 def merge_ai_model_configuration_v2_secrets(
     incoming: OrganizationAIModelConfigurationV2,
     existing: OrganizationAIModelConfigurationV2 | None,
+    *,
+    where: str = "model_configuration_v2",
 ) -> OrganizationAIModelConfigurationV2:
     if existing is None:
         return incoming
@@ -259,7 +264,9 @@ def merge_ai_model_configuration_v2_secrets(
             )
 
     if incoming_dict.get("mode") == "byok" and existing_dict.get("mode") == "byok":
-        _merge_byok_secret_fields(incoming_dict.get("byok"), existing_dict.get("byok"))
+        _merge_byok_secret_fields(
+            incoming_dict.get("byok"), existing_dict.get("byok"), where
+        )
 
     return OrganizationAIModelConfigurationV2.model_validate(incoming_dict)
 
@@ -338,7 +345,9 @@ def apply_managed_embeddings_base_url(
     return base_url
 
 
-def _merge_byok_secret_fields(incoming_byok: dict | None, existing_byok: dict | None):
+def _merge_byok_secret_fields(
+    incoming_byok: dict | None, existing_byok: dict | None, where: str
+):
     if not isinstance(incoming_byok, dict) or not isinstance(existing_byok, dict):
         return
     incoming_mode = incoming_byok.get("mode")
@@ -360,21 +369,42 @@ def _merge_byok_secret_fields(incoming_byok: dict | None, existing_byok: dict | 
         incoming_section = incoming_container.get(section_name)
         existing_section = existing_container.get(section_name)
         if isinstance(incoming_section, dict) and isinstance(existing_section, dict):
-            _merge_service_secret_fields(incoming_section, existing_section)
+            _merge_service_secret_fields(
+                section_name,
+                incoming_section,
+                existing_section,
+                f"{where}:byok.{incoming_mode}.{section_name}",
+            )
 
 
-def _merge_service_secret_fields(incoming: dict, existing: dict):
+def _merge_service_secret_fields(
+    section: str, incoming: dict, existing: dict, where: str
+):
+    """Re-attach the stored secrets of one service section, only when it keeps its destination.
+
+    A stored secret that a mask or an omission would bring back next to a changed
+    URL, region or location is refused (VOZ-N0-42); ``where`` names the section.
+    """
     if (
         incoming.get("provider") is not None
         and existing.get("provider") is not None
         and incoming.get("provider") != existing.get("provider")
     ):
         return
+    same_destination = same_service_destination(section, incoming, existing)
     for secret_field in SERVICE_SECRET_FIELDS:
         if secret_field not in existing:
             continue
         incoming_secret = incoming.get(secret_field)
         existing_secret = existing[secret_field]
+        if (
+            not same_destination
+            and existing_secret
+            and (incoming_secret is None or contains_masked_key(incoming_secret))
+        ):
+            raise MaskedSecretUnmatched(
+                f"{where}.{secret_field}", reason=DESTINATION_CHANGED
+            )
         if incoming_secret is None:
             incoming[secret_field] = existing_secret
         elif contains_masked_key(incoming_secret):

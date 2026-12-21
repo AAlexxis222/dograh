@@ -39,6 +39,7 @@ from api.services.configuration.ai_model_configuration import (
 from api.services.configuration.check_validity import UserConfigurationValidator
 from api.services.configuration.masking import (
     MaskedSecretUnmatched,
+    check_for_masked_keys,
     mask_workflow_configurations,
     mask_workflow_definition,
     merge_workflow_api_keys,
@@ -1262,6 +1263,23 @@ async def update_workflow(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ExternalPBXConfigurationDisabledError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+        # The organization's configuration decides where a workflow override's
+        # stored key may go back, and the two override branches below use it
+        # too: read it once, and only when an override is being saved.
+        resolved_config = None
+        if (
+            workflow_configurations
+            and existing_workflow
+            and (
+                workflow_configurations.get("model_overrides")
+                or workflow_configurations.get(
+                    WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY
+                )
+            )
+        ):
+            resolved_config = await get_resolved_ai_model_configuration(
+                organization_id=user.selected_organization_id,
+            )
         if workflow_configurations and existing_workflow:
             # Responses mask secrets, and clients send the whole document back,
             # so masked (or omitted) secrets must be restored from what is
@@ -1269,6 +1287,7 @@ async def update_workflow(
             workflow_configurations = merge_workflow_configuration_secrets(
                 workflow_configurations,
                 existing_configs,
+                global_config=resolved_config.effective if resolved_config else None,
             )
         if workflow_configurations and workflow_configurations.get(
             WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY
@@ -1295,17 +1314,19 @@ async def update_workflow(
                     if existing_v2_override
                     else None
                 )
+                v2_override_where = (
+                    f"workflow_configurations.{WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY}"
+                )
                 v2_override = merge_ai_model_configuration_v2_secrets(
                     incoming_v2_override,
                     existing_v2_override_config,
+                    where=v2_override_where,
                 )
                 if existing_v2_override_config is None:
-                    resolved_config = await get_resolved_ai_model_configuration(
-                        organization_id=user.selected_organization_id,
-                    )
                     v2_override = merge_ai_model_configuration_v2_secrets(
                         v2_override,
                         resolved_config.organization_configuration,
+                        where=v2_override_where,
                     )
                 check_for_masked_keys_in_ai_model_configuration_v2(v2_override)
                 effective = compile_ai_model_configuration_v2(v2_override)
@@ -1329,14 +1350,12 @@ async def update_workflow(
                 raise HTTPException(
                     status_code=404, detail=f"Workflow with id {workflow_id} not found"
                 )
-            resolved_config = await get_resolved_ai_model_configuration(
-                organization_id=user.selected_organization_id,
-            )
             effective_config = resolved_config.effective
             try:
                 effective = resolve_effective_config(
                     effective_config, workflow_configurations["model_overrides"]
                 )
+                check_for_masked_keys(effective)
                 if resolved_config.source == "organization_v2":
                     v2_override = convert_legacy_ai_model_configuration_to_v2(effective)
                     await UserConfigurationValidator().validate(
