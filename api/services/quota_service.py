@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
-from fastapi import HTTPException
 from loguru import logger
 
 from api.constants import DEPLOYMENT_MODE
@@ -21,7 +20,7 @@ from api.errors.failure import (
     classify_exception,
     log_failure,
 )
-from api.errors.masked_secret import MASKED_SECRET_UNMATCHED, MaskedSecretUnmatched
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.services.configuration.ai_model_configuration import (
     get_effective_ai_model_configuration_for_workflow,
 )
@@ -83,27 +82,6 @@ class QuotaCheckResult:
     error_message: str = ""
     error_code: str = ""
     refusal: MaskedSecretUnmatched | None = None
-
-
-# The three run-start routes read a refused result the same way. These take the
-# result by its attributes, so a route's test double needs no methods.
-def is_configuration_refusal(result: QuotaCheckResult) -> bool:
-    """The run is refused because a stored secret cannot be re-attached to its configuration."""
-    return result.error_code == MASKED_SECRET_UNMATCHED
-
-
-def start_refusal_error(result: QuotaCheckResult) -> Exception:
-    """What an HTTP route raises for a refused start: the configuration refusal itself, else a 402."""
-    if is_configuration_refusal(result):
-        return result.refusal
-    return HTTPException(status_code=402, detail=result.error_message)
-
-
-def websocket_close_reason(result: QuotaCheckResult) -> str:
-    """A close reason holds 123 bytes: a configuration refusal sends its bare code."""
-    if is_configuration_refusal(result):
-        return result.error_code
-    return result.error_message or "Quota exceeded"
 
 
 def _log_mps_exception(

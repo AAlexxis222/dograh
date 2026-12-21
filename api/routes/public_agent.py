@@ -15,16 +15,12 @@ from pydantic import BaseModel
 from api.db import db_client
 from api.enums import TriggerState, WorkflowStatus
 from api.routes.admission_answers import http_response
+from api.routes.run_start_refusal import public_start_refusal_error
 from api.services.call_concurrency import (
     CallConcurrencyLimitError,
     call_concurrency,
 )
-from api.services.quota_service import (
-    QuotaCheckResult,
-    authorize_workflow_run_start,
-    is_configuration_refusal,
-    start_refusal_error,
-)
+from api.services.quota_service import authorize_workflow_run_start
 from api.services.security.redaction import mask_phone
 from api.services.telephony import ws_auth
 from api.services.telephony.carrier_policy import CarrierDisabledError
@@ -190,19 +186,6 @@ async def _resolve_workflow_uuid_target(
     )
 
 
-def _run_start_refusal_error(quota_result: QuotaCheckResult) -> HTTPException:
-    """A refused configuration answers 422 with its bare code: the caller is a public API client, not the owner."""
-    if is_configuration_refusal(quota_result):
-        return HTTPException(
-            status_code=422,
-            detail={
-                "code": quota_result.error_code,
-                "reason": "the agent's model configuration cannot start a call",
-            },
-        )
-    return start_refusal_error(quota_result)
-
-
 async def _execute_resolved_target(
     target: ResolvedAgentTarget,
     request: TriggerCallRequest,
@@ -345,7 +328,7 @@ async def _execute_resolved_target(
             workflow_run.id, quota_result.error_message or "Quota exceeded"
         )
         await call_concurrency.release_workflow_run_slot(workflow_run.id)
-        raise _run_start_refusal_error(quota_result)
+        raise public_start_refusal_error(quota_result)
 
     # 9. Construct webhook URL for telephony provider callback
     try:
