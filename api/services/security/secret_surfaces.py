@@ -114,43 +114,6 @@ SECRET_DESTINATION_CONDITIONS: dict[str, tuple[str, str]] = {
     "data.qa_endpoint": ("data.qa_provider", "azure")
 }
 
-# Telephony: provider -> sensitive credential field -> destination fields (dotted, in the credentials document).
-# Every registered provider lists every sensitive field; () is a host fixed in code.
-TELEPHONY_SECRET_DESTINATIONS: dict[str, dict[str, tuple[str, ...]]] = {
-    "ari": {
-        "app_password": ("ari_endpoint",),
-        "external_pbx.agent_api.username": ("external_pbx.agent_api.url",),
-        "external_pbx.agent_api.password": ("external_pbx.agent_api.url",),
-        "external_pbx.non_agent_api.username": ("external_pbx.non_agent_api.url",),
-        "external_pbx.non_agent_api.password": ("external_pbx.non_agent_api.url",),
-    },
-    "exotel": {
-        "account_sid": ("api_base_url",),
-        "api_key": ("api_base_url",),
-        "api_token": ("api_base_url",),
-    },
-    "twilio": {"account_sid": (), "auth_token": ()},
-    "cloudonix": {"bearer_token": ()},
-    "plivo": {"auth_id": (), "auth_token": ()},
-    "telnyx": {"api_key": ()},
-    "vobiz": {"auth_id": (), "auth_token": ()},
-    "vonage": {
-        "private_key": (),
-        "api_key": (),
-        "api_secret": (),
-        "signature_secret": (),
-    },
-}
-# Every telephony destination field holds a URL.
-TELEPHONY_DESTINATION_URL_FIELDS: frozenset[str] = frozenset(
-    {
-        "ari_endpoint",
-        "external_pbx.agent_api.url",
-        "external_pbx.non_agent_api.url",
-        "api_base_url",
-    }
-)
-
 LANGFUSE_DESTINATION_FIELDS: tuple[str, ...] = ("host",)
 LANGFUSE_DESTINATION_URL_FIELDS: frozenset[str] = frozenset({"host"})
 

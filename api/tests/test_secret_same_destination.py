@@ -48,6 +48,7 @@ from api.services.configuration.secret_destination import (
 )
 from api.services.pipecat.service_factory import create_stt_service
 from api.services.security import secret_surfaces
+from api.services.telephony.secret_destinations import TELEPHONY_SECRET_DESTINATIONS
 from api.tests.service_tuning._transport import audio_config, user_config_stt
 from api.tests.test_factory_eu_privacy import _ctor_kwargs
 
@@ -266,7 +267,7 @@ def test_every_telephony_secret_declares_its_destination():
     for spec in telephony_registry.all_specs():
         fields = spec.ui_metadata.fields if spec.ui_metadata else []
         sensitive = {field.name for field in fields if field.sensitive}
-        declared = secret_surfaces.TELEPHONY_SECRET_DESTINATIONS.get(spec.name, {})
+        declared = TELEPHONY_SECRET_DESTINATIONS.get(spec.name, {})
         assert set(declared) == sensitive, spec.name
 
 
@@ -277,7 +278,7 @@ def test_ari_destinations_are_the_fields_the_pbx_guard_checks():
         VICIDIAL_NON_AGENT_API,
     )
 
-    ari = secret_surfaces.TELEPHONY_SECRET_DESTINATIONS["ari"]
+    ari = TELEPHONY_SECRET_DESTINATIONS["ari"]
     assert ari["app_password"] == (ARI_ENDPOINT.field,)
     assert ari["external_pbx.agent_api.password"] == (VICIDIAL_AGENT_API.field,)
     assert ari["external_pbx.non_agent_api.password"] == (VICIDIAL_NON_AGENT_API.field,)
