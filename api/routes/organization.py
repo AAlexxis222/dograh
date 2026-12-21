@@ -93,7 +93,7 @@ from api.services.configuration.registry import (
     ServiceProviders,
     ServiceType,
 )
-from api.services.configuration.secret_destination import field_at
+from api.services.configuration.secret_destination import field_at, set_field_at
 from api.services.mps_billing import ensure_hosted_mps_billing_account_v2
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.observability.call_events.configuration import (
@@ -141,7 +141,6 @@ from api.services.telephony.registry import ProviderConnectivity, TrunkDesiredSt
 from api.services.telephony.secret_destinations import (
     restore_masked_credentials,
     sensitive_credential_fields,
-    set_field_at,
 )
 from api.services.worker_sync.manager import get_worker_sync_manager
 from api.services.worker_sync.protocol import WorkerSyncEventType

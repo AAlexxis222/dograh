@@ -5,11 +5,15 @@ fields that decide where it is sent, and a provider with a configurable base URL
 when that field is absent. A masked credential is restored only while those fields are unchanged.
 """
 
-from typing import Any, List
+from typing import List
 
 from api.errors.masked_secret import SecretDestinationChanged
 from api.services.configuration.masking import is_mask_of
-from api.services.configuration.secret_destination import field_at, same_destination
+from api.services.configuration.secret_destination import (
+    field_at,
+    same_destination,
+    set_field_at,
+)
 from api.services.telephony import registry as telephony_registry
 from api.services.telephony.providers.exotel.provider import (
     DEFAULT_API_BASE_URL as EXOTEL_DEFAULT_API_BASE_URL,
@@ -67,19 +71,6 @@ def sensitive_credential_fields(provider_name: str) -> List[str]:
     if spec is None or spec.ui_metadata is None:
         return []
     return [f.name for f in spec.ui_metadata.fields if f.sensitive]
-
-
-def set_field_at(value: dict, dotted_path: str, field_value: Any) -> None:
-    """Set the dotted path *dotted_path* of *value*, creating each missing step as a dict."""
-    current = value
-    parts = dotted_path.split(".")
-    for part in parts[:-1]:
-        child = current.get(part)
-        if not isinstance(child, dict):
-            child = {}
-            current[part] = child
-        current = child
-    current[parts[-1]] = field_value
 
 
 def restore_masked_credentials(

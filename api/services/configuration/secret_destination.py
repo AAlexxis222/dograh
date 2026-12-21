@@ -68,6 +68,19 @@ def field_at(document: Any, dotted: str) -> Any:
     return value_at(document, tuple(dotted.split(".")))[1]
 
 
+def set_field_at(value: dict, dotted_path: str, field_value: Any) -> None:
+    """Set the dotted path *dotted_path* of *value*, creating each missing step as a dict."""
+    current = value
+    parts = dotted_path.split(".")
+    for part in parts[:-1]:
+        child = current.get(part)
+        if not isinstance(child, dict):
+            child = {}
+            current[part] = child
+        current = child
+    current[parts[-1]] = field_value
+
+
 def _effective_value(document: Any, field: str, defaults: Mapping[str, Any]) -> Any:
     """What the code uses for *field*: the value, or its default when it is absent, ``None`` or empty."""
     value = field_at(document, field)
