@@ -81,7 +81,14 @@ from api.services.configuration.default_configurations import (
     build_default_configurations_response,
 )
 from api.services.configuration.defaults import DEFAULT_SERVICE_PROVIDERS
-from api.services.configuration.masking import is_mask_of, mask_key, mask_user_config
+from api.services.configuration.masking import (
+    DESTINATION_CHANGED,
+    MaskedSecretUnmatched,
+    is_mask_of,
+    mask_key,
+    mask_user_config,
+    same_destination,
+)
 from api.services.configuration.registry import (
     DOGRAH_MULTILINGUAL_AUTODETECT_LANGUAGES,
     DOGRAH_STT_LANGUAGES,
@@ -113,6 +120,7 @@ from api.services.organization_workflow_configuration_defaults import (
 )
 from api.services.pipecat.tracing_config import normalize_langfuse_host
 from api.services.posthog_client import capture_event
+from api.services.security import secret_surfaces
 from api.services.telephony import registry as telephony_registry
 from api.services.telephony.base import ProviderPhoneNumberLookupError
 from api.services.telephony.carrier_policy import (
@@ -129,6 +137,9 @@ from api.services.telephony.inbound_routing import (
     InboundRoutingConflictError,
     assert_no_inbound_routing_conflict,
     canonical_address,
+)
+from api.services.telephony.providers.exotel.provider import (
+    DEFAULT_API_BASE_URL as EXOTEL_DEFAULT_API_BASE_URL,
 )
 from api.services.telephony.registry import ProviderConnectivity, TrunkDesiredState
 from api.services.worker_sync.manager import get_worker_sync_manager
@@ -844,12 +855,31 @@ async def get_model_configuration_preferences_legacy(
     return await get_preferences(user=user)
 
 
+# Defaults the provider applies to an absent destination field, taken by both sides of the comparison (VOZ-N0-42).
+_TELEPHONY_DESTINATION_DEFAULTS = {"exotel": {"api_base_url": EXOTEL_DEFAULT_API_BASE_URL}}
+
+
 def preserve_masked_fields(provider: str, request_dict: dict, existing: dict):
-    """If the client re-submitted a masked sensitive field, restore the original."""
+    """If the client re-submitted a masked sensitive field, restore the original.
+
+    The stored value is restored only while the fields that decide where it is sent are
+    unchanged; a field with no entry in TELEPHONY_SECRET_DESTINATIONS is refused."""
+    destinations = secret_surfaces.TELEPHONY_SECRET_DESTINATIONS.get(provider, {})
     for field_name in _sensitive_fields(provider):
         v = _get_nested_field(request_dict, field_name)
         existing_value = _get_nested_field(existing, field_name)
         if v and is_mask_of(v, existing_value or ""):
+            fields = destinations.get(field_name)
+            if fields is None or not same_destination(
+                request_dict,
+                existing,
+                fields,
+                defaults=_TELEPHONY_DESTINATION_DEFAULTS.get(provider),
+            ):
+                raise MaskedSecretUnmatched(
+                    f"telephony_configuration:{field_name}",
+                    reason=DESTINATION_CHANGED,
+                )
             _set_nested_field(request_dict, field_name, existing_value)
 
 
@@ -1904,12 +1934,23 @@ async def save_langfuse_credentials_for_organization(
         "traces_public": request.traces_public,
     }
 
-    # Preserve masked fields
+    # Preserve masked fields, only while the host they are sent to is unchanged. Rows saved before
+    # normalize_langfuse_host existed were stored without it, so the stored host is normalized here.
     if existing_config and existing_config.value:
-        if is_mask_of(request.public_key, existing_config.value.get("public_key", "")):
-            config_value["public_key"] = existing_config.value["public_key"]
-        if is_mask_of(request.secret_key, existing_config.value.get("secret_key", "")):
-            config_value["secret_key"] = existing_config.value["secret_key"]
+        stored = existing_config.value
+        same_host = same_destination(
+            {"host": config_value["host"]},
+            {"host": normalize_langfuse_host(stored.get("host"))},
+            secret_surfaces.LANGFUSE_DESTINATION_FIELDS,
+        )
+        for field_name in ("public_key", "secret_key"):
+            if is_mask_of(getattr(request, field_name), stored.get(field_name, "")):
+                if not same_host:
+                    raise MaskedSecretUnmatched(
+                        f"langfuse_credentials:{field_name}",
+                        reason=DESTINATION_CHANGED,
+                    )
+                config_value[field_name] = stored[field_name]
 
     await db_client.upsert_configuration(
         target.organization_id,
