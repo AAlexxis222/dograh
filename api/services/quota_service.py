@@ -220,6 +220,32 @@ def _managed_v2_authorization_failed_result() -> QuotaCheckResult:
     )
 
 
+def _invalid_service_key_result() -> QuotaCheckResult:
+    return QuotaCheckResult(
+        has_quota=False,
+        error_code="invalid_service_key",
+        error_message=(
+            "You have invalid keys in your model configuration. "
+            "Please validate the service keys."
+        ),
+    )
+
+
+def _missing_service_key_result(
+    message: str,
+    *,
+    organization_id: int | None = None,
+    workflow_run_id: int | None = None,
+) -> QuotaCheckResult:
+    _log_mps_system_failure(
+        "invalid-service-key",
+        message,
+        organization_id=organization_id,
+        workflow_run_id=workflow_run_id,
+    )
+    return _invalid_service_key_result()
+
+
 def _required_correlation_id(authorization: dict[str, Any]) -> str | None:
     correlation_id = authorization.get("correlation_id")
     if not isinstance(correlation_id, str):
@@ -338,19 +364,10 @@ async def _authorize_hosted_workflow_run_start(
         get_dograh_service_api_key(user_config) if requires_correlation else None
     )
     if requires_correlation and not service_key:
-        _log_mps_system_failure(
-            "invalid-service-key",
+        return _missing_service_key_result(
             "Managed-v2 workflow configuration has no Dograh service key",
             organization_id=organization_id,
             workflow_run_id=workflow_run_id,
-        )
-        return QuotaCheckResult(
-            has_quota=False,
-            error_code="invalid_service_key",
-            error_message=(
-                "You have invalid keys in your model configuration. "
-                "Please validate the service keys."
-            ),
         )
 
     try:
@@ -472,11 +489,7 @@ async def _authorize_oss_dograh_keys(
             _log_mps_exception(e, operation="OSS service-key quota check")
             error_str = str(e)
             if "404" in error_str or "not found" in error_str.lower():
-                return QuotaCheckResult(
-                    has_quota=False,
-                    error_code="invalid_service_key",
-                    error_message="You have invalid keys in your model configuration. Please validate the service keys.",
-                )
+                return _invalid_service_key_result()
             return QuotaCheckResult(
                 has_quota=False,
                 error_code="quota_check_failed",
@@ -497,18 +510,9 @@ async def _authorize_oss_managed_v2_correlation(
 
     service_key = get_dograh_service_api_key(user_config)
     if not service_key:
-        _log_mps_system_failure(
-            "invalid-service-key",
+        return _missing_service_key_result(
             "OSS managed-v2 workflow configuration has no Dograh service key",
             workflow_run_id=workflow_run_id,
-        )
-        return QuotaCheckResult(
-            has_quota=False,
-            error_code="invalid_service_key",
-            error_message=(
-                "You have invalid keys in your model configuration. "
-                "Please validate the service keys."
-            ),
         )
 
     try:
@@ -721,19 +725,10 @@ async def _authorize_oss_workflow_run_start(
 
     correlation_service_key = get_dograh_service_api_key(user_config)
     if not correlation_service_key:
-        _log_mps_system_failure(
-            "invalid-service-key",
+        return _missing_service_key_result(
             "Managed-v2 workflow configuration has no Dograh service key",
             organization_id=organization_id,
             workflow_run_id=workflow_run_id,
-        )
-        return QuotaCheckResult(
-            has_quota=False,
-            error_code="invalid_service_key",
-            error_message=(
-                "You have invalid keys in your model configuration. "
-                "Please validate the service keys."
-            ),
         )
 
     keys_requiring_legacy_check = dograh_api_keys - {correlation_service_key}
