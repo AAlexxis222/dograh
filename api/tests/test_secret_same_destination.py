@@ -28,9 +28,6 @@ from api.services.configuration.masking import (
     mask_key,
     merge_tool_headers,
     merge_workflow_api_keys,
-    same_destination,
-    same_service_destination,
-    same_url_origin,
 )
 from api.services.configuration.merge import (
     merge_user_configurations,
@@ -44,6 +41,11 @@ from api.services.configuration.registry import (
     OpenAITTSService,
 )
 from api.services.configuration.resolve import resolve_effective_config
+from api.services.configuration.secret_destination import (
+    same_destination,
+    same_service_destination,
+    same_url_origin,
+)
 from api.services.pipecat.service_factory import create_stt_service
 from api.services.security import secret_surfaces
 from api.tests.service_tuning._transport import audio_config, user_config_stt
@@ -74,20 +76,26 @@ def _b028(exc: MaskedSecretUnmatched) -> dict:
 def test_same_destination_compares_each_dotted_field():
     stored = {"provider": "deepgram", "base_url": "https://api.eu.deepgram.com"}
     fields = ("provider", "base_url")
-    assert same_destination(dict(stored), stored, fields)  # red today: ImportError
-    assert not same_destination({**stored, "base_url": EVIL}, stored, fields)
+    urls = secret_surfaces.SERVICE_DESTINATION_URL_FIELDS
+    assert same_destination(
+        dict(stored), stored, fields, url_fields=urls
+    )  # red today: ImportError
     assert not same_destination(
-        {"provider": "deepgram"}, stored, fields
+        {**stored, "base_url": EVIL}, stored, fields, url_fields=urls
+    )
+    assert not same_destination(
+        {"provider": "deepgram"}, stored, fields, url_fields=urls
     )  # absent = None
     assert same_destination(
         {"data": {"endpoint_url": "https://x"}},
         {"data": {"endpoint_url": "https://x"}},
         ("data.endpoint_url",),
+        url_fields=secret_surfaces.SECRET_DESTINATION_URL_FIELDS,
     )
 
 
 def test_same_destination_with_no_fields_is_a_fixed_destination():
-    assert same_destination({"a": 1}, {"a": 2}, ())
+    assert same_destination({"a": 1}, {"a": 2}, (), url_fields=frozenset())
 
 
 @pytest.mark.parametrize(
@@ -142,7 +150,10 @@ def test_same_destination_with_no_fields_is_a_fixed_destination():
 def test_templated_tool_url_is_compared_by_full_destination(incoming, stored, same):
     assert (
         same_destination(
-            {"config": {"url": incoming}}, {"config": {"url": stored}}, ("config.url",)
+            {"config": {"url": incoming}},
+            {"config": {"url": stored}},
+            ("config.url",),
+            url_fields=secret_surfaces.SECRET_DESTINATION_URL_FIELDS,
         )
         is same
     )
@@ -152,48 +163,60 @@ def test_same_destination_takes_the_default_on_both_sides():
     default = "https://api.eu.deepgram.com"
     defaults = {"base_url": default}
     fields = ("base_url",)
+    urls = secret_surfaces.SERVICE_DESTINATION_URL_FIELDS
     assert same_destination(
-        {}, {"base_url": default}, fields, defaults=defaults
+        {}, {"base_url": default}, fields, url_fields=urls, defaults=defaults
     )  # absent = the default
     assert same_destination(
-        {"base_url": ""}, {"base_url": None}, fields, defaults=defaults
+        {"base_url": ""}, {"base_url": None}, fields, url_fields=urls, defaults=defaults
     )
-    assert same_destination({"base_url": default}, {}, fields, defaults=defaults)
-    assert not same_destination({}, {"base_url": EVIL}, fields, defaults=defaults)
-    assert not same_destination({"base_url": EVIL}, {}, fields, defaults=defaults)
+    assert same_destination(
+        {"base_url": default}, {}, fields, url_fields=urls, defaults=defaults
+    )
     assert not same_destination(
-        {}, {"base_url": default}, fields
+        {}, {"base_url": EVIL}, fields, url_fields=urls, defaults=defaults
+    )
+    assert not same_destination(
+        {"base_url": EVIL}, {}, fields, url_fields=urls, defaults=defaults
+    )
+    assert not same_destination(
+        {}, {"base_url": default}, fields, url_fields=urls
     )  # no defaults: absent is None
 
 
 def test_qa_endpoint_only_counts_for_an_azure_qa_provider():
     fields = ("data.qa_provider", "data.qa_endpoint")
     defaults = secret_surfaces.SECRET_DESTINATION_DEFAULTS
+    graph = {
+        "url_fields": secret_surfaces.SECRET_DESTINATION_URL_FIELDS,
+        "conditions": secret_surfaces.SECRET_DESTINATION_CONDITIONS,
+    }
 
     def node(provider, endpoint):
         return {"data": {"qa_provider": provider, "qa_endpoint": endpoint}}
 
     assert same_destination(
-        node("openai", "https://a"), node("openai", "https://b"), fields
+        node("openai", "https://a"), node("openai", "https://b"), fields, **graph
     )  # never sent
     assert not same_destination(
-        node("azure", "https://a"), node("azure", "https://b"), fields
+        node("azure", "https://a"), node("azure", "https://b"), fields, **graph
     )
     assert same_destination(
-        node("azure", "https://a"), node("azure", "https://a"), fields
+        node("azure", "https://a"), node("azure", "https://a"), fields, **graph
     )
     assert not same_destination(
-        node("azure", "https://a"), node("openai", "https://a"), fields
+        node("azure", "https://a"), node("openai", "https://a"), fields, **graph
     )
     # an absent provider is "openai" (the default) on both sides
     assert same_destination(
         {"data": {"qa_endpoint": "https://a"}},
         node("openai", "https://b"),
         fields,
+        **graph,
         defaults=defaults,
     )
     assert not same_destination(
-        {"data": {}}, node("azure", None), fields, defaults=defaults
+        {"data": {}}, node("azure", None), fields, **graph, defaults=defaults
     )
 
 

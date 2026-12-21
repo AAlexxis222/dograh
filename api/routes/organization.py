@@ -87,7 +87,6 @@ from api.services.configuration.masking import (
     is_mask_of,
     mask_key,
     mask_user_config,
-    same_destination,
 )
 from api.services.configuration.registry import (
     DOGRAH_MULTILINGUAL_AUTODETECT_LANGUAGES,
@@ -97,6 +96,7 @@ from api.services.configuration.registry import (
     ServiceProviders,
     ServiceType,
 )
+from api.services.configuration.secret_destination import field_at, same_destination
 from api.services.mps_billing import ensure_hosted_mps_billing_account_v2
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.observability.call_events.configuration import (
@@ -216,7 +216,7 @@ def _credentials_for_display(provider_name: str, value: dict) -> dict:
     """
     out = deepcopy(value)
     for field_name in _sensitive_fields(provider_name):
-        v = _get_nested_field(out, field_name)
+        v = field_at(out, field_name)
         if v:
             _set_nested_field(out, field_name, mask_key(str(v)))
 
@@ -868,14 +868,15 @@ def preserve_masked_fields(provider: str, request_dict: dict, existing: dict):
     unchanged; a field with no entry in TELEPHONY_SECRET_DESTINATIONS is refused."""
     destinations = secret_surfaces.TELEPHONY_SECRET_DESTINATIONS.get(provider, {})
     for field_name in _sensitive_fields(provider):
-        v = _get_nested_field(request_dict, field_name)
-        existing_value = _get_nested_field(existing, field_name)
+        v = field_at(request_dict, field_name)
+        existing_value = field_at(existing, field_name)
         if v and is_mask_of(v, existing_value or ""):
             fields = destinations.get(field_name)
             if fields is None or not same_destination(
                 request_dict,
                 existing,
                 fields,
+                url_fields=secret_surfaces.TELEPHONY_DESTINATION_URL_FIELDS,
                 defaults=_TELEPHONY_DESTINATION_DEFAULTS.get(provider),
             ):
                 raise MaskedSecretUnmatched(
@@ -883,15 +884,6 @@ def preserve_masked_fields(provider: str, request_dict: dict, existing: dict):
                     reason=DESTINATION_CHANGED,
                 )
             _set_nested_field(request_dict, field_name, existing_value)
-
-
-def _get_nested_field(value: dict, dotted_path: str):
-    current = value
-    for part in dotted_path.split("."):
-        if not isinstance(current, dict):
-            return None
-        current = current.get(part)
-    return current
 
 
 def _set_nested_field(value: dict, dotted_path: str, field_value) -> None:
@@ -1944,6 +1936,7 @@ async def save_langfuse_credentials_for_organization(
             {"host": config_value["host"]},
             {"host": normalize_langfuse_host(stored.get("host"))},
             secret_surfaces.LANGFUSE_DESTINATION_FIELDS,
+            url_fields=secret_surfaces.LANGFUSE_DESTINATION_URL_FIELDS,
         )
         for field_name in ("public_key", "secret_key"):
             if is_mask_of(getattr(request, field_name), stored.get(field_name, "")):

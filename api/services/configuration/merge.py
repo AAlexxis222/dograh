@@ -17,8 +17,8 @@ from api.services.configuration.masking import (
     contains_masked_key,
     is_mask_of,
     resolve_masked_api_keys,
-    same_service_destination,
 )
+from api.services.configuration.secret_destination import same_service_destination
 from api.services.configuration.secrets_registry import find_secret_paths
 
 SERVICE_FIELDS = ("llm", "tts", "stt", "embeddings", "realtime")

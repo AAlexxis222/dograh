@@ -8,12 +8,12 @@ from api.services.configuration.masking import (
     RUN_TIME_DESTINATION_CHANGED_HINT,
     SERVICE_SECRET_FIELDS,
     MaskedSecretUnmatched,
-    same_service_destination,
 )
 from api.services.configuration.registry import (
     REGISTRY,
     ServiceType,
 )
+from api.services.configuration.secret_destination import same_service_destination
 
 # Maps override key → (EffectiveAIModelConfiguration field, ServiceType for registry lookup)
 _SECTION_MAP: dict[str, ServiceType] = {

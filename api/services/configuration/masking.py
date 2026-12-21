@@ -15,19 +15,16 @@ import copy
 from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any, Dict, Optional
-from urllib.parse import urlsplit
 
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.credential_refs import is_credential_marker
-from api.services.configuration.registry import REGISTRY, ServiceConfig, ServiceType
+from api.services.configuration.registry import ServiceConfig
+from api.services.configuration.secret_destination import same_destination
 from api.services.configuration.secrets_registry import mask_secrets
 from api.services.security import secret_surfaces
 from api.services.security.secret_surfaces import (
-    CONDITIONAL_DESTINATION_FIELDS,
-    DESTINATION_URL_FIELDS,
     MODEL_OVERRIDE_SECTIONS,
     SECRET_LEAF_NAMES,
-    SERVICE_DESTINATION_FIELDS,
 )
 from api.services.security.secret_walk import iter_leaves, value_at
 
@@ -144,127 +141,6 @@ def is_mask_of(masked: str, real_key: str) -> bool:
     if not real_key:
         return masked == ""
     return masked in (mask_key(real_key), _length_revealing_mask(real_key))
-
-
-# ---------------------------------------------------------------------------
-# Same-destination predicate (VOZ-N0-42): a stored secret goes back only where it was saved for
-# ---------------------------------------------------------------------------
-
-# http and ws are one scheme class, https and wss the other; the port a scheme implies when none is written.
-_SCHEME_CLASS = {"http": "http", "ws": "http", "https": "https", "wss": "https"}
-_DEFAULT_PORT = {"http": 80, "https": 443}
-
-
-def _url_parts(value: Any) -> tuple[str, str, int | None, str, str] | None:
-    """``(scheme class, host, port, path, query)`` of a URL, or ``None`` when it has no readable host.
-
-    A value without a scheme is read as https. Not readable: not text, no host, a host or port holding a
-    ``{{template}}``, or a URL ``urlsplit`` refuses."""
-    if not isinstance(value, str):
-        return None
-    try:
-        parts = urlsplit(value if "://" in value else f"https://{value}")
-        host, port = parts.hostname, parts.port
-    except ValueError:
-        return None
-    if not host or "{{" in host:
-        return None
-    host = host.rstrip(".")
-    scheme = _SCHEME_CLASS.get(parts.scheme, parts.scheme)
-    return (
-        scheme,
-        host,
-        port if port is not None else _DEFAULT_PORT.get(scheme),
-        parts.path.rstrip("/") or "/",
-        parts.query,
-    )
-
-
-def same_url_origin(a: Any, b: Any) -> bool:
-    """Whether two URLs name the same scheme class, host and port. A side without a readable host is
-    compared as raw text with the other."""
-    left, right = _url_parts(a), _url_parts(b)
-    if left is None or right is None:
-        return a == b
-    return left[:3] == right[:3]
-
-
-def _same_url_destination(a: Any, b: Any) -> bool:
-    """``same_url_origin`` plus the path (a final slash does not count) and the query."""
-    left, right = _url_parts(a), _url_parts(b)
-    if left is None or right is None:
-        return a == b
-    return left == right
-
-
-def _field_at(document: Any, dotted: str) -> Any:
-    """The value at the dotted path *dotted* of *document*, ``None`` when any step is missing."""
-    node = document
-    for part in dotted.split("."):
-        if not isinstance(node, Mapping):
-            return None
-        node = node.get(part)
-    return node
-
-
-def _effective_value(document: Any, field: str, defaults: Mapping[str, Any]) -> Any:
-    """What the code uses for *field*: the value, or its default when it is absent, ``None`` or empty."""
-    value = _field_at(document, field)
-    if value is None or value == "":
-        return defaults.get(field)
-    return value
-
-
-def same_destination(
-    incoming: Any,
-    stored: Any,
-    fields: tuple[str, ...],
-    *,
-    defaults: Mapping[str, Any] | None = None,
-) -> bool:
-    """Whether every destination field in *fields* (dotted paths) is the same effective value on both sides.
-
-    ``fields == ()`` is a destination fixed in code: always the same. URL fields compare as whole
-    destinations, the others as exact values. A conditional field (``CONDITIONAL_DESTINATION_FIELDS``)
-    counts only when the incoming side has the value its condition names."""
-    defaults = defaults or {}
-    for field in fields:
-        condition = CONDITIONAL_DESTINATION_FIELDS.get(field)
-        if condition:
-            condition_field, required = condition
-            if _effective_value(incoming, condition_field, defaults) != required:
-                continue
-        mine = _effective_value(incoming, field, defaults)
-        theirs = _effective_value(stored, field, defaults)
-        if field in DESTINATION_URL_FIELDS:
-            same = _same_url_destination(mine, theirs)
-        else:
-            same = mine == theirs
-        if not same:
-            return False
-    return True
-
-
-def same_service_destination(
-    section: str, incoming_cfg: Mapping[str, Any], stored_cfg: Mapping[str, Any]
-) -> bool:
-    """``same_destination`` for one model service section, with the defaults of its registry class.
-
-    A ``provider`` left out of the incoming section is the stored one."""
-    provider = incoming_cfg.get("provider") or stored_cfg.get("provider")
-    service_type = ServiceType.__members__.get(section.upper())
-    config_class = REGISTRY[service_type].get(provider) if service_type else None
-    defaults: dict[str, Any] = {}
-    for field in SERVICE_DESTINATION_FIELDS:
-        info = config_class.model_fields.get(field) if config_class else None
-        if info is None or info.is_required():
-            continue
-        default = info.get_default(call_default_factory=True)
-        if default is not None:
-            defaults[field] = default
-    return same_destination(
-        incoming_cfg, stored_cfg, SERVICE_DESTINATION_FIELDS, defaults=defaults
-    )
 
 
 def resolve_masked_api_keys(
@@ -463,7 +339,9 @@ def merge_masked_paths(
                     _anchor(incoming, path),
                     stored_anchor,
                     fields,
+                    url_fields=secret_surfaces.SECRET_DESTINATION_URL_FIELDS,
                     defaults=secret_surfaces.SECRET_DESTINATION_DEFAULTS,
+                    conditions=secret_surfaces.SECRET_DESTINATION_CONDITIONS,
                 ):
                     raise MaskedSecretUnmatched(
                         f"{where}:{_describe(identity)}", reason=DESTINATION_CHANGED

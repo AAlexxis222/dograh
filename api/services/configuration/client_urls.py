@@ -8,13 +8,13 @@ configuration validator both pass these functions' output to it (``service_clien
 from urllib.parse import urlparse, urlsplit, urlunparse
 
 from api.errors.knob_refusal import KnobRefusal
-from api.services.configuration.masking import same_url_origin
 from api.services.configuration.options import (
     DEEPGRAM_BASE_URLS,
     DEEPGRAM_DEFAULT_BASE_URL,
     DEEPGRAM_FLUX_MODELS,
 )
 from api.services.configuration.registry import ServiceProviders
+from api.services.configuration.secret_destination import same_url_origin
 from api.services.security.egress_flag import url_guard_enforced
 from api.services.security.egress_guard import EgressBlocked
 

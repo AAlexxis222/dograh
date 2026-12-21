@@ -32,10 +32,10 @@ from api.services.configuration.masking import (
     contains_masked_key,
     mask_key,
     resolve_masked_api_keys,
-    same_service_destination,
 )
 from api.services.configuration.registry import ServiceProviders
 from api.services.configuration.resolve import resolve_effective_config
+from api.services.configuration.secret_destination import same_service_destination
 
 AIModelConfigurationSource = Literal["organization_v2", "legacy_user_v1", "empty"]
 WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY = "model_configuration_v2_override"
