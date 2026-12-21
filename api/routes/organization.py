@@ -844,11 +844,6 @@ async def get_model_configuration_preferences_legacy(
     return await get_preferences(user=user)
 
 
-def preserve_masked_fields(provider: str, request_dict: dict, existing: dict):
-    """If the client re-submitted a masked sensitive field, restore the original, only for its same destination."""
-    restore_masked_credentials(provider, request_dict, existing)
-
-
 def _credentials_from_payload(config: TelephonyConfigRequest) -> dict:
     """Provider credentials only — strip provider/from_numbers from the payload."""
     payload = config.model_dump()
@@ -1141,7 +1136,7 @@ async def update_telephony_configuration(
                 detail="Provider cannot be changed; create a new configuration instead.",
             )
         credentials = _credentials_from_payload(request.config)
-        preserve_masked_fields(
+        restore_masked_credentials(
             existing.provider, credentials, existing.credentials or {}
         )
         credentials = await _run_preprocess_hook(

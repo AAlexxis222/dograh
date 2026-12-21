@@ -18,6 +18,7 @@ from api.services.telephony.providers.twilio.region import (
     RegionError,
     resolve_twilio_endpoint,
 )
+from api.services.telephony.secret_destinations import restore_masked_credentials
 
 IE1 = {"account_sid": "AC1", "auth_token": "t-ie1"}
 US1 = {"account_sid": "ACUS", "auth_token": "t-us1"}
@@ -317,7 +318,7 @@ async def test_update_sending_only_the_editable_fields_keeps_the_regional_setup(
     # carries no region keys, with a rotated flat token.
     payload = {"account_sid": "ACUS", "auth_token": "t-us1-rotated"}
 
-    organization.preserve_masked_fields("twilio", payload, existing)
+    restore_masked_credentials("twilio", payload, existing)
     saved = await organization._run_preprocess_hook("twilio", payload, existing)
 
     assert saved["auth_token"] == "t-us1-rotated"
@@ -330,7 +331,7 @@ async def test_account_change_drops_the_old_accounts_regional_credentials():
     existing = _stored_cell_config()
     payload = {"account_sid": "ACNEW", "auth_token": "t-new"}
 
-    organization.preserve_masked_fields("twilio", payload, existing)
+    restore_masked_credentials("twilio", payload, existing)
     saved = await organization._run_preprocess_hook("twilio", payload, existing)
 
     assert "credentials" not in saved

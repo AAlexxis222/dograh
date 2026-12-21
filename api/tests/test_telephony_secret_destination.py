@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from api.services.configuration.masking import MaskedSecretUnmatched, mask_key
+from api.services.telephony.secret_destinations import restore_masked_credentials
 from api.tests.support.secret_destination import EVIL, PBX_VALUE, _b028
 
 
@@ -72,13 +73,12 @@ def _with_urls(masked, *, endpoint=None, agent_url=None, non_agent_url=None):
     ],
 )
 def test_ari_and_vicidial_secrets_do_not_follow_a_changed_url(changed, where):
-    from api.routes import organization
 
     existing = _ari()
     with pytest.raises(
         MaskedSecretUnmatched
     ) as e:  # red today: DID NOT RAISE (the mask is restored)
-        organization.preserve_masked_fields(
+        restore_masked_credentials(
             "ari", _with_urls(_masked(existing), **changed), existing
         )
     assert (
@@ -88,21 +88,19 @@ def test_ari_and_vicidial_secrets_do_not_follow_a_changed_url(changed, where):
 
 
 def test_ari_secrets_kept_when_no_url_changes():  # regression (as test_external_pbx_configuration.py:30-37)
-    from api.routes import organization
 
     existing = _ari()
     request = _masked(existing)
-    organization.preserve_masked_fields("ari", request, existing)
+    restore_masked_credentials("ari", request, existing)
     assert request["app_password"] == PBX_VALUE
     assert request["external_pbx"]["non_agent_api"]["password"] == PBX_VALUE
 
 
 def test_ari_secret_kept_when_only_the_trailing_slash_changes():  # regression (R4): ARI_ENDPOINT.path admits "/?" (egress.py:42)
-    from api.routes import organization
 
     existing = _ari()
     request = _with_urls(_masked(existing), endpoint="https://asterisk.example.com/")
-    organization.preserve_masked_fields("ari", request, existing)
+    restore_masked_credentials("ari", request, existing)
     assert request["app_password"] == PBX_VALUE
 
 
@@ -120,7 +118,7 @@ def test_exotel_secrets_do_not_follow_a_changed_api_base_url():
         "api_base_url": "https://api.exotel.com",
     }
     with pytest.raises(MaskedSecretUnmatched):  # red today: DID NOT RAISE
-        organization.preserve_masked_fields("exotel", request, existing)
+        restore_masked_credentials("exotel", request, existing)
 
 
 @pytest.mark.asyncio

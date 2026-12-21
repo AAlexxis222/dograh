@@ -1,4 +1,5 @@
 from api.routes import organization
+from api.services.telephony.secret_destinations import restore_masked_credentials
 
 
 def _credentials(password: str = "agent-secret") -> dict:
@@ -31,7 +32,7 @@ def test_nested_masked_external_pbx_secrets_are_restored_on_update():
     existing = _credentials()
     request = organization._credentials_for_display("ari", existing)
 
-    organization.preserve_masked_fields("ari", request, existing)
+    restore_masked_credentials("ari", request, existing)
 
     assert request["app_password"] == "ari-secret"
     assert request["external_pbx"]["agent_api"]["password"] == "agent-secret"
