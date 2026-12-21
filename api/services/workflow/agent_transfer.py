@@ -50,8 +50,12 @@ class TransferRequest:
         return self.cancelled_reason is not None
 
 
-def _log_failed_transfer(request, error, committed):
-    """Name why the transfer failed and log it; a refused configuration also names where."""
+def _failed_transfer_outcome(
+    request: TransferRequest, error: BaseException, committed: bool
+) -> tuple[str, str | None]:
+    """The outcome a failed transfer records, and where a refused configuration was refused.
+
+    It logs the failure too, with that outcome."""
     refused_where = None
     outcome = (
         error.reason
@@ -227,7 +231,7 @@ class AgentTransferCoordinator:
         except Exception as error:
             while isinstance(error, BaseExceptionGroup):
                 error = error.exceptions[0]
-            outcome, refused_where = _log_failed_transfer(request, error, committed)
+            outcome, refused_where = _failed_transfer_outcome(request, error, committed)
         finally:
             try:
                 await self._stop_hold_audio()
