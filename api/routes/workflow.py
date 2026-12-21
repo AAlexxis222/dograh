@@ -1,6 +1,7 @@
 import json
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, List, Literal, Optional
 
@@ -30,6 +31,7 @@ from api.services import public_links
 from api.services.auth.depends import get_user, get_user_with_selected_organization
 from api.services.configuration.ai_model_configuration import (
     WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY,
+    ResolvedAIModelConfiguration,
     check_for_masked_keys_in_ai_model_configuration_v2,
     compile_ai_model_configuration_v2,
     convert_legacy_ai_model_configuration_to_v2,
@@ -1148,24 +1150,45 @@ _V2_OVERRIDE_WHERE = (
 )
 
 
-async def _resolved_config_for_override_save(
-    workflow_configurations, existing_workflow, *, organization_id
-):
-    """The organization's configuration, when a workflow override is being saved.
+@dataclass(frozen=True)
+class _OverrideSave:
+    """The override branch a workflow save takes, with the organization's configuration it needs."""
 
-    It decides where a workflow override's stored key may go back, and the two
-    override branches of ``update_workflow`` use it too: read it once, and only
-    when an override is being saved."""
-    if not (
-        workflow_configurations
-        and existing_workflow
-        and (
-            workflow_configurations.get("model_overrides")
-            or workflow_configurations.get(WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY)
-        )
-    ):
+    kind: Literal["v2", "legacy"]
+    resolved: ResolvedAIModelConfiguration
+
+
+async def _override_save(
+    workflow_configurations: dict | None,
+    existing_workflow: Any,
+    *,
+    workflow_id: int,
+    organization_id: int | None,
+) -> _OverrideSave | None:
+    """Which override branch of ``update_workflow`` this save takes, if any.
+
+    The organization's configuration decides where a workflow override's stored
+    key may go back, and both override branches use it too: it is read once,
+    here, together with the branch, so the two cannot disagree. An override for
+    a workflow that does not exist is a 404."""
+    if not workflow_configurations:
         return None
-    return await get_resolved_ai_model_configuration(organization_id=organization_id)
+    if workflow_configurations.get(WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY):
+        kind = "v2"
+    elif workflow_configurations.get("model_overrides"):
+        kind = "legacy"
+    else:
+        return None
+    if existing_workflow is None:
+        raise HTTPException(
+            status_code=404, detail=f"Workflow with id {workflow_id} not found"
+        )
+    return _OverrideSave(
+        kind=kind,
+        resolved=await get_resolved_ai_model_configuration(
+            organization_id=organization_id
+        ),
+    )
 
 
 @router.put(
@@ -1288,9 +1311,10 @@ async def update_workflow(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ExternalPBXConfigurationDisabledError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
-        resolved_config = await _resolved_config_for_override_save(
+        override = await _override_save(
             workflow_configurations,
             existing_workflow,
+            workflow_id=workflow_id,
             organization_id=user.selected_organization_id,
         )
         if workflow_configurations and existing_workflow:
@@ -1300,15 +1324,9 @@ async def update_workflow(
             workflow_configurations = merge_workflow_configuration_secrets(
                 workflow_configurations,
                 existing_configs,
-                global_config=resolved_config.effective if resolved_config else None,
+                global_config=override.resolved.effective if override else None,
             )
-        if workflow_configurations and workflow_configurations.get(
-            WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY
-        ):
-            if existing_workflow is None:
-                raise HTTPException(
-                    status_code=404, detail=f"Workflow with id {workflow_id} not found"
-                )
+        if override and override.kind == "v2":
             existing_v2_override = (existing_configs or {}).get(
                 WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY
             )
@@ -1335,7 +1353,7 @@ async def update_workflow(
                 if existing_v2_override_config is None:
                     v2_override = merge_ai_model_configuration_v2_secrets(
                         v2_override,
-                        resolved_config.organization_configuration,
+                        override.resolved.organization_configuration,
                         where=_V2_OVERRIDE_WHERE,
                     )
                 check_for_masked_keys_in_ai_model_configuration_v2(v2_override)
@@ -1355,11 +1373,8 @@ async def update_workflow(
                 ),
             }
             workflow_configurations.pop("model_overrides", None)
-        elif workflow_configurations and workflow_configurations.get("model_overrides"):
-            if existing_workflow is None:
-                raise HTTPException(
-                    status_code=404, detail=f"Workflow with id {workflow_id} not found"
-                )
+        elif override and override.kind == "legacy":
+            resolved_config = override.resolved
             effective_config = resolved_config.effective
             try:
                 effective = resolve_effective_config(
