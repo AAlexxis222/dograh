@@ -1221,6 +1221,11 @@ def test_the_pinned_azure_connect_copies_the_current_pipecat_body():
 def _flux_service(*, with_ctor_url: bool):
     build, args, kwargs = FACTORY_CASES["stt.deepgram/flux-ctor-url"]
     if not with_ctor_url:
+        # The case's base_url is the tuned URL's host (a ctor.url on another host is refused), so the
+        # untuned Flux is built on the regional endpoint.
+        build, args, kwargs = _case_with_base_url(
+            "stt.deepgram/flux-ctor-url", "https://api.eu.deepgram.com"
+        )
         kwargs = {**kwargs, "tuning": None}
     return build_resolving_service_hosts(build, *args, **kwargs)
 
