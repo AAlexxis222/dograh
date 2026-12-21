@@ -22,8 +22,11 @@ from api.services.configuration.registry import (
     OpenAITTSService,
 )
 from api.services.configuration.resolve import resolve_effective_config
+from api.services.workflow.embed_session_service import (
+    authorize_embed_workflow_run_start,
+)
 from api.services.workflow.qa.llm_config import create_qa_llm_service
-from api.tests.test_quota_service import _patch_workflow_context
+from api.tests.test_quota_service import _patch_workflow_context, _pinned_run
 
 LLM_KEY, STT_KEY, TTS_KEY = (token_hex(12) for _ in range(3))  # generated per run
 EVIL = "https://attacker.example"
@@ -130,6 +133,51 @@ async def test_an_llm_only_run_start_still_refuses_a_moved_llm(monkeypatch):
     result = await quota_service.authorize_workflow_run_start(
         workflow_id=7, organization_id=42, checked_sections=("llm",)
     )
+    assert result.has_quota is False
+    assert result.refusal.where == "model_overrides:llm.api_key"
+
+
+# A public embed chat widget: the token creator is the actor, its turns go through the text-chat runner.
+EMBED_TOKEN = SimpleNamespace(created_by=123, workflow_id=7, organization_id=42)
+
+
+async def _embed_start(monkeypatch, effective, stored):
+    _run_start(monkeypatch, effective=effective, stored=stored)
+    monkeypatch.setattr(
+        quota_service.db_client,
+        "is_user_member_of_organization",
+        AsyncMock(return_value=True),
+    )
+    # The embed session created the run before the check: its frozen configuration is the one judged.
+    monkeypatch.setattr(
+        quota_service.db_client,
+        "get_workflow_run",
+        AsyncMock(return_value=_pinned_run(effective_configurations=effective)),
+    )
+    return await authorize_embed_workflow_run_start(
+        embed_token=EMBED_TOKEN, workflow_run_id=11
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("effective", "stt_model"),
+    [
+        ({"model_overrides": MOVED_STT}, "nova-3-general"),
+        ({"service_tuning": FLUX_TUNING}, "flux-general-multi"),
+    ],
+    ids=["moved-stt-override", "flux-tuned-url"],
+)
+async def test_an_embed_chat_start_is_not_refused_for_stt(
+    monkeypatch, effective, stt_model
+):
+    result = await _embed_start(monkeypatch, effective, _stored(stt_model))
+    assert result.has_quota is True, result.error_message  # red today: refused
+
+
+@pytest.mark.asyncio
+async def test_an_embed_chat_start_still_refuses_a_moved_llm(monkeypatch):
+    result = await _embed_start(monkeypatch, {"model_overrides": MOVED_LLM}, _stored())
     assert result.has_quota is False
     assert result.refusal.where == "model_overrides:llm.api_key"
 
