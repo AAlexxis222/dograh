@@ -1236,7 +1236,9 @@ async def test_flux_is_pinned_to_the_tuned_ctor_url(enforced, monkeypatch):
     flux = await _flux_service(with_ctor_url=True)
     await flux._websocket_connect("wss://flux.example.com/v2/listen")
     assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
-    # the base URL's host is not the one the service was pinned to
+    # A host other than the tuned URL's is refused. The pin compares hosts only, and a ctor.url on another host
+    # than base_url is refused at build, so the case's base_url shares this host: this test cannot tell a pin on
+    # ctor.url from one on base_url. The untuned test below pins base_url on a different host.
     with pytest.raises(egress_guard.ToolUrlBlocked):
         await flux._websocket_connect("wss://api.eu.deepgram.com/v2/listen")
 
