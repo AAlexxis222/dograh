@@ -310,7 +310,9 @@ _SECRET_URL = "https://proxy.example/t0ken?sig=s3cr3t"
     [
         pytest.param(
             lambda: create_stt_service(
-                _stt_user_config(model="flux-general-multi"),
+                _stt_user_config(
+                    model="flux-general-multi", base_url="https://proxy.example"
+                ),
                 audio_config(),
                 tuning={
                     "stt": {
@@ -400,9 +402,9 @@ def test_a_real_aws_region_still_builds(build, region):
 # --- a Deepgram URL cannot carry its own mip_opt_out ---------------------------
 
 
-def _flux_with_url(url):
+def _flux_with_url(url, base_url=EU):
     return create_stt_service(
-        _stt_user_config(model="flux-general-en"),
+        _stt_user_config(model="flux-general-en", base_url=base_url),
         audio_config(),
         tuning={"stt": {"deepgram": {"ctor": {"url": url}}}},
     )
@@ -450,7 +452,10 @@ def test_a_flux_url_with_other_query_parameters_still_builds():
     # Regression: a proxy URL may carry its own token, so only mip_opt_out is
     # refused.
     url = "wss://proxy.example/v2/listen?token=abc"
-    kwargs = _ctor_kwargs("DeepgramFluxSTTService", lambda: _flux_with_url(url))
+    kwargs = _ctor_kwargs(
+        "DeepgramFluxSTTService",
+        lambda: _flux_with_url(url, base_url="https://proxy.example"),
+    )
     assert kwargs["url"] == url
 
 

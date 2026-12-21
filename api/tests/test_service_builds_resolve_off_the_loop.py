@@ -74,7 +74,7 @@ def _realtime_build(cfg):
 FACTORY_CASES = {
     "stt.deepgram/base_url": _stt_build(_stt("deepgram", "nova-3-general", base_url=_DG_EU)),
     "stt.deepgram/flux-ctor-url": _stt_build(
-        _stt("deepgram", "flux-general-en", "en", base_url=_DG_EU),
+        _stt("deepgram", "flux-general-en", "en", base_url="https://flux.example.com"),
         tuning={"stt": {"deepgram": {"ctor": {"url": _FLUX_URL}}}},
     ),
     "stt.openai/realtime": _stt_build(

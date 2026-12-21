@@ -109,7 +109,7 @@ async def test_nova_keeps_a_scalar_keyterm_as_the_provider_declares_it():
 @pytest.mark.asyncio
 async def test_flux_byok_url_ctor_changes_endpoint(monkeypatch):
     service = create_stt_service(
-        user_config_stt(**FLUX),
+        user_config_stt(**FLUX, base_url="https://proxy.example"),
         audio_config(),
         tuning={
             "stt": {"deepgram": {"ctor": {"url": "wss://proxy.example/v2/listen"}}}
@@ -340,7 +340,7 @@ def _endpoint_lines(infos):
 
 def test_flux_logs_the_host_of_the_tuned_url_it_connects_to(infos):
     create_stt_service(
-        user_config_stt(**FLUX),
+        user_config_stt(**FLUX, base_url="https://proxy.example"),
         audio_config(),
         tuning={
             "stt": {"deepgram": {"ctor": {"url": "wss://proxy.example/v2/listen"}}}

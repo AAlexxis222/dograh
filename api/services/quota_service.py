@@ -29,6 +29,7 @@ from api.services.configuration.cascade import (
     load_effective_workflow_configurations,
     run_config_with_credentials,
 )
+from api.services.configuration.client_urls import flux_tuned_url_refusal
 from api.services.configuration.masking import MaskedSecretUnmatched
 from api.services.configuration.registry import ServiceProviders
 from api.services.managed_model_services import (
@@ -37,6 +38,7 @@ from api.services.managed_model_services import (
     uses_managed_model_services_v2,
 )
 from api.services.mps_service_key_client import mps_service_key_client
+from api.services.pipecat.service_tuning import tuning_for
 from api.services.workflow.run_creation import published_definition
 
 MINIMUM_DOGRAH_CREDITS_FOR_CALL = 0.10
@@ -816,6 +818,28 @@ async def authorize_workflow_run_start(
                 error_code=exc.code,
                 error_message=f"{exc.reason} ({exc.where}). {exc.hint}",
                 refusal=exc,
+            )
+
+        # The factory refuses the same thing inside the pipeline; here it is refused before the run exists.
+        flux_refusal = flux_tuned_url_refusal(
+            user_config.stt,
+            tuning_for(
+                (workflow_configurations or {}).get("service_tuning"),
+                "stt",
+                ServiceProviders.DEEPGRAM.value,
+            ).ctor.get("url"),
+        )
+        if flux_refusal is not None:
+            logger.warning(
+                "Workflow start refused for workflow {}: {} ({})",
+                workflow_id,
+                flux_refusal.where,
+                flux_refusal.code,
+            )
+            return QuotaCheckResult(
+                has_quota=False,
+                error_code=flux_refusal.code,
+                error_message=f"{flux_refusal.reason} ({flux_refusal.where}). {flux_refusal.hint}",
             )
 
         if DEPLOYMENT_MODE != "oss":

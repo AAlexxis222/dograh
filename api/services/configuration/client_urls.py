@@ -7,9 +7,12 @@ configuration validator both pass these functions' output to it (``service_clien
 
 from urllib.parse import urlparse, urlsplit, urlunparse
 
+from api.errors.knob_refusal import KnobRefusal
+from api.services.configuration.masking import same_url_origin
 from api.services.configuration.options import (
     DEEPGRAM_BASE_URLS,
     DEEPGRAM_DEFAULT_BASE_URL,
+    DEEPGRAM_FLUX_MODELS,
 )
 from api.services.configuration.registry import ServiceProviders
 from api.services.security.egress_flag import url_guard_enforced
@@ -65,6 +68,30 @@ def validate_deepgram_nova_url(base_url: str) -> None:
         DEEPGRAM_NOVA_HOST_REFUSAL,
         field="base_url",
         hint=_DEEPGRAM_NOVA_HINT,
+    )
+
+
+def flux_tuned_url_refusal(stt_config, ctor_url: str | None) -> KnobRefusal | None:
+    """The refusal for a tuned Flux ``ctor.url`` on another host or port than the STT endpoint the key was saved for.
+
+    Flux connects to ``ctor.url`` instead of the endpoint, so the STT key would go there (VOZ-N0-42, site 4).
+    ``None`` when there is nothing to refuse: no tuned URL, no Deepgram Flux STT, or the same origin as the endpoint.
+    """
+    if (
+        ctor_url is None
+        or stt_config is None
+        or getattr(stt_config, "provider", None) != ServiceProviders.DEEPGRAM.value
+        or getattr(stt_config, "model", None) not in DEEPGRAM_FLUX_MODELS
+    ):
+        return None
+    endpoint = deepgram_client_url(getattr(stt_config, "base_url", None) or "")
+    if same_url_origin(ctor_url, endpoint):
+        return None
+    return KnobRefusal(
+        code="knob_not_supported",
+        where="stt.deepgram.ctor.url",
+        reason="the tuned Flux URL is on another host than the STT endpoint, which the key was saved for",
+        hint="set stt.base_url to the same host, or remove ctor.url",
     )
 
 

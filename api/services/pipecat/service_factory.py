@@ -23,9 +23,11 @@ from api.errors.failure import (
     classify_exception,
     log_failure,
 )
+from api.errors.knob_refusal import HTTP_STATUS
 from api.services.configuration.client_urls import (
     elevenlabs_realtime_stt_host,
     elevenlabs_websocket_url,
+    flux_tuned_url_refusal,
     service_client_url,
 )
 from api.services.configuration.options import (
@@ -552,6 +554,13 @@ def create_stt_service(
                 dg_target = validate_deepgram_url(
                     plan.ctor["url"], "stt.deepgram.ctor.url"
                 )
+                # The key was saved for the STT endpoint: it may not go to a tuned URL elsewhere.
+                refusal = flux_tuned_url_refusal(user_config.stt, plan.ctor["url"])
+                if refusal is not None:
+                    raise HTTPException(
+                        status_code=HTTP_STATUS[refusal.code],
+                        detail=refusal.as_detail(),
+                    )
 
     logger.info(
         f"Creating STT service: provider={user_config.stt.provider}, "
