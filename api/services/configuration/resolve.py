@@ -89,7 +89,9 @@ def resolve_effective_config(
             merged_values, base_values = merged.model_dump(), base.model_dump()
             if not same_service_destination(section_key, merged_values, base_values):
                 for secret_field in SERVICE_SECRET_FIELDS:
-                    if override.get(secret_field) is None and base_values.get(secret_field):
+                    if override.get(secret_field) is None and base_values.get(
+                        secret_field
+                    ):
                         raise MaskedSecretUnmatched(
                             f"model_overrides:{section_key}.{secret_field}",
                             reason=RUN_TIME_DESTINATION_CHANGED,

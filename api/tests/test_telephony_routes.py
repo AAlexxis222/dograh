@@ -38,7 +38,9 @@ DOWN_RECORD = {
 }
 
 _REFUSAL = MaskedSecretUnmatched(
-    "model_overrides:stt.api_key", reason=RUN_TIME_DESTINATION_CHANGED, hint=RUN_TIME_DESTINATION_CHANGED_HINT
+    "model_overrides:stt.api_key",
+    reason=RUN_TIME_DESTINATION_CHANGED,
+    hint=RUN_TIME_DESTINATION_CHANGED_HINT,
 )
 _REFUSED = QuotaCheckResult(
     has_quota=False,
@@ -1015,9 +1017,15 @@ def test_initiate_call_answers_the_named_422_when_the_configuration_is_refused()
             json={"workflow_id": workflow.id, "phone_number": "+15551234567"},
         )
 
-    assert response.status_code == 422, response.text  # red today: 402 (routes/telephony.py:268)
+    assert response.status_code == 422, (
+        response.text
+    )  # red today: 402 (routes/telephony.py:268)
     error = response.json()["error"]
-    assert error == {"code": "masked_secret_unmatched", "reason": RUN_TIME_DESTINATION_CHANGED,
-                     "hint": RUN_TIME_DESTINATION_CHANGED_HINT, "where": "model_overrides:stt.api_key"}
+    assert error == {
+        "code": "masked_secret_unmatched",
+        "reason": RUN_TIME_DESTINATION_CHANGED,
+        "hint": RUN_TIME_DESTINATION_CHANGED_HINT,
+        "where": "model_overrides:stt.api_key",
+    }
     mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
     provider.initiate_call.assert_not_awaited()

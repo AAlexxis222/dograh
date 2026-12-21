@@ -24,7 +24,9 @@ DOWN_RECORD = {
 }
 
 _REFUSAL = MaskedSecretUnmatched(
-    "model_overrides:stt.api_key", reason=RUN_TIME_DESTINATION_CHANGED, hint=RUN_TIME_DESTINATION_CHANGED_HINT
+    "model_overrides:stt.api_key",
+    reason=RUN_TIME_DESTINATION_CHANGED,
+    hint=RUN_TIME_DESTINATION_CHANGED_HINT,
 )
 _REFUSED = QuotaCheckResult(
     has_quota=False,
@@ -276,5 +278,7 @@ async def test_agent_stream_closes_with_the_bare_code_when_the_configuration_is_
         await agent_stream_websocket(websocket, "telnyx", "agent-uuid")
 
     # red today: the reason is the whole message, ~195 characters, above the 123 bytes of a close reason
-    websocket.close.assert_awaited_once_with(code=1008, reason="masked_secret_unmatched")
+    websocket.close.assert_awaited_once_with(
+        code=1008, reason="masked_secret_unmatched"
+    )
     db_client.update_workflow_run.assert_not_awaited()

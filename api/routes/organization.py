@@ -856,7 +856,9 @@ async def get_model_configuration_preferences_legacy(
 
 
 # Defaults the provider applies to an absent destination field, taken by both sides of the comparison (VOZ-N0-42).
-_TELEPHONY_DESTINATION_DEFAULTS = {"exotel": {"api_base_url": EXOTEL_DEFAULT_API_BASE_URL}}
+_TELEPHONY_DESTINATION_DEFAULTS = {
+    "exotel": {"api_base_url": EXOTEL_DEFAULT_API_BASE_URL}
+}
 
 
 def preserve_masked_fields(provider: str, request_dict: dict, existing: dict):

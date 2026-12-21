@@ -78,13 +78,9 @@ _UNMATCHED_HINT = (
     "type the full value again; a mask only keeps the value it was read with"
 )
 # VOZ-N0-42: the stored secret was saved for another destination than the one this request names.
-DESTINATION_CHANGED = (
-    "the stored value was saved for another destination (its URL, region or provider changed)"
-)
+DESTINATION_CHANGED = "the stored value was saved for another destination (its URL, region or provider changed)"
 # At run time a workflow override that moves a service to another destination does not inherit the organization's key.
-RUN_TIME_DESTINATION_CHANGED = (
-    "the workflow override points this service at another destination and has no key of its own"
-)
+RUN_TIME_DESTINATION_CHANGED = "the workflow override points this service at another destination and has no key of its own"
 RUN_TIME_DESTINATION_CHANGED_HINT = (
     "set the key in the workflow override, or remove its destination change"
 )

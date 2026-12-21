@@ -35,7 +35,9 @@ DOWN_RECORD = {
 }
 
 _REFUSAL = MaskedSecretUnmatched(
-    "model_overrides:stt.api_key", reason=RUN_TIME_DESTINATION_CHANGED, hint=RUN_TIME_DESTINATION_CHANGED_HINT
+    "model_overrides:stt.api_key",
+    reason=RUN_TIME_DESTINATION_CHANGED,
+    hint=RUN_TIME_DESTINATION_CHANGED_HINT,
 )
 _REFUSED = QuotaCheckResult(
     has_quota=False,
@@ -917,9 +919,16 @@ def test_trigger_route_answers_422_with_only_the_code_when_the_configuration_is_
             json={"phone_number": "+15551234567"},
         )
 
-    assert response.status_code == 422, response.text  # red today: 402 (routes/public_agent.py:330)
-    assert response.json()["detail"] == {"code": "masked_secret_unmatched",
-                                         "reason": "the agent's model configuration cannot start a call"}
-    assert "model_overrides" not in response.text and RUN_TIME_DESTINATION_CHANGED_HINT not in response.text
+    assert response.status_code == 422, (
+        response.text
+    )  # red today: 402 (routes/public_agent.py:330)
+    assert response.json()["detail"] == {
+        "code": "masked_secret_unmatched",
+        "reason": "the agent's model configuration cannot start a call",
+    }
+    assert (
+        "model_overrides" not in response.text
+        and RUN_TIME_DESTINATION_CHANGED_HINT not in response.text
+    )
     mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
     provider.initiate_call.assert_not_awaited()

@@ -1314,9 +1314,7 @@ async def update_workflow(
                     if existing_v2_override
                     else None
                 )
-                v2_override_where = (
-                    f"workflow_configurations.{WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY}"
-                )
+                v2_override_where = f"workflow_configurations.{WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY}"
                 v2_override = merge_ai_model_configuration_v2_secrets(
                     incoming_v2_override,
                     existing_v2_override_config,
