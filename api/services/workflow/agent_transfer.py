@@ -16,6 +16,7 @@ from pipecat.frames.frames import (
     LLMMessagesAppendFrame,
 )
 
+from api.services.configuration.masking import MaskedSecretUnmatched
 from api.services.pipecat.agent_runtime_factory import AgentBuildError
 from api.services.pipecat.audio_playback import play_hold_audio_loop
 from api.services.workflow.agent_handoff_context import build_handoff_snapshot
@@ -124,6 +125,7 @@ class AgentTransferCoordinator:
         destination = None
         committed = False
         outcome = "completed"
+        refused_where = None
         try:
             if source.visit_id != request.origin_visit_id:
                 raise AgentBuildError("stale_origin", "The requesting visit has ended")
@@ -213,8 +215,11 @@ class AgentTransferCoordinator:
                     else "internal_error"
                 )
             )
+            if isinstance(error, MaskedSecretUnmatched):
+                outcome, refused_where = error.code, error.where
             logger.opt(exception=error).warning(
                 f"[transfer] {request.request_id}: {outcome}"
+                + (f" at {refused_where}" if refused_where else "")
             )
         finally:
             try:
@@ -234,7 +239,11 @@ class AgentTransferCoordinator:
                         engine._agent_on_hold = False
             finally:
                 self._finish(
-                    request, outcome, source, destination if committed else None
+                    request,
+                    outcome,
+                    source,
+                    destination if committed else None,
+                    where=refused_where,
                 )
 
         if not committed and engine.agent_can_act(source):
@@ -299,18 +308,19 @@ class AgentTransferCoordinator:
             except TimeoutError:
                 logger.warning("Hold audio producer timed out while stopping")
 
-    def _finish(self, request, outcome, source, destination):
+    def _finish(self, request, outcome, source, destination, *, where=None):
         self._phase = TransferPhase.IDLE
         self._request = None
         self._engine.call_monitor.resume()
-        self._engine.record_transfer_outcome(
-            {
-                "request_id": request.request_id,
-                "outcome": outcome,
-                "destination_workflow_id": request.destination_workflow_id,
-                "destination_label": request.destination_label,
-                "from_visit_id": source.visit_id,
-                "to_visit_id": destination.visit_id if destination else None,
-            }
-        )
+        record = {
+            "request_id": request.request_id,
+            "outcome": outcome,
+            "destination_workflow_id": request.destination_workflow_id,
+            "destination_label": request.destination_label,
+            "from_visit_id": source.visit_id,
+            "to_visit_id": destination.visit_id if destination else None,
+        }
+        if where is not None:
+            record["where"] = where
+        self._engine.record_transfer_outcome(record)
         logger.info(f"[transfer] {request.request_id} {outcome}")

@@ -29,6 +29,7 @@ from api.services.configuration.cascade import (
     load_effective_workflow_configurations,
     run_config_with_credentials,
 )
+from api.services.configuration.masking import MaskedSecretUnmatched
 from api.services.configuration.registry import ServiceProviders
 from api.services.managed_model_services import (
     MPS_CORRELATION_ID_CONTEXT_KEY,
@@ -78,6 +79,7 @@ class QuotaCheckResult:
     has_quota: bool
     error_message: str = ""
     error_code: str = ""
+    refusal: MaskedSecretUnmatched | None = None
 
 
 def _log_mps_exception(
@@ -797,10 +799,24 @@ async def authorize_workflow_run_start(
                     error_message="Workflow has no published definition",
                 )
 
-        user_config = await get_effective_ai_model_configuration_for_workflow(
-            organization_id=organization_id,
-            workflow_configurations=workflow_configurations,
-        )
+        try:
+            user_config = await get_effective_ai_model_configuration_for_workflow(
+                organization_id=organization_id,
+                workflow_configurations=workflow_configurations,
+            )
+        except MaskedSecretUnmatched as exc:
+            logger.warning(
+                "Workflow start refused for workflow {}: {} ({})",
+                workflow_id,
+                exc.where,
+                exc.code,
+            )
+            return QuotaCheckResult(
+                has_quota=False,
+                error_code=exc.code,
+                error_message=f"{exc.reason} ({exc.where}). {exc.hint}",
+                refusal=exc,
+            )
 
         if DEPLOYMENT_MODE != "oss":
             return await _authorize_hosted_workflow_run_start(

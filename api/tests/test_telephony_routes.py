@@ -19,6 +19,12 @@ from api.services.call_concurrency import (
     CallConcurrencyLimitError,
     WorkflowRunSlotAlreadyBoundError,
 )
+from api.services.configuration.masking import (
+    RUN_TIME_DESTINATION_CHANGED,
+    RUN_TIME_DESTINATION_CHANGED_HINT,
+    MaskedSecretUnmatched,
+)
+from api.services.quota_service import QuotaCheckResult
 from api.services.runtime.durations import cell_durations
 from api.tests.conftest import mock_configuration_cascade
 
@@ -30,6 +36,16 @@ DOWN_RECORD = {
     "where": DOWN.where,
     "hint": DOWN.hint,
 }
+
+_REFUSAL = MaskedSecretUnmatched(
+    "model_overrides:stt.api_key", reason=RUN_TIME_DESTINATION_CHANGED, hint=RUN_TIME_DESTINATION_CHANGED_HINT
+)
+_REFUSED = QuotaCheckResult(
+    has_quota=False,
+    error_code=_REFUSAL.code,
+    error_message=f"{_REFUSAL.reason} ({_REFUSAL.where}). {_REFUSAL.hint}",
+    refusal=_REFUSAL,
+)
 
 
 def _refusal(reason: str, **fields) -> CallConcurrencyLimitError:
@@ -939,3 +955,69 @@ async def test_smallwebrtc_run_reaching_telephony_websocket_closes_without_runni
     assert mock_db.update_workflow_run.await_count == 0
     assert provider_lookup.await_count == 0
     mock_concurrency.unregister_active_call.assert_not_awaited()
+
+
+def test_initiate_call_answers_the_named_422_when_the_configuration_is_refused():
+    from api.app import handle_masked_secret_unmatched
+
+    app = _make_test_app()
+    app.add_exception_handler(MaskedSecretUnmatched, handle_masked_secret_unmatched)
+    client = TestClient(app)
+
+    workflow = _workflow()
+    provider = _provider()
+    quota_mock = AsyncMock(return_value=_REFUSED)
+
+    with (
+        patch("api.routes.telephony.db_client") as mock_db,
+        patch("api.routes.telephony.call_concurrency") as mock_concurrency,
+        patch(
+            "api.routes.telephony.authorize_workflow_run_start",
+            new=quota_mock,
+        ),
+        patch("api.routes.telephony.mark_workflow_run_failed", new=AsyncMock()),
+        patch(
+            "api.routes.telephony.get_telephony_provider_by_id",
+            new=AsyncMock(return_value=provider),
+        ),
+        patch(
+            "api.routes.telephony.get_backend_endpoints",
+            new=AsyncMock(return_value=("https://api.example.com", "wss://ignored")),
+        ),
+    ):
+        slot = object()
+        mock_concurrency.acquire_org_slot = AsyncMock(return_value=slot)
+        mock_concurrency.bind_workflow_run = AsyncMock()
+        mock_concurrency.release_slot = AsyncMock()
+        mock_concurrency.release_workflow_run_slot = AsyncMock()
+
+        mock_configuration_cascade(mock_db)
+        mock_db.get_user_configurations = AsyncMock(
+            return_value=SimpleNamespace(test_phone_number=None)
+        )
+        mock_db.get_default_telephony_configuration = AsyncMock(
+            return_value=SimpleNamespace(id=55)
+        )
+        _stub_outbound_setup_lookup(mock_db)
+        mock_db.get_workflow = AsyncMock(return_value=workflow)
+        mock_db.get_draft_version = AsyncMock(return_value=None)
+        mock_db.create_workflow_run = AsyncMock(
+            return_value=SimpleNamespace(
+                id=501,
+                name="WR-TEL-OUT-00000001",
+                initial_context={"template_key": "template-value"},
+            )
+        )
+        mock_db.update_workflow_run = AsyncMock()
+
+        response = client.post(
+            "/telephony/initiate-call",
+            json={"workflow_id": workflow.id, "phone_number": "+15551234567"},
+        )
+
+    assert response.status_code == 422, response.text  # red today: 402 (routes/telephony.py:268)
+    error = response.json()["error"]
+    assert error == {"code": "masked_secret_unmatched", "reason": RUN_TIME_DESTINATION_CHANGED,
+                     "hint": RUN_TIME_DESTINATION_CHANGED_HINT, "where": "model_overrides:stt.api_key"}
+    mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
+    provider.initiate_call.assert_not_awaited()

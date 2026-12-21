@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
+from api.services.configuration.masking import (
+    RUN_TIME_DESTINATION_CHANGED,
+    RUN_TIME_DESTINATION_CHANGED_HINT,
+    SERVICE_SECRET_FIELDS,
+    MaskedSecretUnmatched,
+    same_service_destination,
+)
 from api.services.configuration.registry import (
     REGISTRY,
     ServiceType,
@@ -39,7 +46,8 @@ def resolve_effective_config(
     - For each section (llm, tts, stt, realtime), if the override contains that key:
       - If the global section is None, construct a new config from the override.
       - If the provider changes, construct a new config from the override.
-      - Otherwise, merge override fields onto the existing config (model_copy).
+      - Otherwise, merge override fields onto the existing config (model_copy), unless that would send
+        a secret the override does not bring to another destination: that raises MaskedSecretUnmatched.
     - is_realtime is a simple boolean override.
     - Sections not in the override are inherited from global unchanged.
     - The original user_config is never mutated.
@@ -78,6 +86,15 @@ def resolve_effective_config(
         else:
             # Same provider — merge fields onto existing config
             merged = base.model_copy(update=override)
+            merged_values, base_values = merged.model_dump(), base.model_dump()
+            if not same_service_destination(section_key, merged_values, base_values):
+                for secret_field in SERVICE_SECRET_FIELDS:
+                    if override.get(secret_field) is None and base_values.get(secret_field):
+                        raise MaskedSecretUnmatched(
+                            f"model_overrides:{section_key}.{secret_field}",
+                            reason=RUN_TIME_DESTINATION_CHANGED,
+                            hint=RUN_TIME_DESTINATION_CHANGED_HINT,
+                        )
             setattr(effective, section_key, merged)
 
     return effective

@@ -327,6 +327,14 @@ async def _execute_resolved_target(
             workflow_run.id, quota_result.error_message or "Quota exceeded"
         )
         await call_concurrency.release_workflow_run_slot(workflow_run.id)
+        if quota_result.error_code == "masked_secret_unmatched":
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": quota_result.error_code,
+                    "reason": "the agent's model configuration cannot start a call",
+                },
+            )
         raise HTTPException(status_code=402, detail=quota_result.error_message)
 
     # 9. Construct webhook URL for telephony provider callback

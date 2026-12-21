@@ -178,26 +178,40 @@ async def migrate_workflow_model_configurations_to_v2(
 
     for workflow in workflows:
         base_config = fallback_user_config
-
-        workflow_configs, workflow_changed = (
-            migrate_workflow_configuration_model_override_to_v2(
-                workflow.workflow_configurations,
-                base_config,
-            )
-        )
-        if workflow_changed:
-            workflow_updates.append((workflow.id, workflow_configs))
-            migrated_workflow_ids.add(workflow.id)
-
-        for definition in workflow.definitions:
-            definition_configs, definition_changed = (
+        part = "workflow row"
+        try:
+            workflow_configs, workflow_changed = (
                 migrate_workflow_configuration_model_override_to_v2(
-                    definition.workflow_configurations,
+                    workflow.workflow_configurations,
                     base_config,
                 )
             )
+            definition_results = []
+            for definition in workflow.definitions:
+                part = f"definition {definition.id}"
+                definition_results.append(
+                    (
+                        definition.id,
+                        *migrate_workflow_configuration_model_override_to_v2(
+                            definition.workflow_configurations,
+                            base_config,
+                        ),
+                    )
+                )
+        except MaskedSecretUnmatched as exc:
+            logger.warning(
+                "workflow {} model overrides not migrated to v2: {} refused at {}",
+                workflow.id,
+                part,
+                exc.where,
+            )
+            continue
+        if workflow_changed:
+            workflow_updates.append((workflow.id, workflow_configs))
+            migrated_workflow_ids.add(workflow.id)
+        for definition_id, definition_configs, definition_changed in definition_results:
             if definition_changed:
-                definition_updates.append((definition.id, definition_configs))
+                definition_updates.append((definition_id, definition_configs))
                 migrated_workflow_ids.add(workflow.id)
 
     if workflow_updates or definition_updates:

@@ -15,6 +15,12 @@ from api.services.call_concurrency import (
     AdmissionBackendUnavailableError,
     CallConcurrencyLimitError,
 )
+from api.services.configuration.masking import (
+    RUN_TIME_DESTINATION_CHANGED,
+    RUN_TIME_DESTINATION_CHANGED_HINT,
+    MaskedSecretUnmatched,
+)
+from api.services.quota_service import QuotaCheckResult
 from api.services.runtime.durations import cell_durations
 from api.services.telephony.outbound_readiness import OutboundSetupIncompleteError
 from api.tests.conftest import mock_configuration_cascade
@@ -27,6 +33,16 @@ DOWN_RECORD = {
     "where": DOWN.where,
     "hint": DOWN.hint,
 }
+
+_REFUSAL = MaskedSecretUnmatched(
+    "model_overrides:stt.api_key", reason=RUN_TIME_DESTINATION_CHANGED, hint=RUN_TIME_DESTINATION_CHANGED_HINT
+)
+_REFUSED = QuotaCheckResult(
+    has_quota=False,
+    error_code=_REFUSAL.code,
+    error_message=f"{_REFUSAL.reason} ({_REFUSAL.where}). {_REFUSAL.hint}",
+    refusal=_REFUSAL,
+)
 
 
 def _refusal(reason: str, **fields) -> CallConcurrencyLimitError:
@@ -767,7 +783,9 @@ def test_trigger_route_releases_concurrency_slot_when_quota_fails():
     workflow = _active_workflow(trigger_path="trigger-uuid-123")
     provider = _provider()
     quota_mock = AsyncMock(
-        return_value=SimpleNamespace(has_quota=False, error_message="Quota exceeded")
+        return_value=SimpleNamespace(
+            has_quota=False, error_message="Quota exceeded", error_code=""
+        )
     )
     mark_failed_mock = AsyncMock()
 
@@ -844,3 +862,64 @@ def test_workflow_uuid_route_rejects_archived_workflows():
     assert response.status_code == 404
     assert response.json()["detail"] == "Workflow is not active"
     assert not mock_db.create_workflow_run.called
+
+
+def test_trigger_route_answers_422_with_only_the_code_when_the_configuration_is_refused():
+    app = _make_test_app()
+    client = TestClient(app)
+
+    workflow = _active_workflow(trigger_path="trigger-uuid-123")
+    provider = _provider()
+    quota_mock = AsyncMock(return_value=_REFUSED)
+    mark_failed_mock = AsyncMock()
+
+    with (
+        patch("api.routes.public_agent.db_client") as mock_db,
+        patch("api.routes.public_agent.call_concurrency") as mock_concurrency,
+        patch(
+            "api.routes.public_agent.authorize_workflow_run_start",
+            new=quota_mock,
+        ),
+        patch(
+            "api.routes.public_agent.mark_workflow_run_failed",
+            new=mark_failed_mock,
+        ),
+        patch(
+            "api.routes.public_agent.get_telephony_provider_by_id",
+            new=AsyncMock(return_value=provider),
+        ),
+    ):
+        mock_concurrency.acquire_org_slot = AsyncMock(return_value=object())
+        mock_concurrency.bind_workflow_run = AsyncMock()
+        mock_concurrency.release_workflow_run_slot = AsyncMock()
+        mock_concurrency.release_slot = AsyncMock()
+
+        mock_configuration_cascade(mock_db)
+        mock_db.validate_api_key = AsyncMock(
+            return_value=SimpleNamespace(id=7, organization_id=11, created_by=22)
+        )
+        mock_db.get_agent_trigger_by_path = AsyncMock(
+            return_value=SimpleNamespace(
+                workflow_id=workflow.id,
+                organization_id=11,
+                state="active",
+            )
+        )
+        mock_db.get_workflow = AsyncMock(return_value=workflow)
+        mock_db.get_default_telephony_configuration = AsyncMock(
+            return_value=SimpleNamespace(id=55)
+        )
+        mock_db.create_workflow_run = AsyncMock(return_value=SimpleNamespace(id=501))
+
+        response = client.post(
+            "/public/agent/trigger-uuid-123",
+            headers={"X-API-Key": "test-api-key"},
+            json={"phone_number": "+15551234567"},
+        )
+
+    assert response.status_code == 422, response.text  # red today: 402 (routes/public_agent.py:330)
+    assert response.json()["detail"] == {"code": "masked_secret_unmatched",
+                                         "reason": "the agent's model configuration cannot start a call"}
+    assert "model_overrides" not in response.text and RUN_TIME_DESTINATION_CHANGED_HINT not in response.text
+    mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
+    provider.initiate_call.assert_not_awaited()

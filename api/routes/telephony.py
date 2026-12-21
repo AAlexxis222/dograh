@@ -265,6 +265,8 @@ async def initiate_call(
             workflow_run_id, quota_result.error_message or "Quota exceeded"
         )
         await call_concurrency.release_workflow_run_slot(workflow_run_id)
+        if quota_result.error_code == "masked_secret_unmatched":
+            raise quota_result.refusal
         raise HTTPException(status_code=402, detail=quota_result.error_message)
 
     try:

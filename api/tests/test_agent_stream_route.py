@@ -7,6 +7,12 @@ from api.services.call_concurrency import (
     AdmissionBackendUnavailableError,
     CallConcurrencyLimitError,
 )
+from api.services.configuration.masking import (
+    RUN_TIME_DESTINATION_CHANGED,
+    RUN_TIME_DESTINATION_CHANGED_HINT,
+    MaskedSecretUnmatched,
+)
+from api.services.quota_service import QuotaCheckResult
 
 DOWN = AdmissionBackendUnavailableError
 # The VOZ-AC-B0-28 record a refusal for a down slot backend must carry (code, what, where, hint).
@@ -16,6 +22,16 @@ DOWN_RECORD = {
     "where": DOWN.where,
     "hint": DOWN.hint,
 }
+
+_REFUSAL = MaskedSecretUnmatched(
+    "model_overrides:stt.api_key", reason=RUN_TIME_DESTINATION_CHANGED, hint=RUN_TIME_DESTINATION_CHANGED_HINT
+)
+_REFUSED = QuotaCheckResult(
+    has_quota=False,
+    error_code=_REFUSAL.code,
+    error_message=f"{_REFUSAL.reason} ({_REFUSAL.where}). {_REFUSAL.hint}",
+    refusal=_REFUSAL,
+)
 
 
 def _refusal(reason: str, **fields) -> CallConcurrencyLimitError:
@@ -131,7 +147,7 @@ async def test_agent_stream_marks_run_failed_when_quota_exceeded():
             "api.routes.agent_stream.authorize_workflow_run_start",
             new=AsyncMock(
                 return_value=SimpleNamespace(
-                    has_quota=False, error_message="Quota exceeded"
+                    has_quota=False, error_message="Quota exceeded", error_code=""
                 )
             ),
         ),
@@ -213,3 +229,52 @@ async def test_agent_stream_rejects_when_concurrency_limit_reached(
         len(close_reason.encode()) <= 123
     )  # RFC 6455 §5.5: a close reason fits in 123 bytes
     db_client.create_workflow_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_agent_stream_closes_with_the_bare_code_when_the_configuration_is_refused():
+    from api.routes.agent_stream import agent_stream_websocket
+
+    websocket = _FakeWebSocket()
+    workflow = SimpleNamespace(
+        id=11,
+        user_id=22,
+        organization_id=33,
+        template_context_variables={},
+        released_definition=SimpleNamespace(id=55, template_context_variables={}),
+        current_definition=None,
+    )
+    workflow_run = SimpleNamespace(id=44)
+    spec = SimpleNamespace(provider_cls=lambda _config: object())
+    mark_failed_mock = AsyncMock()
+
+    with (
+        patch("api.routes.agent_stream.telephony_registry") as registry,
+        patch("api.routes.agent_stream.db_client") as db_client,
+        patch("api.routes.agent_stream.call_concurrency") as mock_concurrency,
+        patch(
+            "api.routes.agent_stream.authorize_workflow_run_start",
+            new=AsyncMock(return_value=_REFUSED),
+        ),
+        patch(
+            "api.routes.agent_stream.mark_workflow_run_failed",
+            new=mark_failed_mock,
+        ),
+    ):
+        registry.get_optional.return_value = spec
+        db_client.get_workflow_by_uuid_unscoped = AsyncMock(return_value=workflow)
+        db_client.get_definition_configurations_with_owner = AsyncMock(
+            return_value=({}, workflow.organization_id)
+        )
+        db_client.get_configuration_value = AsyncMock(return_value={})
+        db_client.create_workflow_run = AsyncMock(return_value=workflow_run)
+        db_client.update_workflow_run = AsyncMock()
+        mock_concurrency.acquire_org_slot = AsyncMock(return_value=object())
+        mock_concurrency.bind_workflow_run = AsyncMock()
+        mock_concurrency.release_workflow_run_slot = AsyncMock()
+
+        await agent_stream_websocket(websocket, "telnyx", "agent-uuid")
+
+    # red today: the reason is the whole message, ~195 characters, above the 123 bytes of a close reason
+    websocket.close.assert_awaited_once_with(code=1008, reason="masked_secret_unmatched")
+    db_client.update_workflow_run.assert_not_awaited()

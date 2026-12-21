@@ -130,8 +130,13 @@ async def agent_stream_websocket(
             workflow_run.id, quota_result.error_message or "Quota exceeded"
         )
         await call_concurrency.release_workflow_run_slot(workflow_run.id)
+        # A close reason holds 123 bytes: a configuration refusal sends its bare code.
+        refused = quota_result.error_code == "masked_secret_unmatched"
         await websocket.close(
-            code=1008, reason=quota_result.error_message or "Quota exceeded"
+            code=1008,
+            reason=quota_result.error_code
+            if refused
+            else quota_result.error_message or "Quota exceeded",
         )
         return
 
