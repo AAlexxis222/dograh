@@ -73,6 +73,7 @@ def check_for_masked_keys(config: "EffectiveAIModelConfiguration") -> None:
                 )
 
 
+MASKED_SECRET_UNMATCHED = "masked_secret_unmatched"
 _UNMATCHED_REASON = "a masked value was sent where no stored value matches it"
 _UNMATCHED_HINT = (
     "type the full value again; a mask only keeps the value it was read with"
@@ -96,7 +97,7 @@ class MaskedSecretUnmatched(Exception):
     def __init__(
         self, where: str, *, reason: str | None = None, hint: str | None = None
     ):
-        self.code, self.where = "masked_secret_unmatched", where
+        self.code, self.where = MASKED_SECRET_UNMATCHED, where
         self.reason = reason or _UNMATCHED_REASON
         self.hint = hint or _UNMATCHED_HINT
         super().__init__(

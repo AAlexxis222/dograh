@@ -23,7 +23,10 @@ from api.services.call_concurrency import (
     CallConcurrencyLimitError,
     call_concurrency,
 )
-from api.services.quota_service import authorize_workflow_run_start
+from api.services.quota_service import (
+    authorize_workflow_run_start,
+    websocket_close_reason,
+)
 from api.services.telephony import registry as telephony_registry
 from api.services.telephony.carrier_policy import (
     CarrierDisabledError,
@@ -130,14 +133,7 @@ async def agent_stream_websocket(
             workflow_run.id, quota_result.error_message or "Quota exceeded"
         )
         await call_concurrency.release_workflow_run_slot(workflow_run.id)
-        # A close reason holds 123 bytes: a configuration refusal sends its bare code.
-        refused = quota_result.error_code == "masked_secret_unmatched"
-        await websocket.close(
-            code=1008,
-            reason=quota_result.error_code
-            if refused
-            else quota_result.error_message or "Quota exceeded",
-        )
+        await websocket.close(code=1008, reason=websocket_close_reason(quota_result))
         return
 
     try:

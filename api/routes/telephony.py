@@ -35,7 +35,10 @@ from api.services.call_concurrency import (
     WorkflowRunSlotAlreadyBoundError,
     call_concurrency,
 )
-from api.services.quota_service import authorize_workflow_run_start
+from api.services.quota_service import (
+    authorize_workflow_run_start,
+    start_refusal_error,
+)
 from api.services.telephony import ws_auth
 from api.services.telephony.call_transfer_manager import get_call_transfer_manager
 from api.services.telephony.callback_auth import (
@@ -265,9 +268,7 @@ async def initiate_call(
             workflow_run_id, quota_result.error_message or "Quota exceeded"
         )
         await call_concurrency.release_workflow_run_slot(workflow_run_id)
-        if quota_result.error_code == "masked_secret_unmatched":
-            raise quota_result.refusal
-        raise HTTPException(status_code=402, detail=quota_result.error_message)
+        raise start_refusal_error(quota_result)
 
     try:
         # Construct webhook URL based on provider type

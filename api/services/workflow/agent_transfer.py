@@ -50,6 +50,29 @@ class TransferRequest:
         return self.cancelled_reason is not None
 
 
+def _log_failed_transfer(request, error, committed):
+    """Name why the transfer failed and log it; a refused configuration also names where."""
+    refused_where = None
+    outcome = (
+        error.reason
+        if isinstance(error, AgentBuildError)
+        else (
+            "prepare_timeout"
+            if isinstance(error, TimeoutError)
+            else "opening_failed"
+            if committed
+            else "internal_error"
+        )
+    )
+    if isinstance(error, MaskedSecretUnmatched):
+        outcome, refused_where = error.code, error.where
+    logger.opt(exception=error).warning(
+        f"[transfer] {request.request_id}: {outcome}"
+        + (f" at {refused_where}" if refused_where else "")
+    )
+    return outcome, refused_where
+
+
 class AgentTransferCoordinator:
     """Sequence handoffs beneath the call engine, one request at a time."""
 
@@ -204,23 +227,7 @@ class AgentTransferCoordinator:
         except Exception as error:
             while isinstance(error, BaseExceptionGroup):
                 error = error.exceptions[0]
-            outcome = (
-                error.reason
-                if isinstance(error, AgentBuildError)
-                else (
-                    "prepare_timeout"
-                    if isinstance(error, TimeoutError)
-                    else "opening_failed"
-                    if committed
-                    else "internal_error"
-                )
-            )
-            if isinstance(error, MaskedSecretUnmatched):
-                outcome, refused_where = error.code, error.where
-            logger.opt(exception=error).warning(
-                f"[transfer] {request.request_id}: {outcome}"
-                + (f" at {refused_where}" if refused_where else "")
-            )
+            outcome, refused_where = _log_failed_transfer(request, error, committed)
         finally:
             try:
                 await self._stop_hold_audio()
