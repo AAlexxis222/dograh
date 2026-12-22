@@ -62,23 +62,30 @@ def restore_masked_secrets(
     `refuse_masked_secrets` are not used here: they keep an unmatched mask
     of a node secret field (`qa_api_key`, the integration keys) as sent."""
     stored_nodes = (previous or {}).get("nodes") or []
+    used: list[dict[str, Any]] = []
     for node in payload.get("nodes") or []:
-        node["data"] = _restored_node_data(node, stored_nodes)
+        node["data"] = _restored_node_data(node, stored_nodes, used)
 
 
 def _restored_node_data(
-    node: dict[str, Any], stored_nodes: list[dict[str, Any]]
+    node: dict[str, Any],
+    stored_nodes: list[dict[str, Any]],
+    used: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """The data of `node` with its masks restored from one stored node.
 
     The parser renumbers nodes, so an id does not say which stored node this
     one was. The stored nodes of its type are tried, those of the same name
-    first, until one holds every masked value for the same destination. When
-    none does, the refusal of the first one is raised."""
+    first and, among those, the ones no other node was restored from (`used`,
+    extended here), until one holds every masked value for the same
+    destination. When none does, the refusal of the first one is raised."""
     name = _node_name(node)
     candidates = sorted(
         (stored for stored in stored_nodes if stored.get("type") == node["type"]),
-        key=lambda stored: _node_name(stored) != name,
+        key=lambda stored: (
+            _node_name(stored) != name,
+            any(stored is other for other in used),
+        ),
     )
     refusals: list[MaskedSecretUnmatched] = []
     # With no candidate, an empty node: a mask is refused, any other data passes.
@@ -96,6 +103,9 @@ def _restored_node_data(
         except MaskedSecretUnmatched as e:
             refusals.append(e)
         else:
+            # A node without masks takes nothing from the stored one.
+            if attempt["data"] != node["data"]:
+                used.append(stored)
             return attempt["data"]
     raise refusals[0]
 
