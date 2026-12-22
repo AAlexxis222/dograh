@@ -634,6 +634,12 @@ def test_run_time_override_with_its_own_key_and_no_provider_is_refused(case):
     _assert_refused_for_borrowing(refused.value, section, field)
 
 
+def test_the_refusal_of_an_own_key_without_a_provider_says_to_set_the_provider():
+    with pytest.raises(MaskedSecretUnmatched) as refused:
+        resolve_effective_config(_stored(), {"stt": {"api_key": OWN, "base_url": EVIL}})
+    assert "set the provider and the destination" in refused.value.hint
+
+
 def test_v1_save_route_refuses_an_own_key_without_a_provider():
     body = {"workflow_configurations": {"model_overrides": {"stt": {"api_key": OWN}}}}
     with _workflow_route({}) as db:
