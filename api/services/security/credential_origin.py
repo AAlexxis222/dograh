@@ -32,7 +32,7 @@ class CredentialOriginRefused(ValueError):
     """
 
     code = "credential_origin_refused"
-    what = "request not sent: its credential is not allowed at this URL"
+    what = "the credential is not allowed at this URL"
     hint = (
         "use a URL of the origin the credential was saved for, or save the credential again with this origin as "
         "its allowed URL, typing the secret again"
