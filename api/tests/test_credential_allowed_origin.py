@@ -496,6 +496,50 @@ async def test_webhook_drops_its_host_header_beside_a_credential(monkeypatch, wi
     _assert_names_only_the_allowed_host(request)
 
 
+# --- a tool or node header with the name of the credential's own ---
+
+
+def _assert_carries_only_the_credential_header(request):
+    assert request.headers.get_list("authorization") == [HEADER]
+    assert request.headers["x-keep"] == "1"
+
+
+@pytest.mark.parametrize("name", ["authorization", "Authorization"])
+async def test_custom_tool_sends_the_credential_header_once(monkeypatch, wire, name):
+    _db(monkeypatch, "api.services.workflow.tools.custom_tool")
+    tool = _http_tool(f"{ALLOWED}/items")
+    tool.definition["config"]["headers"] = {name: "static", "X-Keep": "1"}
+    await execute_http_tool(tool, {}, organization_id=42)
+    (request,) = wire.requests
+    _assert_carries_only_the_credential_header(request)
+
+
+@pytest.mark.parametrize("name", ["authorization", "Authorization"])
+async def test_transfer_resolver_sends_the_credential_header_once(
+    monkeypatch, wire, name
+):
+    wire._handler = lambda request: _transfer_answer()
+    _db(monkeypatch, "api.services.workflow.tools.transfer_resolver")
+    await _resolve_transfer(f"{ALLOWED}/route", headers={name: "static", "X-Keep": "1"})
+    (request,) = wire.requests
+    _assert_carries_only_the_credential_header(request)
+
+
+@pytest.mark.parametrize("name", ["authorization", "Authorization"])
+async def test_webhook_sends_the_credential_header_once(monkeypatch, wire, name):
+    _delivery_db(
+        monkeypatch,
+        f"{ALLOWED}/hook",
+        custom_headers=[
+            {"key": name, "value": "static"},
+            {"key": "X-Keep", "value": "1"},
+        ],
+    )
+    await deliver_webhook({}, 1)
+    (request,) = wire.requests
+    _assert_carries_only_the_credential_header(request)
+
+
 async def test_webhook_without_a_credential_keeps_its_host_header(monkeypatch, wire):
     _delivery_db(
         monkeypatch,
