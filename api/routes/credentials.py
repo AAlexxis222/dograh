@@ -133,6 +133,51 @@ def _data_with_allowed_origin(
     return with_allowed_origin(credential_data, origin)
 
 
+async def _stored_type(
+    credential_uuid: str, organization_id: int
+) -> WebhookCredentialType:
+    stored = await db_client.get_credential_by_uuid(credential_uuid, organization_id)
+    if not stored:
+        raise HTTPException(status_code=404, detail="Credential not found")
+    return WebhookCredentialType(stored.credential_type)
+
+
+async def _checked_update(
+    credential_uuid: str, organization_id: int, request: UpdateCredentialRequest
+) -> tuple[Optional[WebhookCredentialType], Optional[dict]]:
+    """The type and the data *request* writes, checked against the type the credential will have.
+
+    ``None`` is left as it is stored.
+
+    Raises:
+        HTTPException: 404 for an unknown credential; 400 or 422 when the type, the secret and the
+            origin do not belong together
+    """
+    new_type = request.credential_type
+    if request.credential_data is not None:
+        # Written together with the data, so the two always match.
+        new_type = new_type or await _stored_type(credential_uuid, organization_id)
+        validate_credential_data(new_type, request.credential_data)
+        return new_type, _data_with_allowed_origin(
+            new_type, request.credential_data, request.allowed_origin
+        )
+    if request.allowed_origin is not None:
+        raise HTTPException(
+            status_code=422,
+            detail="allowed_origin changes only with the secret: type the secret again "
+            "(send credential_data together with allowed_origin)",
+        )
+    if new_type is None or new_type == WebhookCredentialType.NONE:
+        return new_type, None
+    if new_type != await _stored_type(credential_uuid, organization_id):
+        raise HTTPException(
+            status_code=422,
+            detail="credential_type changes only with its secret: type the secret again "
+            "(send credential_data together with allowed_origin)",
+        )
+    return None, None
+
+
 def build_credential_response(credential) -> CredentialResponse:
     """Build a response from a credential model (excluding sensitive data)."""
     return CredentialResponse(
@@ -271,29 +316,9 @@ async def update_credential(
             status_code=400, detail="No organization selected for the user"
         )
 
-    # Validate credential data if provided
-    if request.credential_type and request.credential_data:
-        validate_credential_data(request.credential_type, request.credential_data)
-
-    credential_data = request.credential_data
-    if credential_data is not None:
-        credential_type = request.credential_type
-        if credential_type is None:
-            stored = await db_client.get_credential_by_uuid(
-                credential_uuid, user.selected_organization_id
-            )
-            if not stored:
-                raise HTTPException(status_code=404, detail="Credential not found")
-            credential_type = WebhookCredentialType(stored.credential_type)
-        credential_data = _data_with_allowed_origin(
-            credential_type, credential_data, request.allowed_origin
-        )
-    elif request.allowed_origin is not None:
-        raise HTTPException(
-            status_code=422,
-            detail="allowed_origin changes only with the secret: type the secret again "
-            "(send credential_data together with allowed_origin)",
-        )
+    credential_type, credential_data = await _checked_update(
+        credential_uuid, user.selected_organization_id, request
+    )
 
     try:
         credential = await db_client.update_credential(
@@ -301,9 +326,7 @@ async def update_credential(
             organization_id=user.selected_organization_id,
             name=request.name,
             description=request.description,
-            credential_type=request.credential_type.value
-            if request.credential_type
-            else None,
+            credential_type=credential_type.value if credential_type else None,
             credential_data=credential_data,
         )
 
