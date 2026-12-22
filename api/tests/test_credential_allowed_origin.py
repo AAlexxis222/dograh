@@ -122,6 +122,29 @@ def test_a_credential_of_type_none_needs_no_origin():
     assert auth_header_for(credential, OTHER) == {}
 
 
+_NO_AUTH_HEADER = [
+    ("bearer_token", ["not", "an", "object"]),
+    ("basic_auth", {"username": "\ud800", "password": SECRET}),
+    ("custom_header", {"header_name": None, "header_value": SECRET}),
+    ("bearer_token", {"token": f"{SECRET}\u2014"}),
+]
+
+
+def _unusable(credential_type, data):
+    if isinstance(data, dict):
+        data = {**data, "allowed_origin": ALLOWED}
+    return SimpleNamespace(
+        name="CRM", credential_type=credential_type, credential_data=data
+    )
+
+
+@pytest.mark.parametrize("credential_type, data", _NO_AUTH_HEADER)
+def test_a_credential_no_header_can_be_built_from_is_refused(credential_type, data):
+    with pytest.raises(CredentialOriginRefused) as caught:
+        auth_header_for(_unusable(credential_type, data), f"{ALLOWED}/x")
+    assert SECRET not in str(caught.value)
+
+
 def test_only_the_origin_check_builds_auth_headers():
     api_dir = Path(__file__).resolve().parents[1]
     users = set()
@@ -167,6 +190,16 @@ async def test_pre_call_fetch_sends_nothing_to_another_origin(monkeypatch, wire)
     (failure,) = failures
     assert failure.code == "pre-call-fetch-credential-origin-refused"
     assert failure.error_owner == "user" and REFUSED in failure.internal_message
+
+
+async def test_pre_call_fetch_sends_nothing_without_its_credential(monkeypatch, wire):
+    module = "api.services.pipecat.pre_call_fetch"
+    _db(monkeypatch, module, _unusable(*_NO_AUTH_HEADER[1]))
+    failures = _failures(monkeypatch, module)
+    assert await _pre_call_fetch(f"{ALLOWED}/ctx") == {}
+    assert wire.requests == []
+    (failure,) = failures
+    assert failure.code == "pre-call-fetch-credential-origin-refused"
 
 
 def _http_tool(url):
@@ -227,6 +260,27 @@ async def test_custom_tool_sends_nothing_to_another_origin(
     assert SECRET not in str(result)
 
 
+@pytest.mark.parametrize("credential_type, data", _NO_AUTH_HEADER)
+async def test_custom_tool_answers_an_error_when_no_auth_header_can_be_built(
+    monkeypatch, wire, credential_type, data
+):
+    module = "api.services.workflow.tools.custom_tool"
+    _db(monkeypatch, module, _unusable(credential_type, data))
+    lines = []
+    sink = logger.add(lines.append, level="ERROR", format="{message}")
+    try:
+        result = await execute_http_tool(
+            _http_tool(f"{ALLOWED}/items"), {}, organization_id=42
+        )
+    finally:
+        logger.remove(sink)
+    assert wire.requests == []
+    assert result["status"] == "error" and result["code"] == REFUSED
+    (line,) = lines
+    assert "'Probe'" in line and f"code={REFUSED}" in line
+    assert SECRET not in line and SECRET not in str(result)
+
+
 @pytest.mark.parametrize("url, applied", [(ALLOWED, True), (OTHER, False)])
 async def test_custom_tool_logs_the_credential_as_applied_only_when_it_is(
     monkeypatch, wire, url, applied
@@ -275,6 +329,15 @@ async def test_transfer_resolver_sends_nothing_to_another_origin(monkeypatch, wi
     _db(monkeypatch, "api.services.workflow.tools.transfer_resolver")
     with pytest.raises(TransferResolutionError) as caught:
         await _resolve_transfer(f"{OTHER}/route")
+    assert caught.value.reason == REFUSED
+    assert wire.requests == []
+
+
+async def test_transfer_resolver_names_a_credential_it_cannot_use(monkeypatch, wire):
+    credential = _unusable(*_NO_AUTH_HEADER[1])
+    _db(monkeypatch, "api.services.workflow.tools.transfer_resolver", credential)
+    with pytest.raises(TransferResolutionError) as caught:
+        await _resolve_transfer(f"{ALLOWED}/route")
     assert caught.value.reason == REFUSED
     assert wire.requests == []
 
