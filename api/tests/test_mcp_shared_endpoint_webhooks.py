@@ -183,9 +183,7 @@ async def test_a_mask_depends_on_a_key_of_the_server():
     stored = _graph(_hook("12", "a", "won"))
     masks = []
     for secret in ("one", "two"):
-        with patch(
-            "api.mcp_server.tools._workflow_projection.OSS_JWT_SECRET", secret
-        ):
+        with patch("api.mcp_server.tools._workflow_projection.OSS_JWT_SECRET", secret):
             masks += _header_values(await _read(stored))
     assert masks[0] != masks[1]
 
@@ -214,11 +212,11 @@ async def test_a_mask_does_not_move_to_another_header_or_endpoint():
 async def test_a_mask_that_no_longer_says_which_value_it_was_is_refused():
     stored = _graph(_hook("12", "a", "won"), _hook("13", "b", "lost"))
 
-    def drop_the_number(hooks):
+    def drop_the_digest(hooks):
         hooks[0]["data"]["custom_headers"][0]["value"] = "****"
         return hooks
 
-    result, writes = await _save_edited(stored, drop_the_number)
+    result, writes = await _save_edited(stored, drop_the_digest)
 
     assert result["error_code"] == "masked_secret_unmatched"
     writes.draft.assert_not_awaited()
@@ -226,7 +224,7 @@ async def test_a_mask_that_no_longer_says_which_value_it_was_is_refused():
 
 @pytest.mark.asyncio
 async def test_a_value_that_ends_like_a_number_is_not_taken_for_another():
-    # The last one is masked as "****#100", what the hundredth "****" would be.
+    # The mask of the last one ends like a mask with a digest.
     values = [*(str(number) for number in range(100)), "deal#100"]
     stored = _graph(*(_hook(str(12 + i), "W", v) for i, v in enumerate(values)))
 

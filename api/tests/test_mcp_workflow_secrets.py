@@ -191,10 +191,11 @@ async def test_read_generates_code_from_a_masked_graph(reader):
         await reader(workflow_id=1)
 
     handed = generate.call_args.args[0]
-    # One mask for two values: each is numbered.
-    assert _header(handed, "crm") == "****1111#1"
-    assert _header(handed, "billing") == "****1111#2"
-    assert _named(handed, "review")["qa_api_key"] == "****2222"
+    crm, billing = _header(handed, "crm"), _header(handed, "billing")
+    assert crm.startswith("****1111#")
+    assert billing.startswith("****1111#")
+    assert crm != billing
+    assert _named(handed, "review")["qa_api_key"].startswith("****2222#")
     assert stored == _stored_graph()
 
 

@@ -39,9 +39,9 @@ async def get_workflow(workflow_id: int) -> dict:
     Output shape:
         {"id": int, "name": str, "status": str, "version": "draft" | "published" | "legacy", "version_number": int | None, "code": "<TS source>"}
 
-    Stored secrets appear masked (`****1234`, or `****1234#2` where a mask
-    repeats): leave a mask exactly as it is, also in a copied node, to keep
-    the stored value, or type the full new value to replace it.
+    Stored secrets appear masked (`****1234#5f0c9a7be312`): leave a mask
+    exactly as it is, also in a copied node, to keep the stored value, or
+    type the full new value to replace it.
     """
     user = await authenticate_mcp_request()
     workflow = await db_client.get_workflow(

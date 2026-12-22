@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from collections import Counter
+import hashlib
+import hmac
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from api.constants import OSS_JWT_SECRET
 from api.db import db_client
 from api.errors.masked_secret import MaskedSecretUnmatched, SecretDestinationChanged
 from api.mcp_server.ts_bridge import generate_code
@@ -13,7 +16,7 @@ from api.services.configuration.masking import (
     contains_masked_key,
     mask_workflow_definition,
 )
-from api.services.configuration.secret_destination import same_destination
+from api.services.configuration.secret_destination import field_at, same_destination
 from api.services.security import secret_surfaces
 from api.services.security.secret_walk import iter_leaves
 
@@ -82,6 +85,19 @@ def _secret_leaves(graph: dict[str, Any] | None) -> Iterator[_SecretLeaf]:
             yield _SecretLeaf(pattern, graph["nodes"][path[1]], container, key)
 
 
+def _mask_name(leaf: _SecretLeaf, mask: str) -> str:
+    """`mask` with a short keyed digest of the stored field, its destination and
+    its value (`****1234#5f0c9a7be312`). The key keeps the digest from telling
+    anything about the value to a reader of the code."""
+    destination = [
+        field_at(leaf.node, name)
+        for name in secret_surfaces.SECRET_DESTINATIONS[leaf.pattern]
+    ]
+    named = json.dumps([leaf.field, destination, leaf.value], default=str)
+    digest = hmac.new(OSS_JWT_SECRET.encode(), named.encode(), hashlib.sha256)
+    return f"{mask}#{digest.hexdigest()[:12]}"
+
+
 def mask_for_code(
     graph: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], dict[str, _SecretLeaf]]:
@@ -89,30 +105,21 @@ def mask_for_code(
     mask stands for.
 
     A mask is the same for every value with its last characters, and the parser
-    renumbers nodes, so neither says which stored field a mask came from. Where
-    a mask repeats in the graph each one therefore gets its position
-    (`****1234#2`): a mask in the code names one stored field and no other."""
+    renumbers nodes, so neither says which stored field a mask came from. Its
+    digest does, and it stays the same when the graph is saved, reordered or
+    extended: code read before a save still names the same values after it."""
     masked = mask_workflow_definition(graph) or {}
-    hidden = [
-        (stored, shown)
-        for stored, shown in zip(
-            _secret_leaves(graph), _secret_leaves(masked), strict=True
-        )
-        if isinstance(stored.value, str)
-        and stored.value
-        and not is_credential_marker(stored.value)
-    ]
-    repeats = Counter(shown.value for _, shown in hidden)
-    seen: Counter[str] = Counter()
     fields: dict[str, _SecretLeaf] = {}
-    for stored, shown in hidden:
-        mask = shown.value
-        # A mask that holds a "#" of its own is numbered too, so that no numbered
-        # mask can be read as another one.
-        if repeats[mask] > 1 or "#" in mask:
-            seen[mask] += 1
-            shown.container[shown.key] = mask = f"{mask}#{seen[mask]}"
-        fields[mask] = stored
+    for stored, shown in zip(
+        _secret_leaves(graph), _secret_leaves(masked), strict=True
+    ):
+        if (
+            isinstance(stored.value, str)
+            and stored.value
+            and not is_credential_marker(stored.value)
+        ):
+            shown.container[shown.key] = name = _mask_name(stored, shown.value)
+            fields[name] = stored
     return masked, fields
 
 
