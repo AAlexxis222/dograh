@@ -29,6 +29,45 @@ _NEW_NODE_DX: float = 400.0
 _NEW_NODE_DY: float = 200.0
 
 
+def pair_nodes(
+    new_wf: dict[str, Any],
+    previous_wf: dict[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    """Return {new node id: previous node} for the nodes of `new_wf`
+    that continue a node of `previous_wf`."""
+    named: dict[tuple[str, str], dict[str, Any]] = {}
+    unnamed: dict[str, list[dict[str, Any]]] = {}
+
+    for n in (previous_wf or {}).get("nodes") or []:
+        t, name = _type_and_name(n)
+        if name:
+            named[(t, name)] = n
+        else:
+            unnamed.setdefault(t, []).append(n)
+
+    pairs: dict[str, dict[str, Any]] = {}
+    unnamed_cursor: dict[str, int] = {}
+
+    for node in new_wf.get("nodes") or []:
+        t, name = _type_and_name(node)
+        previous = named.get((t, name))
+        if previous is None:
+            idx = unnamed_cursor.get(t, 0)
+            queue = unnamed.get(t, [])
+            if idx < len(queue):
+                previous = queue[idx]
+                unnamed_cursor[t] = idx + 1
+        if previous is not None:
+            pairs[node["id"]] = previous
+
+    return pairs
+
+
+def _type_and_name(node: dict[str, Any]) -> tuple[str, str]:
+    name = ((node.get("data") or {}).get("name") or "").strip()
+    return node.get("type") or "", name
+
+
 def reconcile_positions(
     new_wf: dict[str, Any],
     previous_wf: dict[str, Any] | None,
@@ -37,40 +76,11 @@ def reconcile_positions(
     node identity matches, and approximate positions for genuinely new
     nodes. Mutates and returns the same dict (callers typically want
     the mutation)."""
-    if not previous_wf:
-        _place_new_nodes(new_wf)
-        return new_wf
-
-    prev_nodes = previous_wf.get("nodes") or []
-    named_positions: dict[tuple[str, str], dict[str, float]] = {}
-    unnamed_positions: dict[str, list[dict[str, float]]] = {}
-
-    for n in prev_nodes:
-        t = n.get("type") or ""
-        name = ((n.get("data") or {}).get("name") or "").strip()
-        pos = n.get("position") or dict(_DEFAULT_POSITION)
-        if name:
-            named_positions[(t, name)] = pos
-        else:
-            unnamed_positions.setdefault(t, []).append(pos)
-
-    unnamed_cursor: dict[str, int] = {}
-
+    pairs = pair_nodes(new_wf, previous_wf)
     for node in new_wf.get("nodes") or []:
-        t = node.get("type") or ""
-        name = ((node.get("data") or {}).get("name") or "").strip()
-
-        pos: dict[str, float] | None = None
-        if name:
-            pos = named_positions.get((t, name))
-        if pos is None:
-            idx = unnamed_cursor.get(t, 0)
-            positions = unnamed_positions.get(t, [])
-            if idx < len(positions):
-                pos = positions[idx]
-                unnamed_cursor[t] = idx + 1
-        if pos is not None:
-            node["position"] = dict(pos)
+        previous = pairs.get(node["id"])
+        if previous is not None:
+            node["position"] = dict(previous.get("position") or _DEFAULT_POSITION)
 
     _place_new_nodes(new_wf)
     return new_wf
