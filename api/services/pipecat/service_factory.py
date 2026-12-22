@@ -1145,7 +1145,11 @@ def create_tts_service(
     logger.info(
         f"Creating TTS service: provider={user_config.tts.provider}, "
         f"model={user_config.tts.model}"
-        + (f", endpoint={_endpoint_host(dg_base_url)}" if dg_base_url else "")
+        + (
+            f", endpoint={_endpoint_host(dg_base_url)}"
+            if dg_base_url
+            else ""
+        )
     )
 
     # Create function call filter to prevent TTS from speaking function call tags
@@ -1483,9 +1487,7 @@ def create_tts_service(
             {"speech_cache": cache, "organization_id": organization_id} if cache else {}
         )
         # The guard off keeps today's session: the pinned one (and its redirect refusal) only when there is an address.
-        session = (
-            target.aiohttp_session() if target.address else aiohttp.ClientSession()
-        )
+        session = target.aiohttp_session() if target.address else aiohttp.ClientSession()
         return service_type(
             api_key=user_config.tts.api_key,
             group_id=group_id,
