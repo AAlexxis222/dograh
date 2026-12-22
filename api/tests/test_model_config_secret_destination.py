@@ -3,6 +3,7 @@
 
 Spec row: VOZ-AC-B0-31 (b0-marco.md, next to VOZ-AC-B0-16)."""
 
+import copy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -384,3 +385,37 @@ def test_v2_provider_change_keeps_today_s_path():  # R26, regression (D-5): noth
     assert merged.byok.pipeline.stt.api_key == mask_key(
         KEY
     )  # the route's masked-key check refuses it later
+
+
+def test_v1_save_route_names_a_missing_field_without_the_section_values():
+    minimax = {"provider": "minimax", "api_key": KEY}  # group_id has no default
+    stored = {"model_overrides": {"tts": {**minimax, "group_id": "g-1"}}}
+    body = {
+        "workflow_configurations": {
+            "model_overrides": {"tts": {**minimax, "api_key": mask_key(KEY)}}
+        }
+    }
+    with _workflow_route(stored) as db:
+        response = _workflow_client().put("/workflow/33", json=body)
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == "group_id: Field required"
+    db.update_workflow.assert_not_awaited()
+
+
+def test_v2_save_route_names_a_missing_field_without_the_stored_values():
+    override = _byok({"provider": "deepgram", "api_key": KEY}).model_dump(
+        mode="json", exclude_none=True
+    )
+    stored = copy.deepcopy(override)
+    stored["byok"]["pipeline"]["tts"] = {"provider": "minimax", "api_key": TTS_KEY}
+    with _workflow_route({"model_configuration_v2_override": stored}) as db:
+        response = _workflow_client().put(
+            "/workflow/33",
+            json={
+                "workflow_configurations": {"model_configuration_v2_override": override}
+            },
+        )
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail == "byok.pipeline.tts.minimax.group_id: Field required"
+    db.update_workflow.assert_not_awaited()
