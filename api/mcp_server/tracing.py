@@ -33,6 +33,16 @@ _TRACER = trace.get_tracer("dograh.mcp")
 # Langfuse truncates long payloads anyway; cap here to keep span size
 # bounded. Tune up if you find tool outputs consistently clipped.
 _MAX_ATTR_LEN = 8000
+# Arguments holding authored source or definitions, which may carry secrets:
+# only their length is exported.
+_SOURCE_ARGUMENTS = frozenset({"code", "request"})
+
+
+def _exported_input(kwargs: dict[str, Any]) -> dict[str, Any]:
+    return {
+        name: f"<{len(str(value))} chars>" if name in _SOURCE_ARGUMENTS else value
+        for name, value in kwargs.items()
+    }
 
 
 def _safe_json(value: Any) -> str:
@@ -45,10 +55,10 @@ def _safe_json(value: Any) -> str:
 def traced_tool(fn: Callable[..., Awaitable[R]]) -> Callable[..., Awaitable[R]]:
     """Wrap an MCP tool so each invocation produces a span.
 
-    Captures tool name, input kwargs, output, and exceptions. Stacks
-    below `@mcp.tool` so FastMCP sees the wrapped function when
-    introspecting the tool schema (`functools.wraps` preserves the
-    signature the framework reads).
+    Captures tool name, input kwargs (source arguments only as their
+    length), output, and exceptions. Stacks below `@mcp.tool` so FastMCP
+    sees the wrapped function when introspecting the tool schema
+    (`functools.wraps` preserves the signature the framework reads).
     """
 
     @wraps(fn)
@@ -70,7 +80,7 @@ def traced_tool(fn: Callable[..., Awaitable[R]]) -> Callable[..., Awaitable[R]]:
             span.set_attribute("langfuse.trace.name", f"mcp.{fn.__name__}")
             span.set_attribute(
                 "langfuse.observation.input",
-                _safe_json(kwargs)[:_MAX_ATTR_LEN],
+                _safe_json(_exported_input(kwargs))[:_MAX_ATTR_LEN],
             )
             try:
                 result = await fn(*args, **kwargs)

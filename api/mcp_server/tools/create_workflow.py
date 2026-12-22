@@ -28,7 +28,9 @@ from pydantic import ValidationError as PydanticValidationError
 from api.db import db_client
 from api.db.agent_trigger_client import TriggerPathConflictError
 from api.enums import PostHogEvent
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.mcp_server.auth import authenticate_mcp_request
+from api.mcp_server.tools._workflow_projection import restore_masked_secrets
 from api.mcp_server.tracing import traced_tool
 from api.mcp_server.ts_bridge import TsBridgeError, parse_code
 from api.services.posthog_client import capture_event
@@ -92,6 +94,9 @@ async def create_workflow(code: str) -> dict[str, Any]:
       unreachable node, edge to/from the wrong node type).
     - `missing_name` — `new Workflow({ name })` is absent or empty; the
       name is required and there is no prior workflow to fall back to.
+    - `masked_secret_unmatched`: the source holds a masked value
+      (`****1234`); a new workflow has no stored value to keep. Nothing was
+      created; ask the user for the full value.
     - `trigger_path_conflict` — a trigger node's path is already used by
       another workflow in this organization; rename it and resubmit.
     - `bridge_error` — internal/transient; retry once, then surface it.
@@ -151,6 +156,12 @@ async def create_workflow(code: str) -> dict[str, Any]:
             "\n".join(error["message"] for error in tool_name_errors),
             errors=tool_name_errors,
         )
+
+    # A new workflow has no stored secret, so every mask is refused.
+    try:
+        restore_masked_secrets(payload, None)
+    except MaskedSecretUnmatched as e:
+        return _error_result("masked_secret_unmatched", str(e))
 
     # 4. Reject upfront if any trigger path collides with another workflow's
     # trigger in this org so we don't leave an orphan workflow record.
