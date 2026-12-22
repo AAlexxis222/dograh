@@ -32,8 +32,13 @@ So before creating the MCP tool, create a credential in Dograh with:
 
 - **Credential Type**: `Bearer Token`
 - **Token**: the access token issued by your MCP server
+- **Allowed URL**: the URL of your MCP server
 
 Then select that credential on the MCP tool.
+
+<Note>
+A credential is only sent to the scheme, host, and port of its **Allowed URL**. A credential saved before credentials had an Allowed URL is not sent until you save it again: select it and click **Save again**.
+</Note>
 
 <Note>
 If the remote MCP server documentation says to use Bearer auth, choose **Bearer Token** in the credential dialog. Dograh will translate that into the exact `Authorization: Bearer <token>` header on the MCP connection.
