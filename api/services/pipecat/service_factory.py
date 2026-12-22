@@ -37,6 +37,8 @@ from api.services.configuration.options import (
 from api.services.configuration.registry import (
     ATLASCLOUD_API_BASE_URL,
     HOPPER_API_BASE_URL,
+    AzureSpeechSTTConfiguration,
+    AzureSpeechTTSConfiguration,
     ServiceProviders,
 )
 from api.services.pipecat.gemini_json_schema_adapter import (
@@ -1033,7 +1035,9 @@ def create_stt_service(
         plan = tuning_for(tuning, "stt", ServiceProviders.AZURE_SPEECH.value)
         language_code = getattr(user_config.stt, "language", None) or "en-US"
         region = _host_label(
-            getattr(user_config.stt, "region", None) or "eastus", "stt.region"
+            getattr(user_config.stt, "region", None)
+            or AzureSpeechSTTConfiguration.model_fields["region"].default,
+            "stt.region",
         )
         try:
             pipecat_language = PipecatLanguage(language_code)
@@ -1141,11 +1145,7 @@ def create_tts_service(
     logger.info(
         f"Creating TTS service: provider={user_config.tts.provider}, "
         f"model={user_config.tts.model}"
-        + (
-            f", endpoint={_endpoint_host(dg_base_url)}"
-            if dg_base_url
-            else ""
-        )
+        + (f", endpoint={_endpoint_host(dg_base_url)}" if dg_base_url else "")
     )
 
     # Create function call filter to prevent TTS from speaking function call tags
@@ -1483,7 +1483,9 @@ def create_tts_service(
             {"speech_cache": cache, "organization_id": organization_id} if cache else {}
         )
         # The guard off keeps today's session: the pinned one (and its redirect refusal) only when there is an address.
-        session = target.aiohttp_session() if target.address else aiohttp.ClientSession()
+        session = (
+            target.aiohttp_session() if target.address else aiohttp.ClientSession()
+        )
         return service_type(
             api_key=user_config.tts.api_key,
             group_id=group_id,
@@ -1505,7 +1507,9 @@ def create_tts_service(
         )
     elif user_config.tts.provider == ServiceProviders.AZURE_SPEECH.value:
         region = _host_label(
-            getattr(user_config.tts, "region", None) or "eastus", "tts.region"
+            getattr(user_config.tts, "region", None)
+            or AzureSpeechTTSConfiguration.model_fields["region"].default,
+            "tts.region",
         )
         voice = getattr(user_config.tts, "voice", None) or "en-US-AriaNeural"
         language = getattr(user_config.tts, "language", None) or "en-US"
