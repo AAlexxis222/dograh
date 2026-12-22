@@ -6,7 +6,7 @@ Spec row: VOZ-AC-B0-31 (b0-marco.md, next to VOZ-AC-B0-16)."""
 import json
 from secrets import token_hex
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 from loguru import logger
@@ -473,16 +473,8 @@ def test_run_time_override_with_its_own_key_and_destination_goes_there(case):
 def test_v1_save_route_refuses_an_own_key_that_would_take_the_org_destination(case):
     section, org_section, override, _, field = OWN_SECRET_CASES[case]
     body = {"workflow_configurations": {"model_overrides": {section: override}}}
-    resolved = ResolvedAIModelConfiguration(
-        effective=_organization(section, org_section), source="organization_v2"
-    )
-    with (
-        _workflow_route({}) as db,
-        patch(
-            "api.routes.workflow.get_resolved_ai_model_configuration",
-            AsyncMock(return_value=resolved),
-        ),
-    ):
+    organization = _organization(section, org_section)
+    with _workflow_route({}, organization=organization) as db:
         response = _workflow_client().put("/workflow/33", json=body)
     assert response.status_code == 422, response.text
     assert response.json()["error"]["where"] == f"model_overrides:{section}.{field}"
@@ -547,16 +539,8 @@ def test_v1_save_route_refuses_a_masked_own_key_once_the_org_has_moved():
             }
         }
     }
-    resolved = ResolvedAIModelConfiguration(
-        effective=_organization(section, org_section), source="organization_v2"
-    )
-    with (
-        _workflow_route(stored) as db,
-        patch(
-            "api.routes.workflow.get_resolved_ai_model_configuration",
-            AsyncMock(return_value=resolved),
-        ),
-    ):
+    organization = _organization(section, org_section)
+    with _workflow_route(stored, organization=organization) as db:
         response = _workflow_client().put("/workflow/33", json=body)
     assert response.status_code == 422, response.text
     assert response.json()["error"]["where"] == "model_overrides:stt.api_key"
