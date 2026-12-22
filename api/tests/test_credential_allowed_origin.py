@@ -328,23 +328,25 @@ async def test_mcp_refresh_names_the_refused_origin(monkeypatch):
     assert server.requests == []
 
 
-def _delivery_db(monkeypatch, endpoint_url, custom_headers=None):
-    delivery = SimpleNamespace(
-        id=1,
-        delivery_uuid="uuid-1",
-        workflow_run_id=9,
-        organization_id=7,
-        webhook_name="Final Webhook",
-        endpoint_url=endpoint_url,
-        http_method="POST",
-        payload={"event": "call_done"},
-        custom_headers=custom_headers,
-        credential_uuid="cred",
-        attempt_count=0,
-        max_attempts=5,
-    )
-    db = _db(monkeypatch, "api.tasks.webhook_delivery")
-    db.claim_webhook_delivery = AsyncMock(return_value=delivery)
+def _delivery_db(monkeypatch, endpoint_url, credential=None, **changes):
+    delivery = {
+        "id": 1,
+        "delivery_uuid": "uuid-1",
+        "workflow_run_id": 9,
+        "organization_id": 7,
+        "webhook_name": "Final Webhook",
+        "endpoint_url": endpoint_url,
+        "http_method": "POST",
+        "payload": {"event": "call_done"},
+        "custom_headers": None,
+        "credential_uuid": "cred",
+        "attempt_count": 0,
+        "max_attempts": 5,
+        **changes,
+    }
+    db = _db(monkeypatch, "api.tasks.webhook_delivery", credential)
+    monkeypatch.setattr("api.tasks.webhook_delivery._enqueue_delivery", AsyncMock())
+    db.claim_webhook_delivery = AsyncMock(return_value=SimpleNamespace(**delivery))
     db.mark_webhook_delivery_succeeded = AsyncMock()
     db.schedule_webhook_delivery_retry = AsyncMock()
     db.mark_webhook_delivery_dead_letter = AsyncMock()
@@ -359,8 +361,40 @@ async def test_webhook_sends_the_header_to_the_allowed_origin(monkeypatch, wire)
     db.mark_webhook_delivery_succeeded.assert_awaited_once()
 
 
-async def test_webhook_to_another_origin_is_parked_without_a_request(monkeypatch, wire):
-    db = _delivery_db(monkeypatch, f"{OTHER}/hook")
+@pytest.mark.parametrize(
+    "endpoint, credential",
+    [(OTHER, _credential()), (ALLOWED, _credential(allowed_origin=None))],
+)
+async def test_webhook_with_a_refused_credential_is_retried_without_a_request(
+    monkeypatch, wire, endpoint, credential
+):
+    db = _delivery_db(monkeypatch, f"{endpoint}/hook", credential)
+    failures = _failures(monkeypatch, "api.tasks.webhook_delivery")
+    await deliver_webhook({}, 1)
+    assert wire.requests == [] and failures == []
+    db.schedule_webhook_delivery_retry.assert_awaited_once()
+    assert REFUSED in db.schedule_webhook_delivery_retry.call_args.kwargs["last_error"]
+    db.mark_webhook_delivery_dead_letter.assert_not_called()
+
+
+async def test_webhook_is_sent_once_its_credential_is_saved_again(monkeypatch, wire):
+    saved_before = _credential(allowed_origin=None)
+    db = _delivery_db(monkeypatch, f"{ALLOWED}/hook", saved_before)
+    await deliver_webhook({}, 1)
+    assert wire.requests == []
+    db.get_credential_by_uuid.return_value = _credential()
+    db.claim_webhook_delivery.return_value.attempt_count = 1
+    await deliver_webhook({}, 1)
+    (request,) = wire.requests
+    assert request.headers["authorization"] == HEADER
+    db.mark_webhook_delivery_succeeded.assert_awaited_once()
+    db.mark_webhook_delivery_dead_letter.assert_not_called()
+
+
+async def test_webhook_to_another_origin_is_parked_after_the_last_attempt(
+    monkeypatch, wire
+):
+    db = _delivery_db(monkeypatch, f"{OTHER}/hook", attempt_count=4)
     failures = _failures(monkeypatch, "api.tasks.webhook_delivery")
     await deliver_webhook({}, 1)
     assert wire.requests == []
