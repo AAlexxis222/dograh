@@ -204,6 +204,23 @@ def test_a_merge_takes_each_stored_value_once_whichever_mask_names_it():
         merge_workflow_api_keys(incoming, stored)
 
 
+def test_a_merge_gives_values_with_one_mask_back_in_their_order():
+    values = [f"token-{uuid4().hex}-1111", f"token-{uuid4().hex}-1111"]
+    stored = _graph(_hook("12", "Webhook", ""))
+    stored["nodes"][2]["data"]["custom_headers"] = [
+        {"key": "X-Event", "value": value} for value in values
+    ]
+    incoming = mask_workflow_definition(stored)
+    headers = incoming["nodes"][2]["data"]["custom_headers"]
+    assert headers[0] == headers[1]
+    merged = merge_workflow_api_keys(copy.deepcopy(incoming), stored)
+    assert merged == stored
+
+    # The first one in the previous shape of the mask: the second still finds its own.
+    headers[0]["value"] = "*" * (len(values[0]) - 4) + "1111"
+    assert merge_workflow_api_keys(incoming, stored) == stored
+
+
 def test_a_merge_lets_a_webhook_with_an_empty_header_move():
     stored = _graph(_hook("12", "Webhook", ""))
     incoming = copy.deepcopy(stored)
