@@ -29,8 +29,8 @@ from api.services.configuration.masking import (
 from api.services.posthog_client import capture_event
 from api.services.security.credential_origin import (
     CredentialOriginRefused,
-    auth_header_for,
     has_templated_origin,
+    require_allowed_origin,
 )
 from api.services.security.egress_guard import ToolUrlBlocked
 from api.services.workflow.mcp_tool_session import discover_mcp_tools
@@ -104,7 +104,7 @@ def _refuse_urls_outside_credential_origin(
         if not url or has_templated_origin(url):
             continue
         try:
-            auth_header_for(credential, url)
+            require_allowed_origin(credential, url)
         except CredentialOriginRefused as e:
             raise ToolManagementError(e.code, str(e)) from e
 

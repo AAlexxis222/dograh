@@ -83,19 +83,26 @@ def with_allowed_origin(data: Mapping[str, Any], origin: str | None) -> dict[str
     return stored
 
 
-def auth_header_for(credential: "ExternalCredentialModel", url: str) -> dict[str, str]:
-    """The auth header of *credential* for a request to *url*.
+def require_allowed_origin(credential: "ExternalCredentialModel", url: str) -> None:
+    """Raise ``CredentialOriginRefused`` unless *url* has the allowed origin of *credential*.
 
-    Raises ``CredentialOriginRefused`` unless *url* has the credential's allowed origin. A credential of type
-    ``none`` has no header and needs no origin."""
-    if credential.credential_type != WebhookCredentialType.NONE.value:
-        origin = allowed_origin_of(credential)
-        if not origin:
-            raise CredentialOriginRefused(url, "the credential has no allowed origin")
-        if not same_url_origin(origin, url):
-            raise CredentialOriginRefused(
-                url, "this is not the origin the credential was saved for"
-            )
+    A credential of type ``none`` has no secret and needs no origin."""
+    if credential.credential_type == WebhookCredentialType.NONE.value:
+        return
+    origin = allowed_origin_of(credential)
+    if not origin:
+        raise CredentialOriginRefused(url, "the credential has no allowed origin")
+    if not same_url_origin(origin, url):
+        raise CredentialOriginRefused(
+            url, "this is not the origin the credential was saved for"
+        )
+
+
+def auth_header_for(credential: "ExternalCredentialModel", url: str) -> dict[str, str]:
+    """The auth header of *credential* for a request to *url*, empty for one of type ``none``.
+
+    Raises ``CredentialOriginRefused`` when the credential may not be sent to *url*."""
+    require_allowed_origin(credential, url)
     return build_auth_header(credential)
 
 
