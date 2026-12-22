@@ -9,6 +9,7 @@ The TypeScript bridge is stubbed on both sides, so these tests need no node.
 
 from __future__ import annotations
 
+import copy
 import json
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -239,6 +240,98 @@ async def test_save_keeps_the_secret_of_a_renamed_only_webhook():
 
     assert result["saved"] is True, result
     assert _header(_saved_graph(writes), "sales") == CRM_CANARY
+
+
+# The endpoint names the webhook in the next test: every stored one is called "Webhook".
+VALUE_AT = {
+    "https://crm.example.com/hook": CRM_CANARY,
+    "https://billing.example.com/hook": BILLING_CANARY,
+    "https://added.example.com/hook": _canary("4444"),
+}
+
+
+def _same_named_webhook(node_id: str, host: str) -> dict:
+    node = _webhook(node_id, host, VALUE_AT[f"https://{host}.example.com/hook"])
+    node["data"]["name"] = "Webhook"
+    return node
+
+
+def _delete_first(webhooks: list[dict]) -> None:
+    del webhooks[0]
+
+
+def _swap(webhooks: list[dict]) -> None:
+    webhooks.reverse()
+
+
+def _insert_before(webhooks: list[dict]) -> None:
+    webhooks.insert(0, _same_named_webhook("9", "added"))
+
+
+def _rename_both(webhooks: list[dict]) -> None:
+    for node, name in zip(webhooks, ("sales", "invoices"), strict=True):
+        node["data"]["name"] = name
+
+
+def _copy_first(webhooks: list[dict]) -> None:
+    webhooks.append({**copy.deepcopy(webhooks[0]), "id": "9"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "edit", [_delete_first, _swap, _insert_before, _rename_both, _copy_first]
+)
+async def test_save_keeps_the_secrets_of_same_named_webhooks(edit):
+    stored = _graph(
+        _same_named_webhook("12", "crm"), _same_named_webhook("13", "billing")
+    )
+    payload = _as_resubmitted(stored)
+    billing, crm, *others = payload["nodes"]
+    webhooks = [crm, billing]
+    edit(webhooks)
+    payload["nodes"] = [*others, *webhooks]
+    endpoints = [node["data"]["endpoint_url"] for node in webhooks]
+
+    result, writes = await _save(stored, payload)
+
+    assert result["saved"] is True, result
+    saved = [n["data"] for n in _saved_graph(writes)["nodes"] if n["type"] == "webhook"]
+    assert [(d["endpoint_url"], d["custom_headers"][0]["value"]) for d in saved] == [
+        (endpoint, VALUE_AT[endpoint]) for endpoint in endpoints
+    ]
+
+
+@pytest.mark.asyncio
+async def test_save_prefers_the_stored_node_of_the_same_name():
+    stored = _graph(
+        _webhook("12", "crm", CRM_CANARY), _webhook("13", "billing", BILLING_CANARY)
+    )
+    for name in ("crm", "billing"):
+        _named(stored, name)["endpoint_url"] = "https://shared.example.com/hook"
+
+    result, writes = await _save(stored, _as_resubmitted(stored))
+
+    assert result["saved"] is True, result
+    assert _header(_saved_graph(writes), "crm") == CRM_CANARY
+    assert _header(_saved_graph(writes), "billing") == BILLING_CANARY
+
+
+@pytest.mark.asyncio
+async def test_save_takes_all_the_secrets_of_a_node_from_one_stored_node():
+    # The first stored node fits only the first of the two masks.
+    stored = _graph(_webhook("12", "crm", CRM_CANARY), _webhook("13", "crm", ""))
+    headers = [
+        {"key": "Authorization", "value": BILLING_CANARY},
+        {"key": "X-Key", "value": QA_CANARY},
+    ]
+    stored["nodes"][3]["data"]["custom_headers"] = headers
+    payload = _as_resubmitted(stored)
+    del payload["nodes"][1]
+
+    result, writes = await _save(stored, payload)
+
+    assert result["saved"] is True, result
+    assert _named(_saved_graph(writes), "crm")["custom_headers"] == headers
 
 
 @pytest.mark.asyncio
