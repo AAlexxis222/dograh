@@ -97,11 +97,15 @@ def _credential_uuids_from_definition(definition: dict[str, Any]) -> list[str]:
 def _refuse_urls_outside_credential_origin(
     definition: dict[str, Any], credentials: dict[str, Any]
 ) -> None:
-    """Refuse a URL the definition would send a credential to outside its allowed origin."""
+    """Refuse a URL the definition would send a credential to outside its allowed origin.
+
+    An HTTP tool renders its URL during the call, so a host it takes from a template is checked then. The URL
+    of a transfer resolver or an MCP server is sent as it is written."""
+    renders_url = definition.get("type") == ToolCategory.HTTP_API.value
     for block in _credential_blocks(definition):
         credential = credentials[block["credential_uuid"]]
         url = block.get("url")
-        if not url or has_templated_origin(url):
+        if not url or (renders_url and has_templated_origin(url)):
             continue
         try:
             require_allowed_origin(credential, url)
