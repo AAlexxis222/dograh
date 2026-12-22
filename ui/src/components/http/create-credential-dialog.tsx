@@ -75,11 +75,12 @@ export function CreateCredentialDialog({
     const [description, setDescription] = useState("");
     const [credentialType, setCredentialType] = useState<WebhookCredentialType>("bearer_token");
     const [credentialData, setCredentialData] = useState<Record<string, string>>({});
+    const [allowedOrigin, setAllowedOrigin] = useState("");
     const [isCreating, setIsCreating] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
     const handleCreate = async () => {
-        if (!name.trim()) return;
+        if (!name.trim() || !allowedOrigin.trim()) return;
 
         setIsCreating(true);
         setError(null);
@@ -93,6 +94,7 @@ export function CreateCredentialDialog({
                     description: description || undefined,
                     credential_type: credentialType,
                     credential_data: credentialData,
+                    allowed_origin: allowedOrigin,
                 },
             });
 
@@ -124,6 +126,7 @@ export function CreateCredentialDialog({
         setDescription("");
         setCredentialType("bearer_token");
         setCredentialData({});
+        setAllowedOrigin("");
         setError(null);
     };
 
@@ -212,6 +215,19 @@ export function CreateCredentialDialog({
                             />
                         </div>
                     ))}
+
+                    <div className="grid gap-2">
+                        <Label htmlFor="cred-allowed-origin">Allowed URL *</Label>
+                        <Input
+                            id="cred-allowed-origin"
+                            value={allowedOrigin}
+                            onChange={(e) => setAllowedOrigin(e.target.value)}
+                            placeholder="https://api.example.com"
+                        />
+                        <p className="text-xs text-muted-foreground">
+                            The credential is only sent to this scheme, host and port.
+                        </p>
+                    </div>
                 </div>
 
                 <DialogFooter>
@@ -224,7 +240,7 @@ export function CreateCredentialDialog({
                     </Button>
                     <Button
                         onClick={handleCreate}
-                        disabled={!name.trim() || isCreating}
+                        disabled={!name.trim() || !allowedOrigin.trim() || isCreating}
                     >
                         {isCreating ? (
                             <>
