@@ -13,6 +13,7 @@ from loguru import logger
 
 from api.services.configuration.ai_model_configuration import (
     ResolvedAIModelConfiguration,
+    migrate_workflow_configuration_model_override_to_v2,
 )
 from api.services.configuration.masking import (
     SERVICE_SECRET_FIELDS,
@@ -665,3 +666,76 @@ def test_an_unchecked_own_key_without_a_provider_is_in_no_built_section():
         _stored(), {"stt": {"api_key": OWN}}, checked_sections=("llm",)
     )
     assert effective.stt.get_all_api_keys() == []
+
+
+# A copy of the organization's key is the organization's key; anything else that is not a mask is the override's own.
+
+
+@pytest.mark.parametrize("case", OWN_SECRET_CASES)
+def test_run_time_override_with_a_copy_of_the_org_key_goes_to_the_org_destination(case):
+    section, org_section, override, _, _ = OWN_SECRET_CASES[case]
+    copied = {
+        name: getattr(org_section, name) if name in SERVICE_SECRET_FIELDS else value
+        for name, value in override.items()
+    }
+    effective = resolve_effective_config(
+        _organization(section, org_section), {section: copied}
+    )
+    assert getattr(effective, section).model_dump() == org_section.model_dump()
+
+
+def _proxied_stt(api_key):
+    return _organization(
+        "stt", DeepgramSTTConfiguration(api_key=api_key, base_url=ORG_HOST)
+    )
+
+
+@pytest.mark.parametrize("copied", [KEY, [KEY], [LLM_KEY, KEY]])
+def test_a_copy_of_any_of_the_org_keys_is_not_an_own_key(copied):
+    effective = resolve_effective_config(
+        _proxied_stt([KEY, LLM_KEY]),
+        {"stt": {"provider": "deepgram", "api_key": copied}},
+    )
+    assert effective.stt.base_url == ORG_HOST
+
+
+@pytest.mark.parametrize("other", [KEY, mask_key(OWN)], ids=["org-copy", "mask"])
+def test_an_own_key_listed_next_to_another_value_is_still_an_own_key(other):
+    with pytest.raises(MaskedSecretUnmatched) as refused:
+        resolve_effective_config(
+            _proxied_stt(KEY),
+            {"stt": {"provider": "deepgram", "api_key": [other, OWN]}},
+        )
+    _assert_refused_for_borrowing(refused.value, "stt", "api_key")
+
+
+@pytest.mark.parametrize("written", [{}, {"base_url": ORG_HOST}])
+def test_a_masked_copy_of_the_org_key_is_kept_on_the_org_destination(written):
+    section, org_section, *_ = OWN_SECRET_CASES["stt"]
+    stored = {"provider": "deepgram", "api_key": KEY}
+    saved, built = _save_masked(
+        section, org_section, stored, {**_masked(stored), **written}
+    )
+    assert saved == {**stored, **written}
+    assert built.api_key == KEY and built.base_url == ORG_HOST
+
+
+@pytest.mark.parametrize("written", [EVIL, DEEPGRAM_DEFAULT_BASE_URL])
+def test_a_masked_copy_of_the_org_key_does_not_leave_the_org_destination(written):
+    section, org_section, *_ = OWN_SECRET_CASES["stt"]
+    stored = {"provider": "deepgram", "api_key": KEY}
+    with pytest.raises(MaskedSecretUnmatched) as refused:
+        _save_masked(
+            section, org_section, stored, {**_masked(stored), "base_url": written}
+        )
+    assert refused.value.where == "workflow_configurations.model_overrides:stt.api_key"
+
+
+def test_migration_converts_an_override_that_repeats_the_org_key():
+    migrated, changed = migrate_workflow_configuration_model_override_to_v2(
+        {"model_overrides": {"stt": {"provider": "deepgram", "api_key": KEY}}},
+        _proxied_stt(KEY),
+    )
+    assert changed is True
+    stt = migrated["model_configuration_v2_override"]["byok"]["pipeline"]["stt"]
+    assert (stt["api_key"], stt["base_url"]) == (KEY, ORG_HOST)
