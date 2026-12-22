@@ -478,9 +478,10 @@ def test_own_aws_keys_keep_the_session_token_typed_with_them(save):
 
 
 @pytest.mark.parametrize("save", [_save_nova_v2, _save_nova_user])
-def test_a_masked_session_token_is_kept_next_to_own_aws_keys(save):
-    saved = save({**OWN_AWS_KEYS, "aws_session_token": mask_key(TTS_KEY)})
-    assert saved.aws_session_token == TTS_KEY
+def test_own_aws_keys_do_not_bring_back_a_masked_session_token(save):
+    masked = mask_key(TTS_KEY)
+    saved = save({**OWN_AWS_KEYS, "aws_session_token": masked})
+    assert saved.aws_session_token == masked  # the route's masked-key check refuses it
 
 
 @pytest.mark.parametrize("save", [_save_nova_v2, _save_nova_user])
