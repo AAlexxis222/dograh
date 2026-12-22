@@ -317,6 +317,32 @@ async def test_save_prefers_the_stored_node_of_the_same_name():
     assert _header(_saved_graph(writes), "billing") == BILLING_CANARY
 
 
+def _keep(webhooks: list[dict]) -> None:
+    pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edit", [_keep, _insert_before])
+async def test_save_keeps_the_secrets_of_webhooks_only_their_values_tell_apart(edit):
+    stored = _graph(
+        _same_named_webhook("12", "crm"), _same_named_webhook("13", "billing")
+    )
+    for node in stored["nodes"][2:]:
+        node["data"]["endpoint_url"] = "https://shared.example.com/hook"
+    payload = mask_workflow_definition(stored)
+    webhooks = payload["nodes"][2:]
+    edit(webhooks)
+    payload["nodes"][2:] = webhooks
+
+    result, writes = await _save(stored, payload)
+
+    assert result["saved"] is True, result
+    assert [
+        node["data"]["custom_headers"][0]["value"]
+        for node in _saved_graph(writes)["nodes"][-2:]
+    ] == [CRM_CANARY, BILLING_CANARY]
+
+
 @pytest.mark.asyncio
 async def test_save_reports_the_refusal_of_the_stored_node_of_the_same_name():
     stored = _graph(
