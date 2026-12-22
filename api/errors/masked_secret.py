@@ -17,6 +17,11 @@ RUN_TIME_DESTINATION_CHANGED = "the workflow override points this service at ano
 RUN_TIME_DESTINATION_CHANGED_HINT = (
     "set the key in the workflow override, or remove its destination change"
 )
+# At run time a workflow override with its own key is not sent to the destination the organization names.
+RUN_TIME_DESTINATION_BORROWED = "the workflow override has its own key but takes the destination from the organization"
+RUN_TIME_DESTINATION_BORROWED_HINT = (
+    "set the destination in the workflow override, or remove its key"
+)
 
 
 class MaskedSecretUnmatched(Exception):

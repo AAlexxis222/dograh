@@ -6,8 +6,11 @@ from collections.abc import Collection, Mapping
 from typing import Any
 
 from api.errors.masked_secret import (
+    RUN_TIME_DESTINATION_BORROWED,
+    RUN_TIME_DESTINATION_BORROWED_HINT,
     RUN_TIME_DESTINATION_CHANGED,
     RUN_TIME_DESTINATION_CHANGED_HINT,
+    SecretDestinationChanged,
 )
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.masking import (
@@ -63,6 +66,26 @@ def _without_inherited_secrets(section: Any, override: Mapping[str, Any]) -> Any
     )
 
 
+def _secret_taking_the_global_destination(
+    section_key: str, merged: Any, override: Mapping[str, Any]
+) -> str | None:
+    """The first secret *override* brings, when *merged* (the override over the organization's section) goes to
+    another destination than the override alone names (its fields, or its provider's registry defaults); None when
+    both name the same one or the override brings no secret."""
+    own = next((field for field in SERVICE_SECRET_FIELDS if override.get(field)), None)
+    if own is None:
+        return None
+    # A key the section does not declare is not part of the merged section either.
+    alone = {
+        name: value
+        for name, value in override.items()
+        if name in type(merged).model_fields
+    }
+    if same_service_destination(section_key, merged.model_dump(), alone):
+        return None
+    return own
+
+
 def _lay_over_global_section(
     section_key: str, base: Any, override: Mapping[str, Any], *, checked: bool
 ) -> Any:
@@ -70,7 +93,11 @@ def _lay_over_global_section(
     ``resolve_effective_config``; *checked* is whether the caller sends a key from this section."""
     merged = base.model_copy(update=override)
     base_values = base.model_dump()
+    borrowing = _secret_taking_the_global_destination(section_key, merged, override)
     if not checked:
+        if borrowing:
+            # Not even the secret the override brings may go there: the section keeps none.
+            return _without_inherited_secrets(merged, {})
         if not same_service_destination(section_key, merged.model_dump(), base_values):
             merged = _without_inherited_secrets(merged, override)
         return merged
@@ -86,6 +113,12 @@ def _lay_over_global_section(
         hint=RUN_TIME_DESTINATION_CHANGED_HINT,
         destination_documents=(merged.model_dump(), base_values),
     )
+    if borrowing:
+        raise SecretDestinationChanged(
+            f"model_overrides:{section_key}.{borrowing}",
+            reason=RUN_TIME_DESTINATION_BORROWED,
+            hint=RUN_TIME_DESTINATION_BORROWED_HINT,
+        )
     return merged
 
 
@@ -101,10 +134,12 @@ def resolve_effective_config(
     - For each section (llm, tts, stt, realtime), if the override contains that key:
       - If the global section is None, construct a new config from the override.
       - If the provider changes, construct a new config from the override.
-      - Otherwise, merge override fields onto the existing config (model_copy), unless that would send
-        a secret the override does not bring to another destination: for a section in *checked_sections*
-        (None: every section) that raises SecretDestinationChanged; any other section, one the caller sends
-        no key from, keeps no secret the override does not bring.
+      - Otherwise, merge override fields onto the existing config (model_copy). A secret and its
+        destination come from the same side: the merge may not send a secret the override does not bring to
+        another destination, nor a secret the override brings to a destination it does not name itself. For a
+        section in *checked_sections* (None: every section) either raises SecretDestinationChanged; any other
+        section, one the caller sends no key from, keeps no secret that would break the rule (in the second
+        case, none at all).
     - is_realtime is a simple boolean override.
     - Sections not in the override are inherited from global unchanged.
     - The original user_config is never mutated.
