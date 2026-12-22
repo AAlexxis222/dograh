@@ -316,6 +316,46 @@ def _url_rejection(error: ToolUrlBlocked) -> dict[str, Any]:
     }
 
 
+async def _credential_headers(
+    tool: Any, credential_uuid: str, organization_id: int
+) -> dict[str, str]:
+    """The auth header of the tool's credential; empty, with the failure logged, when
+    it cannot be read."""
+    try:
+        credential = await db_client.get_credential_by_uuid(
+            credential_uuid, organization_id
+        )
+        if credential:
+            logger.debug(f"Applied credential '{credential.name}' to tool request")
+            return build_auth_header(credential)
+        log_failure(
+            DograhFailure(
+                source=ErrorSource.TOOL,
+                type=ErrorType.CONFIG_ERROR,
+                code="custom-http-credential-not-found",
+                internal_message=f"Credential not found for custom tool '{tool.name}'",
+                external_message="The credential configured for this tool no longer exists.",
+                provider="custom-http",
+                error_owner="user",
+                retryable=False,
+            ),
+            organization_id=organization_id,
+            tool_name=tool.name,
+        )
+    except Exception as e:
+        log_failure(
+            classify_exception(
+                e,
+                source=ErrorSource.TOOL,
+                provider="custom-http",
+                error_owner="user",
+            ),
+            organization_id=organization_id,
+            tool_name=tool.name,
+        )
+    return {}
+
+
 async def execute_http_tool(
     tool: Any,
     arguments: dict[str, Any],
@@ -358,39 +398,9 @@ async def execute_http_tool(
     # Add the auth header if a credential is configured.
     credential_uuid = config.get("credential_uuid")
     if credential_uuid and organization_id:
-        try:
-            credential = await db_client.get_credential_by_uuid(
-                credential_uuid, organization_id
-            )
-            if credential:
-                headers.update(build_auth_header(credential))
-                logger.debug(f"Applied credential '{credential.name}' to tool request")
-            else:
-                log_failure(
-                    DograhFailure(
-                        source=ErrorSource.TOOL,
-                        type=ErrorType.CONFIG_ERROR,
-                        code="custom-http-credential-not-found",
-                        internal_message=f"Credential not found for custom tool '{tool.name}'",
-                        external_message="The credential configured for this tool no longer exists.",
-                        provider="custom-http",
-                        error_owner="user",
-                        retryable=False,
-                    ),
-                    organization_id=organization_id,
-                    tool_name=tool.name,
-                )
-        except Exception as e:
-            log_failure(
-                classify_exception(
-                    e,
-                    source=ErrorSource.TOOL,
-                    provider="custom-http",
-                    error_owner="user",
-                ),
-                organization_id=organization_id,
-                tool_name=tool.name,
-            )
+        headers.update(
+            await _credential_headers(tool, credential_uuid, organization_id)
+        )
 
     if form_encoded:
         # The body format owns the Content-Type. A JSON one kept in the tool's
