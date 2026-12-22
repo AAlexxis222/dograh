@@ -1,7 +1,7 @@
 """API routes for managing webhook credentials."""
 
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -58,6 +58,15 @@ class CredentialResponse(BaseModel):
         from_attributes = True
 
 
+def _refuse_host_header(header_name: Any) -> None:
+    """The URL, whose origin is checked, is the only thing that names the host of a request."""
+    if isinstance(header_name, str) and header_name.strip().lower() == "host":
+        raise HTTPException(
+            status_code=422,
+            detail="header_name cannot be Host: the URL names the host of the request",
+        )
+
+
 def validate_credential_data(
     credential_type: WebhookCredentialType, credential_data: dict
 ) -> None:
@@ -80,6 +89,7 @@ def validate_credential_data(
                 status_code=400,
                 detail="API Key credential requires 'header_name' and 'api_key' fields",
             )
+        _refuse_host_header(credential_data["header_name"])
 
     elif credential_type == WebhookCredentialType.BEARER_TOKEN:
         if "token" not in credential_data:
@@ -104,6 +114,7 @@ def validate_credential_data(
                 status_code=400,
                 detail="Custom Header credential requires 'header_name' and 'header_value' fields",
             )
+        _refuse_host_header(credential_data["header_name"])
 
 
 def _data_with_allowed_origin(
