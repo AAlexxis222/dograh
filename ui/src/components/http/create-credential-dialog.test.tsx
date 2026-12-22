@@ -1,0 +1,129 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { CreateCredentialDialog } from "./create-credential-dialog";
+
+const mocks = vi.hoisted(() => ({
+    createCredential: vi.fn(),
+}));
+
+vi.mock("@/client", () => ({
+    createCredentialApiV1CredentialsPost: mocks.createCredential,
+}));
+
+// The dialog and the select each trap the focus, and in jsdom they take it from each other without end.
+vi.mock("@/components/ui/dialog", () => ({
+    Dialog: ({ open, children }: { open: boolean; children: ReactNode }) =>
+        open ? <div role="dialog">{children}</div> : null,
+    DialogContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+    DialogDescription: ({ children }: { children: ReactNode }) => <p>{children}</p>,
+    DialogFooter: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+    DialogHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+    DialogTitle: ({ children }: { children: ReactNode }) => <h2>{children}</h2>,
+}));
+
+vi.mock("@/lib/auth", () => ({
+    useAuth: () => ({ getAccessToken: async () => "access-token" }),
+}));
+
+const saved = {
+    uuid: "cred-1",
+    name: "CRM key",
+    description: null,
+    credential_type: "bearer_token",
+    allowed_origin: "https://api.example.com",
+    created_at: "2026-12-22T00:00:00Z",
+    updated_at: null,
+};
+
+function type(label: string, value: string) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+}
+
+function button(name: string): HTMLButtonElement {
+    return screen.getByRole("button", { name });
+}
+
+async function chooseType(name: string) {
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("option", { name }));
+}
+
+beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+    mocks.createCredential.mockReset();
+    mocks.createCredential.mockResolvedValue({ data: saved });
+});
+
+describe("CreateCredentialDialog creating a credential", () => {
+    it("stays disabled until it has a name and an allowed URL", () => {
+        render(<CreateCredentialDialog open onOpenChange={vi.fn()} />);
+
+        type("Name *", "CRM key");
+        type("Token", "secret");
+        expect(button("Create").disabled).toBe(true);
+
+        type("Allowed URL *", "   ");
+        expect(button("Create").disabled).toBe(true);
+
+        type("Allowed URL *", "https://api.example.com");
+        expect(button("Create").disabled).toBe(false);
+    });
+
+    it.each([
+        ["Bearer Token", "bearer_token", { Token: "secret" }, { token: "secret" }],
+        [
+            "API Key",
+            "api_key",
+            { "Header Name": "X-API-Key", "API Key": "secret" },
+            { header_name: "X-API-Key", api_key: "secret" },
+        ],
+        [
+            "Basic Auth",
+            "basic_auth",
+            { Username: "ana", Password: "secret" },
+            { username: "ana", password: "secret" },
+        ],
+        [
+            "Custom Header",
+            "custom_header",
+            { "Header Name": "X-Custom", "Header Value": "secret" },
+            { header_name: "X-Custom", header_value: "secret" },
+        ],
+    ])("sends the secret of a %s and its allowed URL", async (typeName, credentialType, typed, credentialData) => {
+        const onOpenChange = vi.fn();
+        render(<CreateCredentialDialog open onOpenChange={onOpenChange} />);
+
+        type("Name *", "CRM key");
+        await chooseType(typeName);
+        for (const [label, value] of Object.entries(typed)) type(label, value);
+        type("Allowed URL *", "https://api.example.com/v1");
+        fireEvent.click(button("Create"));
+
+        await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+        expect(mocks.createCredential).toHaveBeenCalledExactlyOnceWith({
+            headers: { Authorization: "Bearer access-token" },
+            body: {
+                name: "CRM key",
+                description: undefined,
+                credential_type: credentialType,
+                credential_data: credentialData,
+                allowed_origin: "https://api.example.com/v1",
+            },
+        });
+    });
+
+    it("shows why the credential was refused and stays open", async () => {
+        const onOpenChange = vi.fn();
+        mocks.createCredential.mockResolvedValue({ error: { detail: "allowed_origin must be an http or https URL" } });
+        render(<CreateCredentialDialog open onOpenChange={onOpenChange} />);
+
+        type("Name *", "CRM key");
+        type("Allowed URL *", "ftp://example.com");
+        fireEvent.click(button("Create"));
+
+        await screen.findByText("allowed_origin must be an http or https URL");
+        expect(onOpenChange).not.toHaveBeenCalled();
+    });
+});
