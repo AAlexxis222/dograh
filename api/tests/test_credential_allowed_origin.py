@@ -496,6 +496,18 @@ async def test_webhook_drops_its_host_header_beside_a_credential(monkeypatch, wi
     _assert_names_only_the_allowed_host(request)
 
 
+async def test_webhook_without_a_credential_keeps_its_host_header(monkeypatch, wire):
+    _delivery_db(
+        monkeypatch,
+        f"{ALLOWED}/hook",
+        credential_uuid=None,
+        custom_headers=[{"key": "Host", "value": OTHER_HOST}],
+    )
+    await deliver_webhook({}, 1)
+    (request,) = wire.requests
+    assert request.headers.get_list("host") == [OTHER_HOST]
+
+
 # --- the credential routes and the MCP catalog ---
 
 
