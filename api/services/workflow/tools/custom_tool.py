@@ -336,9 +336,19 @@ async def _credential_headers(
         credential = await db_client.get_credential_by_uuid(
             credential_uuid, organization_id
         )
-        if credential:
-            logger.debug(f"Applied credential '{credential.name}' to tool request")
-            return auth_header_for(credential, url)
+    except Exception as e:
+        log_failure(
+            classify_exception(
+                e,
+                source=ErrorSource.TOOL,
+                provider="custom-http",
+                error_owner="user",
+            ),
+            organization_id=organization_id,
+            tool_name=tool.name,
+        )
+        return {}
+    if not credential:
         log_failure(
             DograhFailure(
                 source=ErrorSource.TOOL,
@@ -353,20 +363,10 @@ async def _credential_headers(
             organization_id=organization_id,
             tool_name=tool.name,
         )
-    except CredentialOriginRefused:
-        raise
-    except Exception as e:
-        log_failure(
-            classify_exception(
-                e,
-                source=ErrorSource.TOOL,
-                provider="custom-http",
-                error_owner="user",
-            ),
-            organization_id=organization_id,
-            tool_name=tool.name,
-        )
-    return {}
+        return {}
+    auth = auth_header_for(credential, url)
+    logger.debug(f"Applied credential '{credential.name}' to tool request")
+    return auth
 
 
 async def execute_http_tool(

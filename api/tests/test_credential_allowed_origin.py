@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from loguru import logger
 
 from api.services.pipecat.pre_call_fetch import execute_pre_call_fetch
 from api.services.security.credential_origin import (
@@ -224,6 +225,20 @@ async def test_custom_tool_sends_nothing_to_another_origin(
     assert result["status"] == "error" and result["code"] == REFUSED
     assert result["request_headers"] == {}
     assert SECRET not in str(result)
+
+
+@pytest.mark.parametrize("url, applied", [(ALLOWED, True), (OTHER, False)])
+async def test_custom_tool_logs_the_credential_as_applied_only_when_it_is(
+    monkeypatch, wire, url, applied
+):
+    _db(monkeypatch, "api.services.workflow.tools.custom_tool")
+    lines = []
+    sink = logger.add(lines.append, level="DEBUG", format="{message}")
+    try:
+        await execute_http_tool(_http_tool(f"{url}/items"), {}, organization_id=42)
+    finally:
+        logger.remove(sink)
+    assert any("Applied credential 'CRM'" in line for line in lines) is applied
 
 
 async def _resolve_transfer(url, headers=None):
