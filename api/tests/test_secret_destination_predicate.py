@@ -180,6 +180,12 @@ def test_same_service_destination_applies_the_registry_defaults():
     )
 
 
+def test_same_service_destination_of_a_stored_section_without_a_provider():
+    # It names no destination, so a section that names a provider never matches it.
+    assert not same_service_destination("stt", {"provider": "deepgram"}, {})
+    assert same_service_destination("stt", {}, {"provider": "deepgram"})
+
+
 def test_same_service_destination_has_no_default_for_a_required_endpoint():
     azure = {"provider": "azure", "endpoint": "https://res.openai.azure.com"}
     assert same_service_destination("llm", dict(azure), azure)

@@ -37,6 +37,7 @@ from api.tests.support.secret_destination import (
     EVIL,
     KEY,
     LLM_KEY,
+    TTS_KEY,
     _assert_names_no_value,
     _stored,
     _workflow_client,
@@ -739,3 +740,98 @@ def test_migration_converts_an_override_that_repeats_the_org_key():
     assert changed is True
     stt = migrated["model_configuration_v2_override"]["byok"]["pipeline"]["stt"]
     assert (stt["api_key"], stt["base_url"]) == (KEY, ORG_HOST)
+
+
+def test_a_secret_field_the_section_does_not_declare_is_not_an_own_key():
+    section, org_section, *_ = OWN_SECRET_CASES["llm"]
+    effective = resolve_effective_config(
+        _organization(section, org_section),
+        {"llm": {"provider": "openai", "model": "m", "credentials": "x"}},
+    )
+    assert (effective.llm.api_key, effective.llm.base_url) == (KEY, ORG_HOST)
+
+
+def test_a_destination_field_the_section_does_not_declare_is_not_compared():
+    section, org_section, override, destination, _ = OWN_SECRET_CASES["llm"]
+    effective = resolve_effective_config(
+        _organization(section, org_section),
+        {"llm": {**override, **destination, "region": "x"}},
+    )
+    assert (effective.llm.api_key, effective.llm.base_url) == (OWN, OWN_HOST)
+
+
+def test_v1_save_route_names_a_mask_with_nothing_stored_before_the_org_destination():
+    body = {
+        "workflow_configurations": {
+            "model_overrides": {
+                "stt": {"provider": "deepgram", "api_key": mask_key(OWN)}
+            }
+        }
+    }
+    with _workflow_route({}, organization=_proxied_stt(KEY)) as db:
+        response = _workflow_client().put("/workflow/33", json=body)
+    assert response.status_code == 422, response.text
+    assert "appears to be masked" in response.json()["detail"]
+    db.update_workflow.assert_not_awaited()
+
+
+@pytest.mark.parametrize("section", ["llm", "tts", "stt", "realtime"])
+@pytest.mark.parametrize("in_organization", [True, False])
+def test_a_null_override_section_is_an_absent_one(section, in_organization):
+    organization = _stored().model_copy(
+        update={"realtime": OWN_SECRET_CASES["realtime-aws-region"][1]}
+    )
+    if not in_organization:
+        organization = organization.model_copy(update={section: None})
+    effective = resolve_effective_config(organization, {section: None})
+    assert effective == organization
+
+
+# AWS credentials are one set: the organization's session token goes with the organization's access key only.
+
+
+def _nova_with_a_session_token():
+    return AWSNovaSonicRealtimeLLMConfiguration(
+        aws_access_key=KEY,
+        aws_secret_key=LLM_KEY,
+        aws_session_token=TTS_KEY,
+        aws_region="us-east-1",
+    )
+
+
+@pytest.mark.parametrize("region", ["us-east-1", "us-west-2"])
+@pytest.mark.parametrize("checked_sections", [None, ()])
+def test_own_aws_keys_do_not_inherit_the_org_session_token(region, checked_sections):
+    own = {**OWN_SECRET_CASES["realtime-aws-region"][2], "aws_region": region}
+    effective = resolve_effective_config(
+        _organization("realtime", _nova_with_a_session_token()),
+        {"realtime": own},
+        checked_sections=checked_sections,
+    )
+    assert effective.realtime.aws_access_key == OWN
+    assert effective.realtime.aws_secret_key == OWN
+    assert effective.realtime.aws_session_token is None
+
+
+@pytest.mark.parametrize("copied", [{}, {"aws_access_key": KEY}])
+def test_the_org_aws_keys_keep_their_session_token(copied):
+    effective = resolve_effective_config(
+        _organization("realtime", _nova_with_a_session_token()),
+        {"realtime": {"provider": "aws_nova_sonic", "voice": "tiffany", **copied}},
+    )
+    assert effective.realtime.aws_session_token == TTS_KEY
+
+
+def test_own_aws_keys_still_inherit_every_other_secret():
+    with pytest.raises(MaskedSecretUnmatched) as refused:
+        resolve_effective_config(
+            _organization("realtime", _nova_with_a_session_token()),
+            {
+                "realtime": {
+                    "provider": "aws_nova_sonic",
+                    "aws_access_key": OWN,
+                    "aws_region": "us-west-2",
+                }
+            },
+        )
+    assert refused.value.where == "model_overrides:realtime.aws_secret_key"
