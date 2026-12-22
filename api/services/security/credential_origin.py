@@ -5,6 +5,7 @@ change without the secret being written again. Every sender builds its auth head
 the URL it is about to send to. That origin is then the only host the request names.
 """
 
+import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -39,9 +40,6 @@ class CredentialOriginRefused(ValueError):
         )
 
 
-_DEFAULT_PORTS = {"http": 80, "https": 443}
-
-
 def normalized_origin(url: str) -> str | None:
     """``scheme://host[:port]`` of an http or https URL: the form an allowed origin is stored in.
 
@@ -53,13 +51,23 @@ def normalized_origin(url: str) -> str | None:
         host, port = (parts.hostname or "").rstrip("."), parts.port
     except ValueError:
         return None
-    if parts.scheme not in _DEFAULT_PORTS or not host:
+    if parts.scheme not in ("http", "https") or not host:
         return None
     if ":" in host:
         host = f"[{host}]"
-    if port is not None and port != _DEFAULT_PORTS[parts.scheme]:
-        host = f"{host}:{port}"
-    return f"{parts.scheme}://{host}"
+    bare = f"{parts.scheme}://{host}"
+    # same_url_origin knows the default ports: a port that does not change the origin is left out.
+    if port is None or same_url_origin(bare, f"{bare}:{port}"):
+        return bare
+    return f"{bare}:{port}"
+
+
+def has_templated_origin(url: str) -> bool:
+    """Whether the scheme, host or port of *url* is only known once the call renders it."""
+    scheme, separator, rest = url.partition("://")
+    if not separator:
+        scheme, rest = "", url
+    return "{{" in scheme + re.split(r"[/?#]", rest, maxsplit=1)[0]
 
 
 def auth_header_for(credential: "ExternalCredentialModel", url: str) -> dict[str, str]:

@@ -8,7 +8,6 @@ consistent.
 from __future__ import annotations
 
 import asyncio
-import re
 from typing import Any, Optional
 
 from loguru import logger
@@ -31,6 +30,7 @@ from api.services.posthog_client import capture_event
 from api.services.security.credential_origin import (
     CredentialOriginRefused,
     auth_header_for,
+    has_templated_origin,
 )
 from api.services.security.egress_guard import ToolUrlBlocked
 from api.services.workflow.mcp_tool_session import discover_mcp_tools
@@ -100,14 +100,6 @@ def _credential_uuids_from_definition(definition: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(credential_uuids))
 
 
-def _has_templated_origin(url: str) -> bool:
-    """Whether the scheme, host or port of *url* is only known once the call renders it."""
-    scheme, separator, rest = url.partition("://")
-    if not separator:
-        scheme, rest = "", url
-    return "{{" in scheme + re.split(r"[/?#]", rest, maxsplit=1)[0]
-
-
 def _refuse_urls_outside_credential_origin(
     definition: dict[str, Any], credentials: dict[str, Any]
 ) -> None:
@@ -120,7 +112,7 @@ def _refuse_urls_outside_credential_origin(
             continue
         credential = credentials.get(block.get("credential_uuid"))
         url = block.get("url")
-        if credential is None or not url or _has_templated_origin(url):
+        if credential is None or not url or has_templated_origin(url):
             continue
         try:
             auth_header_for(credential, url)
