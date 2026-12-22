@@ -646,6 +646,66 @@ async def test_update_moves_the_origin_only_with_the_secret(account, db_session)
     assert (await _stored(account, db_session, uuid))["allowed_origin"] == OTHER
 
 
+@pytest.mark.parametrize("data", [{}, {"tokn": "another"}])
+async def test_update_refuses_data_without_the_secret_of_the_stored_type(
+    account, db_session, data
+):
+    uuid = (await _create(account)).json()["uuid"]
+    refused = await account.client.put(
+        f"/api/v1/credentials/{uuid}",
+        json={"credential_data": data, "allowed_origin": OTHER},
+    )
+    assert refused.status_code == 400, refused.text
+    assert "'token'" in refused.json()["detail"]
+    assert await _stored(account, db_session, uuid) == {
+        "token": SECRET,
+        "allowed_origin": ALLOWED,
+    }
+
+
+_OPEN = {"credential_type": "none", "credential_data": {}, "allowed_origin": None}
+
+
+@pytest.mark.parametrize("stored", [_OPEN, {}])
+async def test_update_to_another_type_needs_its_secret(account, stored):
+    created = (await _create(account, **stored)).json()
+    url = f"/api/v1/credentials/{created['uuid']}"
+    refused = await account.client.put(url, json={"credential_type": "api_key"})
+    assert refused.status_code == 422, refused.text
+    assert "secret again" in refused.json()["detail"]
+    assert (await account.client.get(url)).json() == created
+
+
+async def test_update_keeps_the_secret_when_the_type_needs_no_other(
+    account, db_session
+):
+    uuid = (await _create(account)).json()["uuid"]
+    url = f"/api/v1/credentials/{uuid}"
+    same = await account.client.put(
+        url, json={"credential_type": "bearer_token", "name": "renamed"}
+    )
+    assert same.status_code == 200, same.text
+    assert same.json()["name"] == "renamed"
+    assert (await _stored(account, db_session, uuid))["token"] == SECRET
+
+    opened = await account.client.put(url, json={"credential_type": "none"})
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["credential_type"] == "none"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": "renamed"},
+        {"credential_type": "bearer_token"},
+        {"credential_data": {"token": SECRET}, "allowed_origin": ALLOWED},
+    ],
+)
+async def test_update_of_an_unknown_credential_is_404(account, change):
+    missing = await account.client.put("/api/v1/credentials/missing", json=change)
+    assert missing.status_code == 404, missing.text
+
+
 async def test_a_credential_saved_before_shows_no_origin(monkeypatch, account):
     from api.db import db_client
     from api.mcp_server.tools import catalog
