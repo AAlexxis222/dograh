@@ -34,6 +34,17 @@ def _same_provider(incoming_cfg: dict, existing_cfg: dict) -> bool:
     )
 
 
+def _with_masks_restored(incoming_section: dict, existing_section: dict) -> dict:
+    """*incoming_section* with each masked secret replaced by the stored one it stands for."""
+    restored = {
+        field: existing_section[field]
+        for field in SERVICE_SECRET_FIELDS
+        if field in existing_section
+        and contains_masked_key(incoming_section.get(field))
+    }
+    return {**incoming_section, **restored}
+
+
 def _merge_service_secret_fields(
     section: str,
     incoming_cfg: dict,
@@ -66,6 +77,8 @@ def _merge_service_secret_fields(
         restores_missing=preserve_missing,
         destination_documents=destination_documents,
     )
+    if masked_value_preserves_full_secret:
+        incoming_cfg = _with_masks_restored(incoming_cfg, existing_cfg)
     for secret_field in SERVICE_SECRET_FIELDS:
         if secret_field not in existing_cfg:
             continue
@@ -74,13 +87,9 @@ def _merge_service_secret_fields(
         existing_secret = existing_cfg[secret_field]
         if incoming_secret is not None:
             if contains_masked_key(incoming_secret):
-                incoming_cfg[secret_field] = (
-                    existing_secret
-                    if masked_value_preserves_full_secret
-                    else resolve_masked_api_keys(
-                        incoming_secret,
-                        existing_secret,
-                    )
+                incoming_cfg[secret_field] = resolve_masked_api_keys(
+                    incoming_secret,
+                    existing_secret,
                 )
         elif preserve_missing:
             incoming_cfg[secret_field] = existing_secret
@@ -224,17 +233,6 @@ def _override_destination_view(global_section: Any, override_section: dict) -> d
     if own_secret_field(global_section, override_section):
         return override_section
     return {**global_section.model_dump(exclude_none=True), **override_section}
-
-
-def _with_masks_restored(incoming_section: dict, existing_section: dict) -> dict:
-    """*incoming_section* with each masked secret replaced by the stored one it stands for."""
-    restored = {
-        field: existing_section[field]
-        for field in SERVICE_SECRET_FIELDS
-        if field in existing_section
-        and contains_masked_key(incoming_section.get(field))
-    }
-    return {**incoming_section, **restored}
 
 
 def merge_workflow_configuration_secrets(
