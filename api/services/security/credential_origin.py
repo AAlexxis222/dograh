@@ -1,0 +1,53 @@
+"""A stored external credential is only sent to the origin it was saved for.
+
+The origin (scheme, host, port) is kept beside the secret, in ``credential_data["allowed_origin"]``, so it cannot
+change without the secret being written again. Every sender builds its auth header through ``auth_header_for``, on
+the URL it is about to send to.
+"""
+
+from typing import TYPE_CHECKING
+
+from api.enums import WebhookCredentialType
+from api.errors.failure import url_origin
+from api.services.configuration.secret_destination import same_url_origin
+from api.utils.credential_auth import build_auth_header
+
+if TYPE_CHECKING:
+    from api.db.models import ExternalCredentialModel
+
+
+class CredentialOriginRefused(ValueError):
+    """A URL a credential may not be sent to: stable code, what, where, reason, hint.
+
+    ``where`` names the origin only: neither the secret nor the rest of the URL is repeated.
+    """
+
+    code = "credential_origin_refused"
+    what = "request not sent: its credential is not allowed at this URL"
+    hint = (
+        "use a URL of the origin the credential was saved for, or save the credential again with this origin as "
+        "its allowed URL, typing the secret again"
+    )
+
+    def __init__(self, url: str, reason: str):
+        self.where = f"URL origin '{url_origin(url)}'"
+        self.reason = reason
+        super().__init__(
+            f"code={self.code} what={self.what} where={self.where} reason={reason} hint={self.hint}"
+        )
+
+
+def auth_header_for(credential: "ExternalCredentialModel", url: str) -> dict[str, str]:
+    """The auth header of *credential* for a request to *url*.
+
+    Raises ``CredentialOriginRefused`` unless *url* has the credential's allowed origin. A credential of type
+    ``none`` has no header and needs no origin."""
+    if credential.credential_type != WebhookCredentialType.NONE.value:
+        origin = (credential.credential_data or {}).get("allowed_origin")
+        if not origin:
+            raise CredentialOriginRefused(url, "the credential has no allowed origin")
+        if not same_url_origin(origin, url):
+            raise CredentialOriginRefused(
+                url, "this is not the origin the credential was saved for"
+            )
+    return build_auth_header(credential)

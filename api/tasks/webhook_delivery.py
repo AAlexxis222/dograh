@@ -36,9 +36,12 @@ from api.errors.failure import (
     log_failure,
     url_origin,
 )
+from api.services.security.credential_origin import (
+    CredentialOriginRefused,
+    auth_header_for,
+)
 from api.services.security.egress_guard import EgressBlocked, RefusalKind, guard_egress
 from api.tasks.function_names import FunctionNames
-from api.utils.credential_auth import build_auth_header
 
 # HTTP statuses that are worth retrying even though the server answered.
 _RETRYABLE_STATUS_CODES = {408, 425, 429, 500, 502, 503, 504}
@@ -60,6 +63,20 @@ def _url_refused_failure(error: EgressBlocked) -> DograhFailure:
         provider="webhook",
         error_owner="user",
         retryable=error.kind is RefusalKind.UNRESOLVED,
+    )
+
+
+def _credential_refused_failure(error: CredentialOriginRefused) -> DograhFailure:
+    """The failure of a delivery whose credential may not be sent to its endpoint URL (user-owned)."""
+    return DograhFailure(
+        source=ErrorSource.WEBHOOK,
+        type=ErrorType.CONFIG_ERROR,
+        code="webhook-credential-origin-refused",
+        internal_message=str(error),
+        external_message=f"The webhook credential was not sent: {error.reason}. {error.hint}",
+        provider="webhook",
+        error_owner="user",
+        retryable=False,
     )
 
 
@@ -199,7 +216,7 @@ async def _build_headers(delivery: WebhookDeliveryModel, attempt: int) -> dict:
             delivery.credential_uuid, delivery.organization_id
         )
         if credential:
-            headers.update(build_auth_header(credential))
+            headers.update(auth_header_for(credential, delivery.endpoint_url))
         else:
             logger.warning(
                 f"Credential {delivery.credential_uuid} not found for webhook "
@@ -358,6 +375,17 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
         response.raise_for_status()
     except EgressBlocked as e:
         await _handle_url_refusal(delivery, attempt, e)
+        return
+    except CredentialOriginRefused as e:
+        # Only a change to the credential or the URL makes it pass: parked, not retried.
+        await _record_failed_attempt(
+            delivery,
+            attempt,
+            str(e),
+            None,
+            _credential_refused_failure(e),
+            retry=False,
+        )
         return
     except httpx.HTTPStatusError as e:
         status_code = e.response.status_code

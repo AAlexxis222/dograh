@@ -8,6 +8,7 @@ consistent.
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any, Optional
 
 from loguru import logger
@@ -27,6 +28,10 @@ from api.services.configuration.masking import (
     refuse_masked_tool_headers,
 )
 from api.services.posthog_client import capture_event
+from api.services.security.credential_origin import (
+    CredentialOriginRefused,
+    auth_header_for,
+)
 from api.services.security.egress_guard import ToolUrlBlocked
 from api.services.workflow.mcp_tool_session import discover_mcp_tools
 from api.services.workflow.tools.mcp_tool import (
@@ -95,6 +100,34 @@ def _credential_uuids_from_definition(definition: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(credential_uuids))
 
 
+def _has_templated_origin(url: str) -> bool:
+    """Whether the scheme, host or port of *url* is only known once the call renders it."""
+    scheme, separator, rest = url.partition("://")
+    if not separator:
+        scheme, rest = "", url
+    return "{{" in scheme + re.split(r"[/?#]", rest, maxsplit=1)[0]
+
+
+def _refuse_urls_outside_credential_origin(
+    definition: dict[str, Any], credentials: dict[str, Any]
+) -> None:
+    """Refuse a URL the definition would send a credential to outside its allowed origin."""
+    config = definition.get("config")
+    if not isinstance(config, dict):
+        return
+    for block in (config, config.get("resolver")):
+        if not isinstance(block, dict):
+            continue
+        credential = credentials.get(block.get("credential_uuid"))
+        url = block.get("url")
+        if credential is None or not url or _has_templated_origin(url):
+            continue
+        try:
+            auth_header_for(credential, url)
+        except CredentialOriginRefused as e:
+            raise ToolManagementError(e.code, str(e)) from e
+
+
 async def fetch_credential(credential_uuid: Optional[str], organization_id: int):
     """Best-effort credential lookup for MCP auth/discovery."""
     if not credential_uuid:
@@ -115,8 +148,10 @@ async def validate_tool_references(
     the agent a transfer hands the call to. The id proves the row exists and
     nothing about who owns it, so each one is fetched under the caller's
     organization and refused if it comes back empty. Checked here rather than
-    where the tool runs, because there the failure lands mid-call.
+    where the tool runs, because there the failure lands mid-call. A URL
+    outside the credential's allowed origin is refused here for the same reason.
     """
+    credentials: dict[str, Any] = {}
     for credential_uuid in _credential_uuids_from_definition(definition):
         credential = await db_client.get_credential_by_uuid(
             credential_uuid, organization_id
@@ -131,6 +166,8 @@ async def validate_tool_references(
                 ),
                 status_code=404,
             )
+        credentials[credential_uuid] = credential
+    _refuse_urls_outside_credential_origin(definition, credentials)
 
     if definition.get("type") == ToolCategory.TRANSFER_AGENT.value:
         # Required and typed by `TransferAgentConfig`, so it is an int here.
@@ -284,7 +321,7 @@ async def refresh_mcp_tool_for_user(
             timeout_secs=cfg["timeout_secs"],
             sse_read_timeout_secs=cfg["sse_read_timeout_secs"],
         )
-    except ToolUrlBlocked as e:
+    except (ToolUrlBlocked, CredentialOriginRefused) as e:
         logger.warning(f"MCP refresh blocked for tool {tool_uuid}: {e}")
         return McpRefreshResponse(
             tool_uuid=tool_uuid,

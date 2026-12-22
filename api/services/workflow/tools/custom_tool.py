@@ -18,8 +18,11 @@ from api.errors.failure import (
     url_origin,
 )
 from api.services.configuration.masking import mask_key
+from api.services.security.credential_origin import (
+    CredentialOriginRefused,
+    auth_header_for,
+)
 from api.services.security.egress_guard import ToolUrlBlocked, guard_egress
-from api.utils.credential_auth import build_auth_header
 from api.utils.template_renderer import (
     get_nested_value,
     render_template,
@@ -305,6 +308,12 @@ def _url_rejection(error: ToolUrlBlocked) -> dict[str, Any]:
     # Guard off: the legacy DEPLOYMENT_MODE refusal, in its pre-existing shape.
     if not error.enforced:
         return {"status": "error", "error": f"URL validation failed: {error!s}"}
+    return _refusal_result(error)
+
+
+def _refusal_result(
+    error: ToolUrlBlocked | CredentialOriginRefused,
+) -> dict[str, Any]:
     return {
         "status": "error",
         "error": str(error),
@@ -317,17 +326,18 @@ def _url_rejection(error: ToolUrlBlocked) -> dict[str, Any]:
 
 
 async def _credential_headers(
-    tool: Any, credential_uuid: str, organization_id: int
+    tool: Any, credential_uuid: str, organization_id: int, url: str
 ) -> dict[str, str]:
-    """The auth header of the tool's credential; empty, with the failure logged, when
-    it cannot be read."""
+    """The auth header of the tool's credential for *url*; empty, with the failure
+    logged, when it cannot be read. Raises ``CredentialOriginRefused`` when the
+    credential may not be sent to *url*."""
     try:
         credential = await db_client.get_credential_by_uuid(
             credential_uuid, organization_id
         )
         if credential:
             logger.debug(f"Applied credential '{credential.name}' to tool request")
-            return build_auth_header(credential)
+            return auth_header_for(credential, url)
         log_failure(
             DograhFailure(
                 source=ErrorSource.TOOL,
@@ -342,6 +352,8 @@ async def _credential_headers(
             organization_id=organization_id,
             tool_name=tool.name,
         )
+    except CredentialOriginRefused:
+        raise
     except Exception as e:
         log_failure(
             classify_exception(
@@ -395,36 +407,19 @@ async def execute_http_tool(
     # Get headers from config
     headers = dict(config.get("headers", {}) or {})
 
-    # Add the auth header if a credential is configured.
-    credential_uuid = config.get("credential_uuid")
-    if credential_uuid and organization_id:
-        headers.update(
-            await _credential_headers(tool, credential_uuid, organization_id)
-        )
-
-    if form_encoded:
-        # The body format owns the Content-Type. A JSON one kept in the tool's
-        # headers from before the format was switched, or set by a credential
-        # shared with a JSON tool, would make the server misread the body.
-        headers = _without_content_type(headers)
-
-    request_headers: dict[str, str] = {}
-    if include_request_headers:
-        # Every value is a stored secret: the static headers are a registered secret
-        # surface (secret_surfaces.py, tools config.headers.*) and the rest come from
-        # the credential. Masked like every other tool response.
-        request_headers = {
-            str(name): mask_key(str(value)) for name, value in headers.items()
-        }
-
     _rendered_url: str | None = None
     _request_body_preview: Any = None
 
     def build_result(result: dict[str, Any]) -> dict[str, Any]:
         if include_request_headers:
+            # Every value is a stored secret: the static headers are a registered secret
+            # surface (secret_surfaces.py, tools config.headers.*) and the rest come from
+            # the credential. Masked like every other tool response.
             return {
                 **result,
-                "request_headers": request_headers,
+                "request_headers": {
+                    str(name): mask_key(str(value)) for name, value in headers.items()
+                },
                 "rendered_url": _rendered_url,
                 "request_body_preview": _request_body_preview,
             }
@@ -486,6 +481,24 @@ async def execute_http_tool(
         return build_result(
             {"status": "error", "error": f"URL template rendering failed: {e!s}"}
         )
+
+    # Add the auth header if a credential is configured: only now is the URL the
+    # request goes to known.
+    credential_uuid = config.get("credential_uuid")
+    if credential_uuid and organization_id:
+        try:
+            headers.update(
+                await _credential_headers(tool, credential_uuid, organization_id, url)
+            )
+        except CredentialOriginRefused as e:
+            logger.error(f"Custom tool '{tool.name}' credential refused: {e}")
+            return build_result(_refusal_result(e))
+
+    if form_encoded:
+        # The body format owns the Content-Type. A JSON one kept in the tool's
+        # headers from before the format was switched, or set by a credential
+        # shared with a JSON tool, would make the server misread the body.
+        headers = _without_content_type(headers)
 
     try:
         target = await guard_egress(url, field="config.url", hint=_URL_HINT)

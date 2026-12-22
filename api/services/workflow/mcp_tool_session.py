@@ -22,9 +22,12 @@ from mcp.client.streamable_http import streamable_http_client
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 
 from api.errors.failure import origins_only, redact_failure_message, url_origin
+from api.services.security.credential_origin import (
+    CredentialOriginRefused,
+    auth_header_for,
+)
 from api.services.security.egress_guard import ToolUrlBlocked, guard_egress
 from api.services.workflow.tools.mcp_tool import namespace_function_name
-from api.utils.credential_auth import build_auth_header
 
 if TYPE_CHECKING:
     from api.db.models import ExternalCredentialModel
@@ -51,10 +54,11 @@ def build_streamable_http_params(
     sse_read_timeout_secs: int,
 ) -> StreamableHttpParameters:
     """Build Pipecat/MCP streamable-HTTP params, injecting the auth header
-    from an ExternalCredentialModel (reuses the http_api credential path)."""
+    from an ExternalCredentialModel (reuses the http_api credential path).
+    Raises ``CredentialOriginRefused`` when the credential may not be sent to ``url``."""
     headers: Optional[Dict[str, str]] = None
     if credential is not None:
-        auth = build_auth_header(credential)
+        auth = auth_header_for(credential, url)
         headers = auth or None
     return StreamableHttpParameters(
         url=url,
@@ -96,8 +100,9 @@ class McpToolSession:
         # namespaced LLM name -> original MCP tool name
         self._name_map: Dict[str, str] = {}
         self.available: bool = False
-        # Set when the egress guard refused the URL at start(): discovery raises it instead of checking again.
-        self.blocked: ToolUrlBlocked | None = None
+        # Set when start() refused the URL (egress guard, or the credential's allowed origin): discovery raises it
+        # instead of checking again.
+        self.blocked: ToolUrlBlocked | CredentialOriginRefused | None = None
         self._owner_task: asyncio.Task | None = None
         self._ready: asyncio.Future | None = None
         self._stop = asyncio.Event()
@@ -148,8 +153,8 @@ class McpToolSession:
         leaves the session marked unavailable (``available = False``). Genuine
         external cancellation, KeyboardInterrupt, and SystemExit are re-raised
         (see the CancelledError handling below and ``_degrade``). A URL the egress
-        guard refuses degrades the same way, before any connection, and is kept
-        in ``blocked``."""
+        guard refuses, or one the credential may not be sent to, degrades the same
+        way, before any connection, and is kept in ``blocked``."""
         try:
             # An MCP server is a tool (VOZ-AC-B5-91). MCP never had the legacy DEPLOYMENT_MODE check, so with the
             # guard off nothing is checked or pinned, as before.
@@ -208,7 +213,7 @@ class McpToolSession:
             )
         except (KeyboardInterrupt, SystemExit):
             raise
-        except ToolUrlBlocked as e:
+        except (ToolUrlBlocked, CredentialOriginRefused) as e:
             self.blocked = e
             await self._degrade(e)
         except asyncio.CancelledError as e:
@@ -338,7 +343,8 @@ async def discover_mcp_tools(
 ) -> List[Dict[str, str]]:
     """Open an ephemeral MCP session, list its tools, close it. Returns
     ``[{name, description}]`` (raw names). Raises ``ToolUrlBlocked`` when the
-    egress guard refuses the URL; on any connect failure returns ``[]``."""
+    egress guard refuses the URL and ``CredentialOriginRefused`` when the
+    credential may not be sent to it; on any connect failure returns ``[]``."""
     session = McpToolSession(
         tool_uuid="discover",
         tool_name="discover",

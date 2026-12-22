@@ -11,10 +11,13 @@ import httpx
 from loguru import logger
 
 from api.db import db_client
+from api.services.security.credential_origin import (
+    CredentialOriginRefused,
+    auth_header_for,
+)
 from api.services.security.egress_guard import ToolUrlBlocked, guard_egress
 from api.services.security.redaction import argument_names, mask_phone
 from api.services.workflow.tools.custom_tool import _resolve_preset_parameters
-from api.utils.credential_auth import build_auth_header
 from api.utils.template_renderer import render_template
 
 _RESOLVER_URL_HINT = (
@@ -271,7 +274,13 @@ async def _execute_http_resolver(
             credential_uuid, organization_id
         )
         if credential:
-            headers.update(build_auth_header(credential))
+            try:
+                headers.update(auth_header_for(credential, url))
+            except CredentialOriginRefused as exc:
+                logger.warning(
+                    f"Transfer resolver blocked resolution_id={resolution_id}: {exc}"
+                )
+                raise TransferResolutionError(exc.code, str(exc)) from exc
         else:
             raise TransferResolutionError(
                 "credential_not_found",

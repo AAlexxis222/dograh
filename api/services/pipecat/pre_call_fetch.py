@@ -19,9 +19,12 @@ from api.errors.failure import (
     log_failure,
     url_origin,
 )
+from api.services.security.credential_origin import (
+    CredentialOriginRefused,
+    auth_header_for,
+)
 from api.services.security.egress_guard import EgressBlocked, guard_egress
 from api.services.workflow.initial_context import merge_external_initial_context
-from api.utils.credential_auth import build_auth_header
 
 PRE_CALL_FETCH_TIMEOUT_SECONDS = 10
 _URL_HINT = (
@@ -116,7 +119,7 @@ async def execute_pre_call_fetch(
                 credential_uuid, organization_id
             )
             if credential:
-                headers.update(build_auth_header(credential))
+                headers.update(auth_header_for(credential, url))
             else:
                 _log_config_failure(
                     "pre-call-fetch-credential-not-found",
@@ -125,6 +128,15 @@ async def execute_pre_call_fetch(
                     organization_id=organization_id,
                     workflow_id=workflow_id,
                 )
+        except CredentialOriginRefused as e:
+            _log_config_failure(
+                "pre-call-fetch-credential-origin-refused",
+                str(e),
+                f"The pre-call fetch credential was not sent: {e.reason}. {e.hint}",
+                organization_id=organization_id,
+                workflow_id=workflow_id,
+            )
+            return {}
         except Exception as e:
             log_failure(
                 classify_exception(
