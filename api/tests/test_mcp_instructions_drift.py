@@ -83,7 +83,13 @@ def _referenced_tool_names(text: str) -> set[str]:
 _SERVICE_ERROR_SOURCES: dict[str, tuple[object, frozenset[str]]] = {
     "create_tool": (
         tool_management_module,
-        frozenset({"create_tool_for_user", "validate_tool_references"}),
+        frozenset(
+            {
+                "create_tool_for_user",
+                "validate_tool_references",
+                "_refuse_urls_outside_credential_origin",
+            }
+        ),
     ),
 }
 
@@ -93,6 +99,21 @@ def _returned_error_codes(module) -> set[str]:
     return set(_ERROR_RESULT_LITERAL_RE.findall(source)) | set(
         _CODE_KEY_LITERAL_RE.findall(source)
     )
+
+
+def _raised_code(module, function: ast.AST, code: ast.expr) -> str:
+    """The code a ``ToolManagementError`` is raised with: a literal, or the ``code`` of the caught exception."""
+    if isinstance(code, ast.Constant):
+        return code.value
+    caught = {
+        handler.name: handler.type
+        for handler in ast.walk(function)
+        if isinstance(handler, ast.ExceptHandler) and handler.name
+    }
+    assert isinstance(code, ast.Attribute) and isinstance(code.value, ast.Name), (
+        f"{module.__name__} raises a code this guard cannot read: {ast.unparse(code)}"
+    )
+    return getattr(getattr(module, caught[code.value.id].id), code.attr)
 
 
 def _service_error_codes(tool_name: str) -> set[str]:
@@ -117,9 +138,8 @@ def _service_error_codes(tool_name: str) -> set[str]:
                 and isinstance(inner.exc, ast.Call)
                 and getattr(inner.exc.func, "id", "") == "ToolManagementError"
                 and inner.exc.args
-                and isinstance(inner.exc.args[0], ast.Constant)
             ):
-                found.add(inner.exc.args[0].value)
+                found.add(_raised_code(module, node, inner.exc.args[0]))
 
     missing = sorted(function_names - seen_functions)
     assert not missing, (
