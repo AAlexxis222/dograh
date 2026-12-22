@@ -4,13 +4,17 @@
 Spec row: VOZ-AC-B0-31 (b0-marco.md, next to VOZ-AC-B0-16)."""
 
 import copy
+from secrets import token_hex
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
-from api.schemas.ai_model_configuration import OrganizationAIModelConfigurationV2
+from api.schemas.ai_model_configuration import (
+    EffectiveAIModelConfiguration,
+    OrganizationAIModelConfigurationV2,
+)
 from api.services.configuration.ai_model_configuration import (
     merge_ai_model_configuration_v2_secrets,
 )
@@ -419,3 +423,68 @@ def test_v2_save_route_names_a_missing_field_without_the_stored_values():
     detail = response.json()["detail"]
     assert detail == "byok.pipeline.tts.minimax.group_id: Field required"
     db.update_workflow.assert_not_awaited()
+
+
+# AWS credentials are one set: a stored session token belongs to the stored access key.
+OWN = token_hex(12)
+STORED_AWS = {
+    "aws_access_key": KEY,
+    "aws_secret_key": LLM_KEY,
+    "aws_session_token": TTS_KEY,
+}
+OWN_AWS_KEYS = {"aws_access_key": OWN, "aws_secret_key": OWN}
+
+
+def _save_nova_v2(incoming):
+    def configuration(section):
+        return OrganizationAIModelConfigurationV2(
+            mode="byok",
+            byok={
+                "mode": "realtime",
+                "realtime": {
+                    "realtime": {"provider": "aws_nova_sonic", **section},
+                    "llm": {"provider": "openai", "api_key": LLM_KEY},
+                },
+            },
+        )
+
+    return merge_ai_model_configuration_v2_secrets(
+        configuration(incoming), configuration(STORED_AWS)
+    ).byok.realtime.realtime
+
+
+def _save_nova_user(incoming):
+    stored = EffectiveAIModelConfiguration(
+        is_realtime=True, realtime={"provider": "aws_nova_sonic", **STORED_AWS}
+    )
+    return merge_user_configurations(
+        stored, {"realtime": {"provider": "aws_nova_sonic", **incoming}}
+    ).realtime
+
+
+@pytest.mark.parametrize("save", [_save_nova_v2, _save_nova_user])
+@pytest.mark.parametrize("moved", [{}, {"aws_region": "us-west-2"}])
+def test_own_aws_keys_are_saved_without_the_stored_session_token(save, moved):
+    saved = save({**OWN_AWS_KEYS, **moved})
+    assert (saved.aws_access_key, saved.aws_secret_key) == (OWN, OWN)
+    assert saved.aws_session_token is None
+
+
+@pytest.mark.parametrize("save", [_save_nova_v2, _save_nova_user])
+def test_own_aws_keys_keep_the_session_token_typed_with_them(save):
+    typed = token_hex(12)
+    saved = save({**OWN_AWS_KEYS, "aws_session_token": typed})
+    assert saved.aws_session_token == typed
+
+
+@pytest.mark.parametrize("save", [_save_nova_v2, _save_nova_user])
+@pytest.mark.parametrize("token", [{}, {"aws_session_token": mask_key(TTS_KEY)}])
+@pytest.mark.parametrize("sent", [mask_key(KEY), KEY], ids=["mask", "copy"])
+def test_the_stored_aws_keys_keep_their_session_token(save, token, sent):
+    saved = save({"aws_access_key": sent, "aws_secret_key": mask_key(LLM_KEY), **token})
+    assert {field: getattr(saved, field) for field in STORED_AWS} == STORED_AWS
+
+
+def test_omitted_aws_secrets_are_all_kept_by_the_user_save():
+    saved = _save_nova_user({"voice": "tiffany"})
+    assert {field: getattr(saved, field) for field in STORED_AWS} == STORED_AWS
