@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertCircle, Loader2 } from "lucide-react";
-import { useState } from "react";
+import { type Dispatch, type SetStateAction, useState } from "react";
 
 import { createCredentialApiV1CredentialsPost } from "@/client";
 import { CredentialResponse, WebhookCredentialType } from "@/client/types.gen";
@@ -63,6 +63,58 @@ const getCredentialDataFields = (type: WebhookCredentialType): CredentialField[]
             return [];
     }
 };
+
+interface SecretFieldsProps {
+    fields: CredentialField[];
+    values: Record<string, string>;
+    onValuesChange: Dispatch<SetStateAction<Record<string, string>>>;
+    allowedOrigin: string;
+    onAllowedOriginChange: (value: string) => void;
+}
+
+/** The secret of the chosen type, and the URL it may be sent to. */
+function SecretFields({
+    fields,
+    values,
+    onValuesChange,
+    allowedOrigin,
+    onAllowedOriginChange,
+}: SecretFieldsProps) {
+    return (
+        <>
+            {fields.map((field) => (
+                <div key={field.key} className="grid gap-2">
+                    <Label htmlFor={`cred-${field.key}`}>{field.label}</Label>
+                    <Input
+                        id={`cred-${field.key}`}
+                        type={field.isSecret ? "password" : "text"}
+                        value={values[field.key] || ""}
+                        onChange={(e) =>
+                            onValuesChange((prev) => ({
+                                ...prev,
+                                [field.key]: e.target.value,
+                            }))
+                        }
+                        placeholder={field.placeholder}
+                    />
+                </div>
+            ))}
+
+            <div className="grid gap-2">
+                <Label htmlFor="cred-allowed-origin">Allowed URL *</Label>
+                <Input
+                    id="cred-allowed-origin"
+                    value={allowedOrigin}
+                    onChange={(e) => onAllowedOriginChange(e.target.value)}
+                    placeholder="https://api.example.com"
+                />
+                <p className="text-xs text-muted-foreground">
+                    The credential is only sent to this scheme, host and port.
+                </p>
+            </div>
+        </>
+    );
+}
 
 export function CreateCredentialDialog({
     open,
@@ -137,8 +189,6 @@ export function CreateCredentialDialog({
         onOpenChange(newOpen);
     };
 
-    const fields = getCredentialDataFields(credentialType);
-
     return (
         <Dialog open={open} onOpenChange={handleOpenChange}>
             <DialogContent className="sm:max-w-md">
@@ -198,36 +248,13 @@ export function CreateCredentialDialog({
                         </Select>
                     </div>
 
-                    {fields.map((field) => (
-                        <div key={field.key} className="grid gap-2">
-                            <Label htmlFor={`cred-${field.key}`}>{field.label}</Label>
-                            <Input
-                                id={`cred-${field.key}`}
-                                type={field.isSecret ? "password" : "text"}
-                                value={credentialData[field.key] || ""}
-                                onChange={(e) =>
-                                    setCredentialData((prev) => ({
-                                        ...prev,
-                                        [field.key]: e.target.value,
-                                    }))
-                                }
-                                placeholder={field.placeholder}
-                            />
-                        </div>
-                    ))}
-
-                    <div className="grid gap-2">
-                        <Label htmlFor="cred-allowed-origin">Allowed URL *</Label>
-                        <Input
-                            id="cred-allowed-origin"
-                            value={allowedOrigin}
-                            onChange={(e) => setAllowedOrigin(e.target.value)}
-                            placeholder="https://api.example.com"
-                        />
-                        <p className="text-xs text-muted-foreground">
-                            The credential is only sent to this scheme, host and port.
-                        </p>
-                    </div>
+                    <SecretFields
+                        fields={getCredentialDataFields(credentialType)}
+                        values={credentialData}
+                        onValuesChange={setCredentialData}
+                        allowedOrigin={allowedOrigin}
+                        onAllowedOriginChange={setAllowedOrigin}
+                    />
                 </div>
 
                 <DialogFooter>
