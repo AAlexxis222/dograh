@@ -9,6 +9,7 @@ import httpx
 import pytest
 from loguru import logger
 
+from api.app import app
 from api.services.pipecat.pre_call_fetch import execute_pre_call_fetch
 from api.services.security.credential_origin import (
     CredentialOriginRefused,
@@ -621,6 +622,25 @@ async def test_webhook_without_a_credential_keeps_its_host_header(monkeypatch, w
     await deliver_webhook({}, 1)
     (request,) = wire.requests
     assert request.headers.get_list("host") == [OTHER_HOST]
+
+
+# --- the API spec ---
+
+
+def test_the_spec_says_when_an_allowed_origin_is_needed():
+    schemas = app.openapi()["components"]["schemas"]
+    created = schemas["CreateCredentialRequest"]
+    assert "allowed_origin" not in created["required"]
+    description = created["properties"]["allowed_origin"]["description"]
+    assert "Required unless credential_type is none" in description
+    updated = schemas["UpdateCredentialRequest"]["properties"]["allowed_origin"]
+    assert "together with credential_data" in updated["description"]
+
+
+def test_a_client_can_read_a_credential_without_the_allowed_origin_key():
+    response = app.openapi()["components"]["schemas"]["CredentialResponse"]
+    assert "allowed_origin" in response["properties"]
+    assert "allowed_origin" not in response["required"]
 
 
 # --- the credential routes and the MCP catalog ---
