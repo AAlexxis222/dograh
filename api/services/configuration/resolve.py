@@ -15,6 +15,7 @@ from api.errors.masked_secret import (
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.masking import (
     SERVICE_SECRET_FIELDS,
+    contains_masked_key,
     refuse_moved_secrets,
 )
 from api.services.configuration.registry import (
@@ -66,13 +67,43 @@ def _without_secrets(section: Any, *, keep: Collection[str] = ()) -> Any:
     )
 
 
+def _keys(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else [value]
+
+
+def _is_own_secret(base: Any, override: Mapping[str, Any], field: str) -> bool:
+    """Whether *override*, laid over the organization's section *base*, brings a secret of its own in *field*.
+
+    It does when the section declares *field* and the value (or any key of a list) is neither empty, nor a mask, nor
+    one of the organization's keys in *field*: a copy of the organization's key is the organization's key."""
+    if field not in type(base).model_fields:
+        return False
+    organization_keys = _keys(base.model_dump()[field])
+    return any(
+        key and not contains_masked_key(key) and key not in organization_keys
+        for key in _keys(override.get(field))
+    )
+
+
+def own_secret_field(base: Any, override: Mapping[str, Any]) -> str | None:
+    """The first secret field in which *override* brings a secret of its own, None when it brings none."""
+    return next(
+        (
+            field
+            for field in SERVICE_SECRET_FIELDS
+            if _is_own_secret(base, override, field)
+        ),
+        None,
+    )
+
+
 def _secret_taking_the_global_destination(
-    section_key: str, merged: Any, override: Mapping[str, Any]
+    section_key: str, base: Any, merged: Any, override: Mapping[str, Any]
 ) -> str | None:
-    """The first secret *override* brings, when *merged* (the override over the organization's section) goes to
-    another destination than the override alone names (its fields, or its provider's registry defaults); None when
-    both name the same one or the override brings no secret."""
-    own = next((field for field in SERVICE_SECRET_FIELDS if override.get(field)), None)
+    """The first secret of its own *override* brings, when *merged* (the override over the organization's section
+    *base*) goes to another destination than the override alone names (its fields, or its provider's registry
+    defaults); None when both name the same one or the override brings no secret of its own."""
+    own = own_secret_field(base, override)
     if own is None:
         return None
     # A key the section does not declare is not part of the merged section either.
@@ -93,7 +124,9 @@ def _lay_over_global_section(
     ``resolve_effective_config``; *checked* is whether the caller sends a key from this section."""
     merged = base.model_copy(update=override)
     base_values = base.model_dump()
-    borrowing = _secret_taking_the_global_destination(section_key, merged, override)
+    borrowing = _secret_taking_the_global_destination(
+        section_key, base, merged, override
+    )
     if not checked:
         if borrowing:
             # Not even the secret the override brings may go there: the section keeps none.

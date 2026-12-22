@@ -691,7 +691,9 @@ def _proxied_stt(api_key):
     )
 
 
-@pytest.mark.parametrize("copied", [KEY, [KEY], [LLM_KEY, KEY]])
+@pytest.mark.parametrize(
+    "copied", [KEY, [KEY], [LLM_KEY, KEY]], ids=["one", "list-of-one", "all"]
+)
 def test_a_copy_of_any_of_the_org_keys_is_not_an_own_key(copied):
     effective = resolve_effective_config(
         _proxied_stt([KEY, LLM_KEY]),
