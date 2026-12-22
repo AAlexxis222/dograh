@@ -1661,6 +1661,10 @@ export type CreateCredentialRequest = {
     credential_data: {
         [key: string]: unknown;
     };
+    /**
+     * Allowed Origin
+     */
+    allowed_origin?: string | null;
 };
 
 /**
@@ -1913,6 +1917,10 @@ export type CredentialResponse = {
      * Credential Type
      */
     credential_type: string;
+    /**
+     * Allowed Origin
+     */
+    allowed_origin: string | null;
     /**
      * Created At
      */
@@ -7787,6 +7795,10 @@ export type UpdateCredentialRequest = {
     credential_data?: {
         [key: string]: unknown;
     } | null;
+    /**
+     * Allowed Origin
+     */
+    allowed_origin?: string | null;
 };
 
 /**

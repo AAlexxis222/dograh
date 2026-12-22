@@ -459,6 +459,8 @@ export interface components {
             description: string | null;
             /** Credential Type */
             credential_type: string;
+            /** Allowed Origin */
+            allowed_origin: string | null;
             /**
              * Created At
              * Format: date-time
