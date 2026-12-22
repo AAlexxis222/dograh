@@ -55,13 +55,13 @@ def inherits_global_section(override: Mapping[str, Any], global_provider: Any) -
     )
 
 
-def _without_inherited_secrets(section: Any, override: Mapping[str, Any]) -> Any:
-    """*section* with every secret its override does not bring set to None: no organization key is left in it."""
+def _without_secrets(section: Any, *, keep: Collection[str] = ()) -> Any:
+    """*section* with every secret field it declares set to None, except the fields in *keep*."""
     return section.model_copy(
         update={
             field: None
             for field in SERVICE_SECRET_FIELDS
-            if field in type(section).model_fields and override.get(field) is None
+            if field in type(section).model_fields and field not in keep
         }
     )
 
@@ -97,9 +97,10 @@ def _lay_over_global_section(
     if not checked:
         if borrowing:
             # Not even the secret the override brings may go there: the section keeps none.
-            return _without_inherited_secrets(merged, {})
+            return _without_secrets(merged)
         if not same_service_destination(section_key, merged.model_dump(), base_values):
-            merged = _without_inherited_secrets(merged, override)
+            brought = [f for f in SERVICE_SECRET_FIELDS if override.get(f) is not None]
+            merged = _without_secrets(merged, keep=brought)
         return merged
     # At run time only an omitted override key inherits the organization's; a mask is not looked at here.
     refuse_moved_secrets(
