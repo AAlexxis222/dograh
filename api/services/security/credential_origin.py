@@ -19,6 +19,10 @@ if TYPE_CHECKING:
     from api.db.models import ExternalCredentialModel
 
 
+# In ASCII, what a host name is written with; past ASCII, everything but whitespace.
+_HOST_NAME = re.compile(r"(?:[A-Za-z0-9._-]|[^\x00-\x7f\s])+")
+
+
 class CredentialOriginRefused(ValueError):
     """A URL a credential may not be sent to: stable code, what, where, reason, hint.
 
@@ -43,7 +47,8 @@ class CredentialOriginRefused(ValueError):
 def normalized_origin(url: str) -> str | None:
     """``scheme://host[:port]`` of an http or https URL: the form an allowed origin is stored in.
 
-    ``None`` when the URL has another scheme, no readable host or port, or holds a ``{{template}}``."""
+    ``None`` when the URL has another scheme, no readable host or port, a host with a character no host name
+    has (a wildcard, a space, a comma), or holds a ``{{template}}``."""
     if "{{" in url:
         return None
     try:
@@ -55,6 +60,8 @@ def normalized_origin(url: str) -> str | None:
         return None
     if ":" in host:
         host = f"[{host}]"
+    elif not _HOST_NAME.fullmatch(host):
+        return None
     bare = f"{parts.scheme}://{host}"
     # same_url_origin knows the default ports: a port that does not change the origin is left out.
     if port is None or same_url_origin(bare, f"{bare}:{port}"):
