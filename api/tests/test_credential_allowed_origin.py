@@ -670,6 +670,39 @@ async def test_update_refuses_data_without_the_secret_of_the_stored_type(
     }
 
 
+def _header_credential(credential_type, header_name):
+    value_field = "api_key" if credential_type == "api_key" else "header_value"
+    data = {"header_name": header_name, value_field: SECRET}
+    return {"credential_type": credential_type, "credential_data": data}
+
+
+@pytest.mark.parametrize("credential_type", ["api_key", "custom_header"])
+@pytest.mark.parametrize("header_name", ["Host", " hOsT "])
+async def test_a_credential_that_would_name_the_host_is_422(
+    account, db_session, credential_type, header_name
+):
+    change = _header_credential(credential_type, header_name)
+    refused = await _create(account, **change)
+    assert refused.status_code == 422, refused.text
+    assert "Host" in refused.json()["detail"]
+
+    uuid = (await _create(account)).json()["uuid"]
+    refused = await account.client.put(
+        f"/api/v1/credentials/{uuid}", json={**change, "allowed_origin": ALLOWED}
+    )
+    assert refused.status_code == 422, refused.text
+    assert (await _stored(account, db_session, uuid))["token"] == SECRET
+
+
+@pytest.mark.parametrize("credential_type", ["api_key", "custom_header"])
+@pytest.mark.parametrize("header_name", ["X-Host", "Hostname", "Authorization"])
+async def test_a_credential_with_any_other_header_name_is_saved(
+    account, credential_type, header_name
+):
+    created = await _create(account, **_header_credential(credential_type, header_name))
+    assert created.status_code == 200, created.text
+
+
 _OPEN = {"credential_type": "none", "credential_data": {}, "allowed_origin": None}
 
 
