@@ -10,6 +10,8 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+import httpx
+
 from api.enums import WebhookCredentialType
 from api.errors.failure import url_origin
 from api.services.configuration.secret_destination import same_url_origin
@@ -79,7 +81,8 @@ def has_templated_origin(url: str) -> bool:
 
 def allowed_origin_of(credential: "ExternalCredentialModel") -> str | None:
     """The origin *credential* was saved for, ``None`` when it was saved without one."""
-    return (credential.credential_data or {}).get("allowed_origin")
+    data = credential.credential_data
+    return data.get("allowed_origin") if isinstance(data, Mapping) else None
 
 
 def with_allowed_origin(data: Mapping[str, Any], origin: str | None) -> dict[str, Any]:
@@ -108,9 +111,19 @@ def require_allowed_origin(credential: "ExternalCredentialModel", url: str) -> N
 def auth_header_for(credential: "ExternalCredentialModel", url: str) -> dict[str, str]:
     """The auth header of *credential* for a request to *url*, empty for one of type ``none``.
 
-    Raises ``CredentialOriginRefused`` when the credential may not be sent to *url*."""
+    Raises ``CredentialOriginRefused`` when the credential may not be sent to *url*, and when no header
+    can be built from its stored data: the request never goes out without the credential it is configured with."""
     require_allowed_origin(credential, url)
-    return build_auth_header(credential)
+    try:
+        header = build_auth_header(credential)
+        httpx.Headers(header)  # raises on a name or a value that is not ASCII text
+    except Exception as e:
+        # The type only: the message may repeat a part of the secret.
+        reason = (
+            f"no auth header can be built from its stored data ({type(e).__name__})"
+        )
+        raise CredentialOriginRefused(url, reason) from e
+    return header
 
 
 def headers_beside_credential(
