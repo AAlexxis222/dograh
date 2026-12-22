@@ -126,4 +126,17 @@ describe("CreateCredentialDialog creating a credential", () => {
         await screen.findByText("allowed_origin must be an http or https URL");
         expect(onOpenChange).not.toHaveBeenCalled();
     });
+
+    it("shows a validation error whose detail is a list", async () => {
+        mocks.createCredential.mockResolvedValue({
+            error: { detail: [{ type: "string_type", loc: ["body", "name"], msg: "Input should be a valid string" }] },
+        });
+        render(<CreateCredentialDialog open onOpenChange={vi.fn()} />);
+
+        type("Name *", "CRM key");
+        type("Allowed URL *", "https://api.example.com");
+        fireEvent.click(button("Create"));
+
+        await screen.findByText("Input should be a valid string");
+    });
 });
