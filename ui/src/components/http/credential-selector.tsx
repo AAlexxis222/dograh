@@ -27,20 +27,10 @@ interface CredentialSelectorProps {
     showLabel?: boolean;
 }
 
-export function CredentialSelector({
-    value,
-    onChange,
-    disabled = false,
-    placeholder = "No authentication",
-    label = "Credential",
-    description = "Select a credential for authentication, or leave empty for no auth.",
-    showLabel = true,
-}: CredentialSelectorProps) {
-    useAuth();
-
+/** The credentials of the organization, loaded on mount and again with `fetchCredentials`. */
+function useCredentials() {
     const [credentials, setCredentials] = useState<CredentialResponse[]>([]);
     const [loading, setLoading] = useState(false);
-    const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
 
     const fetchCredentials = useCallback(async () => {
         setLoading(true);
@@ -65,6 +55,23 @@ export function CredentialSelector({
     useEffect(() => {
         fetchCredentials();
     }, [fetchCredentials]);
+
+    return { credentials, loading, fetchCredentials };
+}
+
+export function CredentialSelector({
+    value,
+    onChange,
+    disabled = false,
+    placeholder = "No authentication",
+    label = "Credential",
+    description = "Select a credential for authentication, or leave empty for no auth.",
+    showLabel = true,
+}: CredentialSelectorProps) {
+    useAuth();
+
+    const { credentials, loading, fetchCredentials } = useCredentials();
+    const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
 
     const handleCredentialCreated = async (credential: CredentialResponse) => {
         await fetchCredentials();
