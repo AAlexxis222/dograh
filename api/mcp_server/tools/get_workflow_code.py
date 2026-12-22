@@ -31,6 +31,8 @@ async def get_workflow_code(workflow_id: int) -> dict[str, Any]:
         {"code": "<TS source>", "workflow_id": int, "version": "draft" | "published" | "legacy"}
 
     The LLM edits `code`, then calls `save_workflow(workflow_id, code)`.
+    Stored secrets appear masked (`****1234`): leave a mask as it is to keep
+    the stored value, or type the full new value to replace it.
     """
     user = await authenticate_mcp_request()
 

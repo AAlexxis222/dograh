@@ -72,7 +72,9 @@ async def save_workflow(workflow_id: int, code: str) -> dict[str, Any]:
 
     `code` is TypeScript source using `@dograh/sdk`. Fetch the current
     code first via `get_workflow_code(workflow_id)`, edit it, then pass
-    the full updated source here.
+    the full updated source here. Stored secrets appear masked
+    (`****1234`): leave a mask as it is to keep the stored value, or type
+    the full new value to replace it.
 
     Example code:
         import { Workflow } from "@dograh/sdk";
