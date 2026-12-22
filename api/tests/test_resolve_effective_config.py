@@ -212,7 +212,13 @@ class TestAPIKeyInheritance:
         """When override includes api_key, it takes precedence."""
         result = resolve_effective_config(
             global_config,
-            {"llm": {"model": "gpt-4.1-mini", "api_key": "sk-override-key"}},
+            {
+                "llm": {
+                    "provider": "openai",
+                    "model": "gpt-4.1-mini",
+                    "api_key": "sk-override-key",
+                }
+            },
         )
         assert result.llm.api_key == "sk-override-key"
 

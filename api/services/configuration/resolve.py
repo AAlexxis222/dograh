@@ -102,7 +102,8 @@ def _secret_taking_the_global_destination(
 ) -> str | None:
     """The first secret of its own *override* brings, when *merged* (the override over the organization's section
     *base*) goes to another destination than the override alone names (its fields, or its provider's registry
-    defaults); None when both name the same one or the override brings no secret of its own."""
+    defaults; without a provider it names none); None when both name the same one or the override brings no secret
+    of its own."""
     own = own_secret_field(base, override)
     if own is None:
         return None
