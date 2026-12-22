@@ -94,11 +94,9 @@ def stored_section_for(
     incoming: Mapping[str, Any], stored: dict[str, Any]
 ) -> dict[str, Any]:
     """The *stored* section whose secrets a save may bring back into *incoming*: without its AWS session token when
-    *incoming* leaves the token out and brings an access key of its own, because AWS credentials are one set."""
-    if (
-        stored.get("aws_session_token")
-        and incoming.get("aws_session_token") is None
-        and _is_new_secret(incoming.get("aws_access_key"), stored.get("aws_access_key"))
+    *incoming* brings an access key of its own, because AWS credentials are one set."""
+    if stored.get("aws_session_token") and _is_new_secret(
+        incoming.get("aws_access_key"), stored.get("aws_access_key")
     ):
         return {k: v for k, v in stored.items() if k != "aws_session_token"}
     return stored
