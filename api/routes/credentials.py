@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from api.db import db_client
 from api.db.models import UserModel
@@ -28,8 +28,11 @@ class CreateCredentialRequest(BaseModel):
     description: Optional[str] = None
     credential_type: WebhookCredentialType
     credential_data: dict  # Validated based on credential_type
-    # The URL whose origin the credential may be sent to. Required unless the type is none.
-    allowed_origin: Optional[str] = None
+    allowed_origin: Optional[str] = Field(
+        default=None,
+        description="An http or https URL. The credential is sent only to its origin "
+        "(scheme, host and port), the part that is stored. Required unless credential_type is none.",
+    )
 
 
 class UpdateCredentialRequest(BaseModel):
@@ -39,8 +42,11 @@ class UpdateCredentialRequest(BaseModel):
     description: Optional[str] = None
     credential_type: Optional[WebhookCredentialType] = None
     credential_data: Optional[dict] = None
-    # Changes only together with credential_data.
-    allowed_origin: Optional[str] = None
+    allowed_origin: Optional[str] = Field(
+        default=None,
+        description="The URL whose origin the credential may be sent to. It changes only "
+        "together with credential_data, and is required with it unless the credential type is none.",
+    )
 
 
 class CredentialResponse(BaseModel):
@@ -50,7 +56,7 @@ class CredentialResponse(BaseModel):
     name: str
     description: Optional[str]
     credential_type: str
-    allowed_origin: Optional[str]  # None: saved without one, so it is not sent
+    allowed_origin: Optional[str] = None  # None: saved without one, so it is not sent
     created_at: datetime
     updated_at: Optional[datetime]
 
