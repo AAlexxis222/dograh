@@ -11,7 +11,11 @@ from api.db.models import UserModel
 from api.enums import WebhookCredentialType
 from api.sdk_expose import sdk_expose
 from api.services.auth.depends import get_user
-from api.services.security.credential_origin import normalized_origin
+from api.services.security.credential_origin import (
+    allowed_origin_of,
+    normalized_origin,
+    with_allowed_origin,
+)
 
 router = APIRouter(prefix="/credentials")
 
@@ -107,16 +111,14 @@ def _data_with_allowed_origin(
     credential_data: dict,
     allowed_origin: Optional[str],
 ) -> dict:
-    """*credential_data* as it is stored: its ``allowed_origin`` is the one the request field names, never
-    one that came inside the data.
+    """*credential_data* as it is stored, with the origin the request field names.
 
     Raises:
         HTTPException: 422 when the origin is missing for a type that needs one, or is not usable
     """
-    data = {k: v for k, v in credential_data.items() if k != "allowed_origin"}
     if allowed_origin is None:
         if credential_type == WebhookCredentialType.NONE:
-            return data
+            return with_allowed_origin(credential_data, None)
         raise HTTPException(
             status_code=422,
             detail="allowed_origin is required: the URL this credential may be sent to. "
@@ -128,7 +130,7 @@ def _data_with_allowed_origin(
             status_code=422,
             detail="allowed_origin must be an http or https URL with a host and no {{template}}",
         )
-    return {**data, "allowed_origin": origin}
+    return with_allowed_origin(credential_data, origin)
 
 
 def build_credential_response(credential) -> CredentialResponse:
@@ -138,7 +140,7 @@ def build_credential_response(credential) -> CredentialResponse:
         name=credential.name,
         description=credential.description,
         credential_type=credential.credential_type,
-        allowed_origin=(credential.credential_data or {}).get("allowed_origin"),
+        allowed_origin=allowed_origin_of(credential),
         created_at=credential.created_at,
         updated_at=credential.updated_at,
     )

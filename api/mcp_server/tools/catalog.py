@@ -8,6 +8,7 @@ list the catalog before populating those fields with real UUIDs.
 from api.db import db_client
 from api.mcp_server.auth import authenticate_mcp_request
 from api.mcp_server.tracing import traced_tool
+from api.services.security.credential_origin import allowed_origin_of
 
 
 @traced_tool
@@ -76,7 +77,7 @@ async def list_credentials() -> list[dict]:
             "name": c.name,
             "description": c.description or "",
             "credential_type": c.credential_type,
-            "allowed_origin": (c.credential_data or {}).get("allowed_origin"),
+            "allowed_origin": allowed_origin_of(c),
         }
         for c in credentials
     ]

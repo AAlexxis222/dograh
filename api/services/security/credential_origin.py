@@ -7,7 +7,7 @@ the URL it is about to send to. That origin is then the only host the request na
 
 import re
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from api.enums import WebhookCredentialType
@@ -70,13 +70,26 @@ def has_templated_origin(url: str) -> bool:
     return "{{" in scheme + re.split(r"[/?#]", rest, maxsplit=1)[0]
 
 
+def allowed_origin_of(credential: "ExternalCredentialModel") -> str | None:
+    """The origin *credential* was saved for, ``None`` when it was saved without one."""
+    return (credential.credential_data or {}).get("allowed_origin")
+
+
+def with_allowed_origin(data: Mapping[str, Any], origin: str | None) -> dict[str, Any]:
+    """*data* as it is stored: its ``allowed_origin`` is *origin*, never one that came inside the data."""
+    stored = {k: v for k, v in data.items() if k != "allowed_origin"}
+    if origin is not None:
+        stored["allowed_origin"] = origin
+    return stored
+
+
 def auth_header_for(credential: "ExternalCredentialModel", url: str) -> dict[str, str]:
     """The auth header of *credential* for a request to *url*.
 
     Raises ``CredentialOriginRefused`` unless *url* has the credential's allowed origin. A credential of type
     ``none`` has no header and needs no origin."""
     if credential.credential_type != WebhookCredentialType.NONE.value:
-        origin = (credential.credential_data or {}).get("allowed_origin")
+        origin = allowed_origin_of(credential)
         if not origin:
             raise CredentialOriginRefused(url, "the credential has no allowed origin")
         if not same_url_origin(origin, url):
