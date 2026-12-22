@@ -615,3 +615,53 @@ def test_an_unchanged_save_keeps_the_own_key_next_to_its_own_destination(case):
     saved, built = _save_masked(section, org_section, stored, _masked(stored))
     assert saved == stored
     assert {name: getattr(built, name) for name in saved} == saved
+
+
+# An override with its own secret and no provider names no destination.
+
+
+@pytest.mark.parametrize("case", OWN_SECRET_CASES)
+def test_run_time_override_with_its_own_key_and_no_provider_is_refused(case):
+    section, org_section, override, destination, field = OWN_SECRET_CASES[case]
+    unnamed = {**override, **destination}
+    del unnamed["provider"]
+    with pytest.raises(MaskedSecretUnmatched) as refused:
+        resolve_effective_config(
+            _organization(section, org_section), {section: unnamed}
+        )
+    _assert_refused_for_borrowing(refused.value, section, field)
+
+
+def test_v1_save_route_refuses_an_own_key_without_a_provider():
+    body = {"workflow_configurations": {"model_overrides": {"stt": {"api_key": OWN}}}}
+    with _workflow_route({}) as db:
+        response = _workflow_client().put("/workflow/33", json=body)
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["where"] == "model_overrides:stt.api_key"
+    db.update_workflow.assert_not_awaited()
+
+
+def test_v1_save_route_refuses_a_masked_own_key_that_was_stored_without_a_provider():
+    stored = {"model_overrides": {"stt": {"api_key": OWN}}}
+    body = {
+        "workflow_configurations": {
+            "model_overrides": {
+                "stt": {"provider": "deepgram", "api_key": mask_key(OWN)}
+            }
+        }
+    }
+    with _workflow_route(stored) as db:
+        response = _workflow_client().put("/workflow/33", json=body)
+    assert response.status_code == 422, response.text
+    assert (
+        response.json()["error"]["where"]
+        == "workflow_configurations.model_overrides:stt.api_key"
+    )
+    db.update_workflow.assert_not_awaited()
+
+
+def test_an_unchecked_own_key_without_a_provider_is_in_no_built_section():
+    effective = resolve_effective_config(
+        _stored(), {"stt": {"api_key": OWN}}, checked_sections=("llm",)
+    )
+    assert effective.stt.get_all_api_keys() == []
