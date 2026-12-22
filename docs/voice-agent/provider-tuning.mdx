@@ -118,9 +118,10 @@ Speaches TTS speaks OpenAI's audio API and takes its `instructions` and `speed`.
 ## Untuned defaults
 
 Adding tuning changed no default by itself. A workflow with no `service_tuning` builds the services
-it built before, with the same values on the wire, except for the untuned defaults the privacy
-change under [Behaviour changes](#behaviour-changes) moved on purpose: the Deepgram host, the
-Deepgram training opt-out and the Amazon Nova Sonic region. The other untuned values are:
+it built before, with the same values on the wire, except for the untuned defaults the
+changes under [Behaviour changes](#behaviour-changes) moved on purpose: the Deepgram host, the
+Deepgram training opt-out, the Amazon Nova Sonic region and the Azure Speech region of a
+configuration that names none. The other untuned values are:
 
 | Provider | Setting | Value |
 | --- | --- | --- |
@@ -291,9 +292,9 @@ speed and volume in the model configuration rather than merging into it.
 
 ## Behaviour changes
 
-Nine changes ride along with this section. Eight of them came with a knob, because a knob cannot
+Ten changes ride along with this section. Eight of them came with a knob, because a knob cannot
 be exposed on a path that never worked; the Deepgram and Nova Sonic one moves untuned defaults for
-privacy, with no knob involved:
+privacy, and the Azure Speech one an unset region, with no knob involved:
 
 - **OpenAI TTS now uses the configured voice.** It previously ignored the model configuration's
   voice and always spoke with the OpenAI default. A stored voice that is not an OpenAI voice name
@@ -324,6 +325,8 @@ privacy, with no knob involved:
   opt-out is fixed, so `stt.deepgram.ctor.mip_opt_out` and `stt.dograh.ctor.mip_opt_out` are no
   longer accepted, and a Deepgram URL whose query carries its own `mip_opt_out` fails the call
   build.
+- **An unset Azure Speech region is `westeurope`** for STT and TTS, the default of the model
+  configuration (it was `eastus`). A configuration that names a region keeps it.
 - **xAI realtime `language_hint` is a Spanish value.** Only `es`, `es-ES` and `es-MX` are accepted
   when the workflow is saved (any other value is a 422 `knob_out_of_range`), and `es` is sent to
   xAI as `es-ES`. An untuned workflow sends no hint, as before. A value saved before this change
