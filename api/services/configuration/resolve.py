@@ -63,6 +63,32 @@ def _without_inherited_secrets(section: Any, override: Mapping[str, Any]) -> Any
     )
 
 
+def _lay_over_global_section(
+    section_key: str, base: Any, override: Mapping[str, Any], *, checked: bool
+) -> Any:
+    """The organization's section *base* with its same-provider *override* on top, under the destination rule of
+    ``resolve_effective_config``; *checked* is whether the caller sends a key from this section."""
+    merged = base.model_copy(update=override)
+    base_values = base.model_dump()
+    if not checked:
+        if not same_service_destination(section_key, merged.model_dump(), base_values):
+            merged = _without_inherited_secrets(merged, override)
+        return merged
+    # At run time only an omitted override key inherits the organization's; a mask is not looked at here.
+    refuse_moved_secrets(
+        section_key,
+        override,
+        base_values,
+        where=f"model_overrides:{section_key}",
+        restores_missing=True,
+        restores_masks=False,
+        reason=RUN_TIME_DESTINATION_CHANGED,
+        hint=RUN_TIME_DESTINATION_CHANGED_HINT,
+        destination_documents=(merged.model_dump(), base_values),
+    )
+    return merged
+
+
 def resolve_effective_config(
     user_config: EffectiveAIModelConfiguration,
     model_overrides: dict | None,
@@ -111,27 +137,11 @@ def resolve_effective_config(
             )
         else:
             # Same provider — merge fields onto existing config
-            merged = base.model_copy(update=override)
-            base_values = base.model_dump()
-            if checked_sections is not None and section_key not in checked_sections:
-                if not same_service_destination(
-                    section_key, merged.model_dump(), base_values
-                ):
-                    merged = _without_inherited_secrets(merged, override)
-                setattr(effective, section_key, merged)
-                continue
-            # At run time only an omitted override key inherits the organization's; a mask is not looked at here.
-            refuse_moved_secrets(
+            checked = checked_sections is None or section_key in checked_sections
+            setattr(
+                effective,
                 section_key,
-                override,
-                base_values,
-                where=f"model_overrides:{section_key}",
-                restores_missing=True,
-                restores_masks=False,
-                reason=RUN_TIME_DESTINATION_CHANGED,
-                hint=RUN_TIME_DESTINATION_CHANGED_HINT,
-                destination_documents=(merged.model_dump(), base_values),
+                _lay_over_global_section(section_key, base, override, checked=checked),
             )
-            setattr(effective, section_key, merged)
 
     return effective
