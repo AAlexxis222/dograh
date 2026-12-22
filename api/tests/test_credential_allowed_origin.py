@@ -25,6 +25,7 @@ from api.services.workflow.tools.transfer_resolver import (
     resolve_transfer_config,
 )
 from api.tasks.webhook_delivery import deliver_webhook
+from api.tests._at_rest_seed import new_context
 from api.tests.test_tool_url_guard import FakeMcpServer, Wire
 
 SECRET = "s3cret-token-value"
@@ -444,3 +445,171 @@ async def test_webhook_drops_its_host_header_beside_a_credential(monkeypatch, wi
     await deliver_webhook({}, 1)
     (request,) = wire.requests
     _assert_names_only_the_allowed_host(request)
+
+
+# --- the credential routes and the MCP catalog ---
+
+
+@pytest.fixture
+async def account(async_session, test_client_factory):
+    context = await new_context(async_session)
+    async with test_client_factory(context["user"]) as client:
+        yield SimpleNamespace(
+            client=client,
+            org=context["org"],
+            user=context["user"],
+            session=async_session,
+        )
+
+
+def _payload(**changes):
+    return {
+        "name": "CRM",
+        "credential_type": "bearer_token",
+        "credential_data": {"token": SECRET},
+        "allowed_origin": ALLOWED,
+        **changes,
+    }
+
+
+async def _create(account, **changes):
+    return await account.client.post("/api/v1/credentials/", json=_payload(**changes))
+
+
+async def _stored(account, db_session, uuid):
+    account.session.expunge_all()
+    credential = await db_session.get_credential_by_uuid(uuid, account.org.id)
+    return credential.credential_data
+
+
+@pytest.mark.parametrize(
+    "typed, origin",
+    [
+        (" HTTPS://API.Example.COM.:443/a/b?k=1 ", ALLOWED),
+        ("http://api.example.com:8080/x", "http://api.example.com:8080"),
+        ("https://user@[2001:DB8::1]:443", "https://[2001:db8::1]"),
+    ],
+)
+async def test_create_stores_and_shows_the_normalised_origin(
+    account, db_session, typed, origin
+):
+    created = await _create(account, allowed_origin=typed)
+    assert created.status_code == 200, created.text
+    assert created.json()["allowed_origin"] == origin
+    uuid = created.json()["uuid"]
+    assert await _stored(account, db_session, uuid) == {
+        "token": SECRET,
+        "allowed_origin": origin,
+    }
+    for response in (
+        created,
+        await account.client.get(f"/api/v1/credentials/{uuid}"),
+        await account.client.get("/api/v1/credentials/"),
+    ):
+        assert origin in response.text
+        assert SECRET not in response.text
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        None,
+        "",
+        "api.example.com",
+        "ftp://api.example.com",
+        "https://",
+        "https://api.example.com:99999",
+        "https://{{initial_context.host}}",
+        "https://api.example.com/{{path}}",
+    ],
+)
+async def test_create_without_a_usable_origin_is_422(account, origin):
+    refused = await _create(account, allowed_origin=origin)
+    assert refused.status_code == 422, refused.text
+    assert "allowed_origin" in refused.json()["detail"]
+    assert (await account.client.get("/api/v1/credentials/")).json() == []
+
+
+async def test_only_the_field_sets_the_stored_origin(account, db_session):
+    data = {"token": SECRET, "allowed_origin": OTHER}
+    created = await _create(account, credential_data=data)
+    assert created.json()["allowed_origin"] == ALLOWED
+
+    none = await _create(
+        account,
+        name="open",
+        credential_type="none",
+        credential_data={"allowed_origin": OTHER},
+        allowed_origin=None,
+    )
+    assert none.status_code == 200, none.text
+    assert none.json()["allowed_origin"] is None
+    assert await _stored(account, db_session, none.json()["uuid"]) == {}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"allowed_origin": OTHER},
+        {"credential_data": {"token": "another"}},
+        {"credential_data": {"token": "another", "allowed_origin": OTHER}},
+    ],
+)
+async def test_update_needs_the_secret_and_the_origin_together(
+    account, db_session, change
+):
+    uuid = (await _create(account)).json()["uuid"]
+    refused = await account.client.put(f"/api/v1/credentials/{uuid}", json=change)
+    assert refused.status_code == 422, refused.text
+    assert "secret again" in refused.json()["detail"]
+    assert await _stored(account, db_session, uuid) == {
+        "token": SECRET,
+        "allowed_origin": ALLOWED,
+    }
+
+
+async def test_update_moves_the_origin_only_with_the_secret(account, db_session):
+    uuid = (await _create(account)).json()["uuid"]
+    url = f"/api/v1/credentials/{uuid}"
+
+    renamed = await account.client.put(url, json={"name": "renamed"})
+    assert renamed.json()["allowed_origin"] == ALLOWED
+
+    data = {"token": SECRET, "allowed_origin": "https://ignored.example.org"}
+    moved = await account.client.put(
+        url, json={"credential_data": data, "allowed_origin": f"{OTHER}/path"}
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["allowed_origin"] == OTHER
+    assert SECRET not in moved.text
+    assert (await _stored(account, db_session, uuid))["allowed_origin"] == OTHER
+
+
+async def test_a_credential_saved_before_shows_no_origin(monkeypatch, account):
+    from api.db import db_client
+    from api.mcp_server.tools import catalog
+
+    old = await db_client.create_credential(
+        organization_id=account.org.id,
+        user_id=account.user.id,
+        name="old",
+        credential_type="bearer_token",
+        credential_data={"token": SECRET},
+    )
+    await _create(account)
+    shown = await account.client.get(f"/api/v1/credentials/{old.credential_uuid}")
+    assert shown.json()["allowed_origin"] is None
+
+    monkeypatch.setattr(
+        catalog,
+        "authenticate_mcp_request",
+        AsyncMock(
+            return_value=SimpleNamespace(selected_organization_id=account.org.id)
+        ),
+    )
+    listed = await catalog.list_credentials()
+    assert {c["name"]: c["allowed_origin"] for c in listed} == {
+        "CRM": ALLOWED,
+        "old": None,
+    }
+    assert SECRET not in str(listed)

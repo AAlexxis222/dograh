@@ -11,6 +11,7 @@ from api.db.models import UserModel
 from api.enums import WebhookCredentialType
 from api.sdk_expose import sdk_expose
 from api.services.auth.depends import get_user
+from api.services.security.credential_origin import normalized_origin
 
 router = APIRouter(prefix="/credentials")
 
@@ -23,6 +24,8 @@ class CreateCredentialRequest(BaseModel):
     description: Optional[str] = None
     credential_type: WebhookCredentialType
     credential_data: dict  # Validated based on credential_type
+    # The URL whose origin the credential may be sent to. Required unless the type is none.
+    allowed_origin: Optional[str] = None
 
 
 class UpdateCredentialRequest(BaseModel):
@@ -32,6 +35,8 @@ class UpdateCredentialRequest(BaseModel):
     description: Optional[str] = None
     credential_type: Optional[WebhookCredentialType] = None
     credential_data: Optional[dict] = None
+    # Changes only together with credential_data.
+    allowed_origin: Optional[str] = None
 
 
 class CredentialResponse(BaseModel):
@@ -41,6 +46,7 @@ class CredentialResponse(BaseModel):
     name: str
     description: Optional[str]
     credential_type: str
+    allowed_origin: Optional[str]  # None: saved without one, so it is not sent
     created_at: datetime
     updated_at: Optional[datetime]
 
@@ -96,6 +102,35 @@ def validate_credential_data(
             )
 
 
+def _data_with_allowed_origin(
+    credential_type: WebhookCredentialType,
+    credential_data: dict,
+    allowed_origin: Optional[str],
+) -> dict:
+    """*credential_data* as it is stored: its ``allowed_origin`` is the one the request field names, never
+    one that came inside the data.
+
+    Raises:
+        HTTPException: 422 when the origin is missing for a type that needs one, or is not usable
+    """
+    data = {k: v for k, v in credential_data.items() if k != "allowed_origin"}
+    if allowed_origin is None:
+        if credential_type == WebhookCredentialType.NONE:
+            return data
+        raise HTTPException(
+            status_code=422,
+            detail="allowed_origin is required: the URL this credential may be sent to. "
+            "To change a credential, type the secret again together with allowed_origin",
+        )
+    origin = normalized_origin(allowed_origin)
+    if origin is None:
+        raise HTTPException(
+            status_code=422,
+            detail="allowed_origin must be an http or https URL with a host and no {{template}}",
+        )
+    return {**data, "allowed_origin": origin}
+
+
 def build_credential_response(credential) -> CredentialResponse:
     """Build a response from a credential model (excluding sensitive data)."""
     return CredentialResponse(
@@ -103,6 +138,7 @@ def build_credential_response(credential) -> CredentialResponse:
         name=credential.name,
         description=credential.description,
         credential_type=credential.credential_type,
+        allowed_origin=(credential.credential_data or {}).get("allowed_origin"),
         created_at=credential.created_at,
         updated_at=credential.updated_at,
     )
@@ -157,6 +193,9 @@ async def create_credential(
 
     # Validate credential data structure
     validate_credential_data(request.credential_type, request.credential_data)
+    credential_data = _data_with_allowed_origin(
+        request.credential_type, request.credential_data, request.allowed_origin
+    )
 
     try:
         credential = await db_client.create_credential(
@@ -165,7 +204,7 @@ async def create_credential(
             name=request.name,
             description=request.description,
             credential_type=request.credential_type.value,
-            credential_data=request.credential_data,
+            credential_data=credential_data,
         )
 
         return build_credential_response(credential)
@@ -234,6 +273,26 @@ async def update_credential(
     if request.credential_type and request.credential_data:
         validate_credential_data(request.credential_type, request.credential_data)
 
+    credential_data = request.credential_data
+    if credential_data is not None:
+        credential_type = request.credential_type
+        if credential_type is None:
+            stored = await db_client.get_credential_by_uuid(
+                credential_uuid, user.selected_organization_id
+            )
+            if not stored:
+                raise HTTPException(status_code=404, detail="Credential not found")
+            credential_type = WebhookCredentialType(stored.credential_type)
+        credential_data = _data_with_allowed_origin(
+            credential_type, credential_data, request.allowed_origin
+        )
+    elif request.allowed_origin is not None:
+        raise HTTPException(
+            status_code=422,
+            detail="allowed_origin changes only with the secret: type the secret again "
+            "(send credential_data together with allowed_origin)",
+        )
+
     try:
         credential = await db_client.update_credential(
             credential_uuid=credential_uuid,
@@ -243,7 +302,7 @@ async def update_credential(
             credential_type=request.credential_type.value
             if request.credential_type
             else None,
-            credential_data=request.credential_data,
+            credential_data=credential_data,
         )
 
         if not credential:

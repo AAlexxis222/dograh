@@ -62,7 +62,9 @@ async def list_credentials() -> list[dict]:
 
     Returns each credential's `credential_uuid` (use this in node
     `credential_uuid` / `pre_call_fetch_credential_uuid` properties), `name`,
-    `description`, and `credential_type`.
+    `description`, `credential_type`, and `allowed_origin`: the only origin
+    (scheme, host, port) the credential is sent to (null: it is not sent until
+    saved again).
     """
     user = await authenticate_mcp_request()
     credentials = await db_client.get_credentials_for_organization(
@@ -74,6 +76,7 @@ async def list_credentials() -> list[dict]:
             "name": c.name,
             "description": c.description or "",
             "credential_type": c.credential_type,
+            "allowed_origin": (c.credential_data or {}).get("allowed_origin"),
         }
         for c in credentials
     ]

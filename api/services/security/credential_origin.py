@@ -7,6 +7,7 @@ the URL it is about to send to. That origin is then the only host the request na
 
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from api.enums import WebhookCredentialType
 from api.errors.failure import url_origin
@@ -36,6 +37,29 @@ class CredentialOriginRefused(ValueError):
         super().__init__(
             f"code={self.code} what={self.what} where={self.where} reason={reason} hint={self.hint}"
         )
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def normalized_origin(url: str) -> str | None:
+    """``scheme://host[:port]`` of an http or https URL: the form an allowed origin is stored in.
+
+    ``None`` when the URL has another scheme, no readable host or port, or holds a ``{{template}}``."""
+    if "{{" in url:
+        return None
+    try:
+        parts = urlsplit(url.strip())
+        host, port = (parts.hostname or "").rstrip("."), parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in _DEFAULT_PORTS or not host:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    if port is not None and port != _DEFAULT_PORTS[parts.scheme]:
+        host = f"{host}:{port}"
+    return f"{parts.scheme}://{host}"
 
 
 def auth_header_for(credential: "ExternalCredentialModel", url: str) -> dict[str, str]:
