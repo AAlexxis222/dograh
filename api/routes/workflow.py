@@ -1150,6 +1150,17 @@ _V2_OVERRIDE_WHERE = (
 )
 
 
+def _refused_configuration_detail(exc: ValueError) -> str:
+    """The 422 text of a refused model configuration. A validation error quotes the section it validated, where the
+    stored secrets are back by then, so only its fields and messages are named."""
+    if not isinstance(exc, ValidationError):
+        return str(exc)
+    errors = exc.errors(include_input=False, include_url=False, include_context=False)
+    return "; ".join(
+        f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in errors
+    )
+
+
 @dataclass(frozen=True)
 class _OverrideSave:
     """The override branch a workflow save takes, with the organization's configuration it needs."""
@@ -1363,8 +1374,10 @@ async def update_workflow(
                     organization_id=user.selected_organization_id,
                     created_by=user.provider_id,
                 )
-            except (ValidationError, ValueError) as e:
-                raise HTTPException(status_code=422, detail=str(e))
+            except ValueError as e:
+                raise HTTPException(
+                    status_code=422, detail=_refused_configuration_detail(e)
+                )
             workflow_configurations = {
                 **workflow_configurations,
                 WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY: v2_override.model_dump(
@@ -1395,7 +1408,9 @@ async def update_workflow(
                         created_by=user.provider_id,
                     )
             except ValueError as e:
-                raise HTTPException(status_code=422, detail=str(e))
+                raise HTTPException(
+                    status_code=422, detail=_refused_configuration_detail(e)
+                )
             if resolved_config.source == "organization_v2":
                 workflow_configurations = {
                     **workflow_configurations,
