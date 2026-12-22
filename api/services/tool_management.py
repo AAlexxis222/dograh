@@ -75,44 +75,33 @@ def build_tool_response(tool: Any, include_created_by: bool = False) -> ToolResp
     )
 
 
-def _credential_uuid_from_definition(definition: dict[str, Any]) -> Optional[str]:
+def _credential_blocks(definition: dict[str, Any]) -> list[dict[str, Any]]:
+    """The blocks of *definition* that name a credential, of the two that can: ``config`` and ``config.resolver``."""
     config = definition.get("config")
     if not isinstance(config, dict):
-        return None
-    credential_uuid = config.get("credential_uuid")
-    return credential_uuid if isinstance(credential_uuid, str) else None
+        return []
+    return [
+        block
+        for block in (config, config.get("resolver"))
+        if isinstance(block, dict)
+        and isinstance(block.get("credential_uuid"), str)
+        and block["credential_uuid"]
+    ]
 
 
 def _credential_uuids_from_definition(definition: dict[str, Any]) -> list[str]:
-    credential_uuids: list[str] = []
-    top_level = _credential_uuid_from_definition(definition)
-    if top_level:
-        credential_uuids.append(top_level)
-
-    config = definition.get("config")
-    if isinstance(config, dict):
-        resolver = config.get("resolver")
-        if isinstance(resolver, dict):
-            resolver_credential_uuid = resolver.get("credential_uuid")
-            if isinstance(resolver_credential_uuid, str) and resolver_credential_uuid:
-                credential_uuids.append(resolver_credential_uuid)
-
-    return list(dict.fromkeys(credential_uuids))
+    blocks = _credential_blocks(definition)
+    return list(dict.fromkeys(block["credential_uuid"] for block in blocks))
 
 
 def _refuse_urls_outside_credential_origin(
     definition: dict[str, Any], credentials: dict[str, Any]
 ) -> None:
     """Refuse a URL the definition would send a credential to outside its allowed origin."""
-    config = definition.get("config")
-    if not isinstance(config, dict):
-        return
-    for block in (config, config.get("resolver")):
-        if not isinstance(block, dict):
-            continue
-        credential = credentials.get(block.get("credential_uuid"))
+    for block in _credential_blocks(definition):
+        credential = credentials[block["credential_uuid"]]
         url = block.get("url")
-        if credential is None or not url or has_templated_origin(url):
+        if not url or has_templated_origin(url):
             continue
         try:
             auth_header_for(credential, url)
