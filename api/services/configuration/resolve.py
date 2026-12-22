@@ -123,6 +123,10 @@ def _lay_over_global_section(
 ) -> Any:
     """The organization's section *base* with its same-provider *override* on top, under the destination rule of
     ``resolve_effective_config``; *checked* is whether the caller sends a key from this section."""
+    if _is_own_secret(base, override, "aws_access_key"):
+        # AWS credentials are one set: the organization's session token belongs to the organization's access key.
+        kept = [f for f in SERVICE_SECRET_FIELDS if f != "aws_session_token"]
+        base = _without_secrets(base, keep=kept)
     merged = base.model_copy(update=override)
     base_values = base.model_dump()
     borrowing = _secret_taking_the_global_destination(
