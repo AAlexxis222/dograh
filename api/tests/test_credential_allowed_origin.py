@@ -408,13 +408,13 @@ async def test_webhook_to_another_origin_is_parked_after_the_last_attempt(
 # --- the tool save ---
 
 
-def _definition(url=None, resolver_url=None):
+def _definition(url=None, resolver_url=None, tool_type="http_api"):
     config = {}
     if url is not None:
         config.update(url=url, credential_uuid="cred")
     if resolver_url is not None:
         config["resolver"] = {"url": resolver_url, "credential_uuid": "cred"}
-    return {"type": "http_api", "config": config}
+    return {"type": tool_type, "config": config}
 
 
 @pytest.mark.parametrize(
@@ -438,6 +438,12 @@ async def test_a_tool_inside_the_credential_origin_is_saved(monkeypatch, definit
         _definition(url=f"{OTHER}/x"),
         _definition(url=f"{OTHER}/x/{{{{id}}}}"),
         _definition(resolver_url=f"{OTHER}/route"),
+        # These two URLs are never rendered: a template in the host stays there.
+        _definition(url="https://{{initial_context.host}}/mcp", tool_type="mcp"),
+        _definition(
+            resolver_url="https://{{initial_context.host}}/route",
+            tool_type="transfer_call",
+        ),
     ],
 )
 async def test_a_tool_outside_the_credential_origin_is_refused_at_save(
