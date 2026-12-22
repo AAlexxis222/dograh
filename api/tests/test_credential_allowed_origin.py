@@ -516,6 +516,8 @@ async def test_a_tool_outside_the_credential_origin_is_refused_at_save(
     with pytest.raises(ToolManagementError) as caught:
         await validate_tool_references(definition, organization_id=42)
     assert caught.value.error_code == REFUSED
+    # No request exists when a tool is saved.
+    assert "what=the credential is not allowed at this URL " in caught.value.message
     assert SECRET not in caught.value.message
 
 
