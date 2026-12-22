@@ -225,8 +225,10 @@ async def test_custom_tool_sends_nothing_to_another_origin(
     assert SECRET not in str(result)
 
 
-async def _resolve_transfer(url):
+async def _resolve_transfer(url, headers=None):
     resolver = {"type": "http", "url": url, "credential_uuid": "cred"}
+    if headers:
+        resolver["headers"] = headers
     return await resolve_transfer_config(
         tool=SimpleNamespace(tool_uuid="t-1"),
         config={"destination_source": "dynamic", "resolver": resolver},
@@ -310,7 +312,7 @@ async def test_mcp_refresh_names_the_refused_origin(monkeypatch):
     assert server.requests == []
 
 
-def _delivery_db(monkeypatch, endpoint_url):
+def _delivery_db(monkeypatch, endpoint_url, custom_headers=None):
     delivery = SimpleNamespace(
         id=1,
         delivery_uuid="uuid-1",
@@ -320,7 +322,7 @@ def _delivery_db(monkeypatch, endpoint_url):
         endpoint_url=endpoint_url,
         http_method="POST",
         payload={"event": "call_done"},
-        custom_headers=None,
+        custom_headers=custom_headers,
         credential_uuid="cred",
         attempt_count=0,
         max_attempts=5,
@@ -396,3 +398,49 @@ async def test_a_tool_outside_the_credential_origin_is_refused_at_save(
         await validate_tool_references(definition, organization_id=42)
     assert caught.value.error_code == REFUSED
     assert SECRET not in caught.value.message
+
+
+# --- the Host header of the tool or node, when a credential is attached ---
+
+OTHER_HOST = "other.example.net"
+
+
+def _assert_names_only_the_allowed_host(request):
+    assert request.headers.get_list("host") == ["api.example.com"]
+    assert request.headers["authorization"] == HEADER
+    assert request.headers["x-keep"] == "1"
+
+
+async def test_custom_tool_drops_its_host_header_beside_a_credential(monkeypatch, wire):
+    _db(monkeypatch, "api.services.workflow.tools.custom_tool")
+    tool = _http_tool(f"{ALLOWED}/items")
+    tool.definition["config"]["headers"] = {"hOsT": OTHER_HOST, "X-Keep": "1"}
+    await execute_http_tool(tool, {}, organization_id=42)
+    (request,) = wire.requests
+    _assert_names_only_the_allowed_host(request)
+
+
+async def test_transfer_resolver_drops_its_host_header_beside_a_credential(
+    monkeypatch, wire
+):
+    wire._handler = lambda request: _transfer_answer()
+    _db(monkeypatch, "api.services.workflow.tools.transfer_resolver")
+    await _resolve_transfer(
+        f"{ALLOWED}/route", headers={"Host": OTHER_HOST, "X-Keep": "1"}
+    )
+    (request,) = wire.requests
+    _assert_names_only_the_allowed_host(request)
+
+
+async def test_webhook_drops_its_host_header_beside_a_credential(monkeypatch, wire):
+    _delivery_db(
+        monkeypatch,
+        f"{ALLOWED}/hook",
+        custom_headers=[
+            {"key": "HOST", "value": OTHER_HOST},
+            {"key": "X-Keep", "value": "1"},
+        ],
+    )
+    await deliver_webhook({}, 1)
+    (request,) = wire.requests
+    _assert_names_only_the_allowed_host(request)

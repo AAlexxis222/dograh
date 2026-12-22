@@ -39,6 +39,7 @@ from api.errors.failure import (
 from api.services.security.credential_origin import (
     CredentialOriginRefused,
     auth_header_for,
+    headers_beside_credential,
 )
 from api.services.security.egress_guard import EgressBlocked, RefusalKind, guard_egress
 from api.tasks.function_names import FunctionNames
@@ -210,23 +211,27 @@ async def _build_headers(delivery: WebhookDeliveryModel, attempt: int) -> dict:
     """Assemble request headers, re-resolving credential auth at send time so
     secrets are never persisted on the delivery row and rotation is honoured."""
     headers = {"Content-Type": "application/json"}
+    auth: dict[str, str] = {}
 
     if delivery.credential_uuid:
         credential = await db_client.get_credential_by_uuid(
             delivery.credential_uuid, delivery.organization_id
         )
         if credential:
-            headers.update(auth_header_for(credential, delivery.endpoint_url))
+            auth = auth_header_for(credential, delivery.endpoint_url)
+            headers.update(auth)
         else:
             logger.warning(
                 f"Credential {delivery.credential_uuid} not found for webhook "
                 f"'{delivery.webhook_name}' (delivery {delivery.id})"
             )
 
-    for h in delivery.custom_headers or []:
-        key, value = h.get("key"), h.get("value")
-        if key and value:
-            headers[key] = value
+    custom_headers = {
+        h["key"]: h["value"]
+        for h in delivery.custom_headers or []
+        if h.get("key") and h.get("value")
+    }
+    headers.update(headers_beside_credential(custom_headers, auth))
 
     # Stable idempotency signal so the receiver can dedupe retried deliveries.
     headers["X-Dograh-Delivery-Id"] = delivery.delivery_uuid

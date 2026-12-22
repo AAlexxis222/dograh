@@ -2,9 +2,10 @@
 
 The origin (scheme, host, port) is kept beside the secret, in ``credential_data["allowed_origin"]``, so it cannot
 change without the secret being written again. Every sender builds its auth header through ``auth_header_for``, on
-the URL it is about to send to.
+the URL it is about to send to. That origin is then the only host the request names.
 """
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from api.enums import WebhookCredentialType
@@ -51,3 +52,17 @@ def auth_header_for(credential: "ExternalCredentialModel", url: str) -> dict[str
                 url, "this is not the origin the credential was saved for"
             )
     return build_auth_header(credential)
+
+
+def headers_beside_credential(
+    headers: Mapping[str, str], credential_header: Mapping[str, str]
+) -> dict[str, str]:
+    """The tool's or node's own *headers* as they are sent with *credential_header*.
+
+    With a credential header attached, a configured ``Host`` is left out: the URL, whose origin was checked,
+    is the only thing that names the host."""
+    return {
+        name: value
+        for name, value in headers.items()
+        if not (credential_header and name.lower() == "host")
+    }

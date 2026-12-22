@@ -21,6 +21,7 @@ from api.services.configuration.masking import mask_key
 from api.services.security.credential_origin import (
     CredentialOriginRefused,
     auth_header_for,
+    headers_beside_credential,
 )
 from api.services.security.egress_guard import ToolUrlBlocked, guard_egress
 from api.utils.template_renderer import (
@@ -487,9 +488,10 @@ async def execute_http_tool(
     credential_uuid = config.get("credential_uuid")
     if credential_uuid and organization_id:
         try:
-            headers.update(
-                await _credential_headers(tool, credential_uuid, organization_id, url)
+            auth = await _credential_headers(
+                tool, credential_uuid, organization_id, url
             )
+            headers = {**headers_beside_credential(headers, auth), **auth}
         except CredentialOriginRefused as e:
             logger.error(f"Custom tool '{tool.name}' credential refused: {e}")
             return build_result(_refusal_result(e))

@@ -14,6 +14,7 @@ from api.db import db_client
 from api.services.security.credential_origin import (
     CredentialOriginRefused,
     auth_header_for,
+    headers_beside_credential,
 )
 from api.services.security.egress_guard import ToolUrlBlocked, guard_egress
 from api.services.security.redaction import argument_names, mask_phone
@@ -275,12 +276,13 @@ async def _execute_http_resolver(
         )
         if credential:
             try:
-                headers.update(auth_header_for(credential, url))
+                auth = auth_header_for(credential, url)
             except CredentialOriginRefused as exc:
                 logger.warning(
                     f"Transfer resolver blocked resolution_id={resolution_id}: {exc}"
                 )
                 raise TransferResolutionError(exc.code, str(exc)) from exc
+            headers = {**headers_beside_credential(headers, auth), **auth}
         else:
             raise TransferResolutionError(
                 "credential_not_found",
