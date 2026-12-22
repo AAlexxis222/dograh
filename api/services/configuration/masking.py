@@ -12,7 +12,7 @@ The rules are simple:
 """
 
 import copy
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Mapping
 from typing import Any, Dict, Optional
 
@@ -295,17 +295,33 @@ def _anchor(document: Any, path: tuple[str | int, ...]) -> Any:
     return document
 
 
-def _stored_candidates(
-    stored: Any, pattern: tuple[str, ...]
-) -> dict[tuple[Any, ...], list[tuple[Any, Any]]]:
-    """The stored leaves of *pattern* by identity, each with the anchor it was stored under."""
-    candidates: dict[tuple[Any, ...], list[tuple[Any, Any]]] = defaultdict(list)
-    if stored:
-        for path, container, key in iter_leaves(stored, pattern, (), indexed=True):
-            candidates[_identity(stored, path)].append(
-                (container[key], _anchor(stored, path))
-            )
-    return candidates
+class _StoredLeaves:
+    """The stored leaves of one *pattern*, looked up by identity and mask in constant time: a list may repeat an
+    identity thousands of times (custom headers with one key) and a scan per leaf would block the event loop."""
+
+    def __init__(self, stored: Any, pattern: tuple[str, ...]) -> None:
+        self._by_mask: dict[tuple[Any, str], deque[tuple[int, str, Any]]] = defaultdict(
+            deque
+        )
+        self._taken: set[int] = set()
+        leaves = iter_leaves(stored, pattern, (), indexed=True) if stored else ()
+        for number, (path, container, key) in enumerate(leaves):
+            real = container[key]
+            if not isinstance(real, str) or not real:
+                continue
+            leaf = (number, real, _anchor(stored, path))
+            for mask in {mask_key(real), _length_revealing_mask(real)}:
+                self._by_mask[_identity(stored, path), mask].append(leaf)
+
+    def take(self, identity: tuple[Any, ...], mask: str) -> tuple[str, Any] | None:
+        """The first leaf not taken yet that *mask* masks, with the anchor it was stored under."""
+        pool = self._by_mask.get((identity, mask))
+        while pool:
+            number, real, anchor = pool.popleft()
+            if number not in self._taken:
+                self._taken.add(number)
+                return real, anchor
+        return None
 
 
 def merge_masked_paths(
@@ -330,23 +346,15 @@ def merge_masked_paths(
     destinations = destinations or {}
     for pattern in paths:
         fields = destinations.get(pattern)
-        candidates = _stored_candidates(stored, pattern)
+        candidates = _StoredLeaves(stored, pattern)
         for path, container, key in iter_leaves(incoming, pattern, (), indexed=True):
             value = container[key]
             if not isinstance(value, str):
                 continue
             identity = _identity(incoming, path)
-            pool = candidates.get(identity, [])
-            match = next(
-                (
-                    index
-                    for index, (real, _) in enumerate(pool)
-                    if isinstance(real, str) and real and is_mask_of(value, real)
-                ),
-                None,
-            )
+            match = candidates.take(identity, value)
             if match is not None:
-                real, stored_anchor = pool.pop(match)
+                real, stored_anchor = match
                 if fields is not None and not same_destination(
                     _anchor(incoming, path),
                     stored_anchor,

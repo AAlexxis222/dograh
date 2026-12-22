@@ -24,12 +24,12 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from api.db import db_client
 from api.errors.masked_secret import DESTINATION_CHANGED
 from api.mcp_server import tracing
+from api.mcp_server.tools._workflow_projection import mask_for_code
 from api.mcp_server.tools.create_workflow import create_workflow
 from api.mcp_server.tools.get_workflow_code import get_workflow_code
 from api.mcp_server.tools.save_workflow import save_workflow
 from api.mcp_server.tools.tool_creation import create_tool
 from api.mcp_server.tools.workflows import get_workflow
-from api.services.configuration.masking import mask_workflow_definition
 
 
 def _canary(tail: str) -> str:
@@ -92,7 +92,7 @@ def _stored_graph() -> dict:
 
 def _as_resubmitted(stored: dict) -> dict:
     """What a parse of the read code yields: masks, reordered nodes, new ids."""
-    masked = mask_workflow_definition(stored)
+    masked, _ = mask_for_code(stored)
     nodes = list(reversed(masked["nodes"]))
     new_ids = {node["id"]: str(i) for i, node in enumerate(nodes, start=1)}
     for node in nodes:
@@ -191,8 +191,9 @@ async def test_read_generates_code_from_a_masked_graph(reader):
         await reader(workflow_id=1)
 
     handed = generate.call_args.args[0]
-    assert _header(handed, "crm") == "****1111"
-    assert _header(handed, "billing") == "****1111"
+    # One mask for two values: each is numbered.
+    assert _header(handed, "crm") == "****1111#1"
+    assert _header(handed, "billing") == "****1111#2"
     assert _named(handed, "review")["qa_api_key"] == "****2222"
     assert stored == _stored_graph()
 
@@ -329,7 +330,7 @@ async def test_save_keeps_the_secrets_of_webhooks_only_their_values_tell_apart(e
     )
     for node in stored["nodes"][2:]:
         node["data"]["endpoint_url"] = "https://shared.example.com/hook"
-    payload = mask_workflow_definition(stored)
+    payload, _ = mask_for_code(stored)
     webhooks = payload["nodes"][2:]
     edit(webhooks)
     payload["nodes"][2:] = webhooks

@@ -1,17 +1,21 @@
 from __future__ import annotations
 
-import copy
+from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from api.db import db_client
-from api.errors.masked_secret import MaskedSecretUnmatched
+from api.errors.masked_secret import MaskedSecretUnmatched, SecretDestinationChanged
 from api.mcp_server.ts_bridge import generate_code
+from api.services.configuration.credential_refs import is_credential_marker
 from api.services.configuration.masking import (
+    contains_masked_key,
     mask_workflow_definition,
-    merge_masked_paths,
 )
+from api.services.configuration.secret_destination import same_destination
 from api.services.security import secret_surfaces
+from api.services.security.secret_walk import iter_leaves
 
 
 @dataclass(frozen=True)
@@ -51,72 +55,100 @@ async def select_workflow_projection_source(workflow: Any) -> WorkflowProjection
     )
 
 
+@dataclass(frozen=True)
+class _SecretLeaf:
+    """One registered secret field of a graph: `container[key]` in `node`."""
+
+    pattern: tuple[str, ...]
+    node: dict[str, Any]
+    container: dict[str, Any]
+    key: str
+
+    @property
+    def value(self) -> Any:
+        return self.container[self.key]
+
+    @property
+    def field(self) -> tuple[Any, ...]:
+        """What the field is, wherever its node is: the node type, the
+        registered path and, for a custom header, the header key."""
+        row = self.container if self.container is not self.node["data"] else {}
+        return self.node["type"], self.pattern, row.get("key")
+
+
+def _secret_leaves(graph: dict[str, Any] | None) -> Iterator[_SecretLeaf]:
+    for pattern in secret_surfaces.WORKFLOW_GRAPH_SECRET_PATHS:
+        for path, container, key in iter_leaves(graph, pattern, (), indexed=True):
+            yield _SecretLeaf(pattern, graph["nodes"][path[1]], container, key)
+
+
+def mask_for_code(
+    graph: dict[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, _SecretLeaf]]:
+    """A copy of `graph` with its secrets masked, and the stored field each
+    mask stands for.
+
+    A mask is the same for every value with its last characters, and the parser
+    renumbers nodes, so neither says which stored field a mask came from. Where
+    a mask repeats in the graph each one therefore gets its position
+    (`****1234#2`): a mask in the code names one stored field and no other."""
+    masked = mask_workflow_definition(graph) or {}
+    hidden = [
+        (stored, shown)
+        for stored, shown in zip(
+            _secret_leaves(graph), _secret_leaves(masked), strict=True
+        )
+        if isinstance(stored.value, str)
+        and stored.value
+        and not is_credential_marker(stored.value)
+    ]
+    repeats = Counter(shown.value for _, shown in hidden)
+    seen: Counter[str] = Counter()
+    fields: dict[str, _SecretLeaf] = {}
+    for stored, shown in hidden:
+        mask = shown.value
+        # A mask that holds a "#" of its own is numbered too, so that no numbered
+        # mask can be read as another one.
+        if repeats[mask] > 1 or "#" in mask:
+            seen[mask] += 1
+            shown.container[shown.key] = mask = f"{mask}#{seen[mask]}"
+        fields[mask] = stored
+    return masked, fields
+
+
 def restore_masked_secrets(
     payload: dict[str, Any], previous: dict[str, Any] | None
 ) -> None:
-    """Restore, in place, each masked graph secret of a parsed `payload`
-    from the nodes of `previous`.
+    """Replace, in place, each mask `mask_for_code` put in the code of
+    `previous` with the stored value it names.
 
-    A mask that no stored node accounts for raises `MaskedSecretUnmatched`;
-    it is never stored. That is why `merge_workflow_api_keys` and
-    `refuse_masked_secrets` are not used here: they keep an unmatched mask
-    of a node secret field (`qa_api_key`, the integration keys) as sent."""
-    stored_nodes = (previous or {}).get("nodes") or []
-    used: list[dict[str, Any]] = []
-    for node in payload.get("nodes") or []:
-        node["data"] = _restored_node_data(node, stored_nodes, used)
-
-
-def _restored_node_data(
-    node: dict[str, Any],
-    stored_nodes: list[dict[str, Any]],
-    used: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """The data of `node` with its masks restored from one stored node.
-
-    The parser renumbers nodes, so an id does not say which stored node this
-    one was. The stored nodes of its type are tried, those of the same name
-    first and, among those, the ones no other node was restored from (`used`,
-    extended here), until one holds every masked value for the same
-    destination. When none does, the refusal of the first one is raised."""
-    name = _node_name(node)
-    candidates = sorted(
-        (stored for stored in stored_nodes if stored.get("type") == node["type"]),
-        key=lambda stored: (
-            _node_name(stored) != name,
-            any(stored is other for other in used),
-        ),
-    )
-    refusals: list[MaskedSecretUnmatched] = []
-    # With no candidate, an empty node: a mask is refused, any other data passes.
-    for stored in candidates or [{}]:
-        # A refused attempt may be half restored, so each one gets its own copy.
-        attempt = copy.deepcopy(node)
-        try:
-            merge_masked_paths(
-                {"nodes": [attempt]},
-                {"nodes": [{**stored, "id": node["id"]}]},
-                secret_surfaces.WORKFLOW_GRAPH_SECRET_PATHS,
-                where="workflow_definition",
-                destinations=secret_surfaces.SECRET_DESTINATIONS,
-            )
-        except MaskedSecretUnmatched as e:
-            refusals.append(e)
-        else:
-            # A node without masks takes nothing from the stored one.
-            if attempt["data"] != node["data"]:
-                used.append(stored)
-            return attempt["data"]
-    raise refusals[0]
-
-
-def _node_name(node: dict[str, Any]) -> str | None:
-    return (node.get("data") or {}).get("name")
+    The value goes back only to the same field, for the same destination; any
+    other mask raises `MaskedSecretUnmatched` and is never stored. A copied
+    node keeps the values of the node it copies."""
+    _, fields = mask_for_code(previous)
+    for leaf in _secret_leaves(payload):
+        if not isinstance(leaf.value, str) or not contains_masked_key(leaf.value):
+            continue
+        name = leaf.node["data"].get("name") or leaf.node["id"]
+        where = f"workflow_definition:nodes[{name}].{'.'.join(leaf.pattern[1:])}"
+        stored = fields.get(leaf.value)
+        if stored is None or stored.field != leaf.field:
+            raise MaskedSecretUnmatched(where)
+        if not same_destination(
+            leaf.node,
+            stored.node,
+            secret_surfaces.SECRET_DESTINATIONS[leaf.pattern],
+            url_fields=secret_surfaces.SECRET_DESTINATION_URL_FIELDS,
+            defaults=secret_surfaces.SECRET_DESTINATION_DEFAULTS,
+            conditions=secret_surfaces.SECRET_DESTINATION_CONDITIONS,
+        ):
+            raise SecretDestinationChanged(where)
+        leaf.container[leaf.key] = stored.value
 
 
 async def project_workflow_to_sdk_view(workflow: Any) -> dict[str, Any]:
     source = await select_workflow_projection_source(workflow)
-    graph = mask_workflow_definition(source.payload) or {}
+    graph, _ = mask_for_code(source.payload)
     code = await generate_code(graph, workflow_name=workflow.name or "")
     return {
         "name": workflow.name or "",

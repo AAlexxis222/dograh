@@ -73,8 +73,9 @@ async def save_workflow(workflow_id: int, code: str) -> dict[str, Any]:
     `code` is TypeScript source using `@dograh/sdk`. Fetch the current
     code first via `get_workflow_code(workflow_id)`, edit it, then pass
     the full updated source here. Stored secrets appear masked
-    (`****1234`): leave a mask as it is to keep the stored value, or type
-    the full new value to replace it.
+    (`****1234`, or `****1234#2` where a mask repeats): leave a mask
+    exactly as it is, also in a copied node, to keep the stored value, or
+    type the full new value to replace it.
 
     Example code:
         import { Workflow } from "@dograh/sdk";
@@ -98,10 +99,10 @@ async def save_workflow(workflow_id: int, code: str) -> dict[str, Any]:
     - `schema_validation` — wire-format (DTO) rejection; rare.
     - `graph_validation` — structural rule broken (e.g. no start node,
       unreachable node, edge to/from the wrong node type).
-    - `masked_secret_unmatched`: no single stored node of the same type
-      holds the masked values (`****1234`) of this node under the same
-      fields and header keys, or the URL or provider they were saved for
-      changed. Nothing was saved; ask the user for the full value.
+    - `masked_secret_unmatched`: a mask (`****1234`) is not one the current
+      code shows for the same field and header key, or the URL or provider
+      its value was saved for changed. Nothing was saved; fetch the code
+      again, or ask the user for the full value.
     - `bridge_error` — internal/transient; retry once, then surface it.
     """
     user = await authenticate_mcp_request()
