@@ -122,3 +122,52 @@ def test_no_previous_keeps_origin_for_all_matched_positions():
     # node placed relative to its incoming neighbor at origin.
     assert out["nodes"][0]["position"] == {"x": 0.0, "y": 0.0}
     assert out["nodes"][1]["position"] == {"x": 400.0, "y": 200.0}
+
+
+def test_duplicate_names_pair_in_order():
+    previous = {
+        "nodes": [
+            _node("7", "webhook", name="hook", x=10, y=10),
+            _node("8", "webhook", name="hook", x=20, y=20),
+        ],
+        "edges": [],
+    }
+    new = {
+        "nodes": [
+            _node("1", "webhook", name="hook"),
+            _node("2", "webhook", name="hook"),
+        ],
+        "edges": [],
+    }
+    out = reconcile_positions(new, previous)
+    assert out["nodes"][0]["position"] == {"x": 10, "y": 10}
+    assert out["nodes"][1]["position"] == {"x": 20, "y": 20}
+
+
+def test_lone_renamed_node_of_a_type_keeps_position():
+    previous = {
+        "nodes": [_node("7", "webhook", name="crm", x=10, y=10)],
+        "edges": [],
+    }
+    new = {"nodes": [_node("1", "webhook", name="sales")], "edges": []}
+    out = reconcile_positions(new, previous)
+    assert out["nodes"][0]["position"] == {"x": 10, "y": 10}
+
+
+def test_two_renamed_nodes_of_a_type_do_not_pair():
+    previous = {
+        "nodes": [
+            _node("7", "webhook", name="crm", x=10, y=10),
+            _node("8", "webhook", name="billing", x=20, y=20),
+        ],
+        "edges": [],
+    }
+    new = {
+        "nodes": [
+            _node("1", "webhook", name="sales"),
+            _node("2", "webhook", name="invoices"),
+        ],
+        "edges": [],
+    }
+    out = reconcile_positions(new, previous)
+    assert [n["position"] for n in out["nodes"]] == [{"x": 0.0, "y": 0.0}] * 2

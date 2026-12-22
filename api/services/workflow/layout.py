@@ -8,8 +8,12 @@ against the previously-stored workflow:
 
     1. Named match:   (type, data.name) — most reliable
     2. Unnamed match: (type, nth-occurrence-in-order) — best effort
-    3. New nodes:     placed adjacent to their first incoming neighbor
+    3. Renamed match: the only node of a type left on both sides
+    4. New nodes:     placed adjacent to their first incoming neighbor
                       (src.x + 400, src.y + 200), or (0, 0) if orphan
+
+The same pairing (`pair_nodes`) tells a save which stored secret belongs
+to which node.
 
 The UI has a proper dagre-based re-layout button
 (`ui/src/app/workflow/[workflowId]/utils/layoutNodes.ts`) users can
@@ -34,33 +38,55 @@ def pair_nodes(
     previous_wf: dict[str, Any] | None,
 ) -> dict[str, dict[str, Any]]:
     """Return {new node id: previous node} for the nodes of `new_wf`
-    that continue a node of `previous_wf`."""
-    named: dict[tuple[str, str], dict[str, Any]] = {}
+    that continue a node of `previous_wf`. A previous node pairs at
+    most once."""
+    named: dict[tuple[str, str], list[dict[str, Any]]] = {}
     unnamed: dict[str, list[dict[str, Any]]] = {}
 
     for n in (previous_wf or {}).get("nodes") or []:
         t, name = _type_and_name(n)
         if name:
-            named[(t, name)] = n
+            named.setdefault((t, name), []).append(n)
         else:
             unnamed.setdefault(t, []).append(n)
 
     pairs: dict[str, dict[str, Any]] = {}
-    unnamed_cursor: dict[str, int] = {}
+    unpaired: list[dict[str, Any]] = []
 
     for node in new_wf.get("nodes") or []:
         t, name = _type_and_name(node)
-        previous = named.get((t, name))
-        if previous is None:
-            idx = unnamed_cursor.get(t, 0)
-            queue = unnamed.get(t, [])
-            if idx < len(queue):
-                previous = queue[idx]
-                unnamed_cursor[t] = idx + 1
-        if previous is not None:
-            pairs[node["id"]] = previous
+        queue = named.get((t, name)) or unnamed.get(t)
+        if queue:
+            pairs[node["id"]] = queue.pop(0)
+        else:
+            unpaired.append(node)
 
+    left = [n for queue in (*named.values(), *unnamed.values()) for n in queue]
+    pairs.update(_pair_lone_of_type(unpaired, left))
     return pairs
+
+
+def _pair_lone_of_type(
+    new_nodes: list[dict[str, Any]],
+    previous_nodes: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Pair a renamed node: the only unpaired new node of a type with
+    the only unpaired previous node of that type."""
+    previous_by_type = _group_by_type(previous_nodes)
+    return {
+        nodes[0]["id"]: previous_by_type[t][0]
+        for t, nodes in _group_by_type(new_nodes).items()
+        if len(nodes) == 1 and len(previous_by_type.get(t, [])) == 1
+    }
+
+
+def _group_by_type(
+    nodes: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for node in nodes:
+        groups.setdefault(node.get("type") or "", []).append(node)
+    return groups
 
 
 def _type_and_name(node: dict[str, Any]) -> tuple[str, str]:
