@@ -22,6 +22,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from api.db import db_client
+from api.errors.masked_secret import DESTINATION_CHANGED
 from api.mcp_server import tracing
 from api.mcp_server.tools.create_workflow import create_workflow
 from api.mcp_server.tools.get_workflow_code import get_workflow_code
@@ -314,6 +315,20 @@ async def test_save_prefers_the_stored_node_of_the_same_name():
     assert result["saved"] is True, result
     assert _header(_saved_graph(writes), "crm") == CRM_CANARY
     assert _header(_saved_graph(writes), "billing") == BILLING_CANARY
+
+
+@pytest.mark.asyncio
+async def test_save_reports_the_refusal_of_the_stored_node_of_the_same_name():
+    stored = _graph(
+        _webhook("12", "crm", CRM_CANARY), _webhook("13", "billing", QA_CANARY)
+    )
+    payload = _as_resubmitted(stored)
+    _move_endpoint(payload)
+
+    result, _ = await _save(stored, payload)
+
+    assert result["saved"] is False
+    assert DESTINATION_CHANGED in result["error"]
 
 
 @pytest.mark.asyncio
