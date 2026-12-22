@@ -166,6 +166,9 @@ DECLARED_DELTAS: dict[str, set[str]] = {
     "stt.deepgram/nova": {"kwargs.base_url", "kwargs.mip_opt_out"},
     "stt.dograh/flux": {"kwargs.mip_opt_out"},
     "tts.deepgram": {"kwargs.base_url", "kwargs.mip_opt_out"},
+    # VOZ-N0-42: an unset Azure Speech region is the registry default, the one the destination rule compares with.
+    "stt.azure_speech": {"kwargs.region"},
+    "tts.azure_speech": {"kwargs.region"},
 }
 # ``push_silence_after_stop`` is passed explicitly now (False untuned) where
 # the base left it to the constructor default, which is False
