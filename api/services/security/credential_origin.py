@@ -118,10 +118,11 @@ def headers_beside_credential(
 ) -> dict[str, str]:
     """The tool's or node's own *headers* as they are sent with *credential_header*.
 
-    With a credential header attached, a configured ``Host`` is left out: the URL, whose origin was checked,
-    is the only thing that names the host."""
+    With a credential header attached, two are left out, in any case: ``Host``, because the URL, whose origin
+    was checked, is the only thing that names the host; and one with the credential header's own name."""
+    if not credential_header:
+        return dict(headers)
+    left_out = {"host", *(name.lower() for name in credential_header)}
     return {
-        name: value
-        for name, value in headers.items()
-        if not (credential_header and name.lower() == "host")
+        name: value for name, value in headers.items() if name.lower() not in left_out
     }
