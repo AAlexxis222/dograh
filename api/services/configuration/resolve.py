@@ -71,6 +71,15 @@ def _keys(value: Any) -> list[Any]:
     return value if isinstance(value, list) else [value]
 
 
+def _is_new_secret(value: Any, known: Any) -> bool:
+    """Whether *value* (or any key of a list) is neither empty, nor a mask, nor one of the *known* keys."""
+    known_keys = _keys(known)
+    return any(
+        key and not contains_masked_key(key) and key not in known_keys
+        for key in _keys(value)
+    )
+
+
 def _is_own_secret(base: Any, override: Mapping[str, Any], field: str) -> bool:
     """Whether *override*, laid over the organization's section *base*, brings a secret of its own in *field*.
 
@@ -78,11 +87,21 @@ def _is_own_secret(base: Any, override: Mapping[str, Any], field: str) -> bool:
     one of the organization's keys in *field*: a copy of the organization's key is the organization's key."""
     if field not in type(base).model_fields:
         return False
-    organization_keys = _keys(base.model_dump()[field])
-    return any(
-        key and not contains_masked_key(key) and key not in organization_keys
-        for key in _keys(override.get(field))
-    )
+    return _is_new_secret(override.get(field), base.model_dump()[field])
+
+
+def stored_section_for(
+    incoming: Mapping[str, Any], stored: dict[str, Any]
+) -> dict[str, Any]:
+    """The *stored* section whose secrets a save may bring back into *incoming*: without its AWS session token when
+    *incoming* leaves the token out and brings an access key of its own, because AWS credentials are one set."""
+    if (
+        stored.get("aws_session_token")
+        and incoming.get("aws_session_token") is None
+        and _is_new_secret(incoming.get("aws_access_key"), stored.get("aws_access_key"))
+    ):
+        return {k: v for k, v in stored.items() if k != "aws_session_token"}
+    return stored
 
 
 def own_secret_field(base: Any, override: Mapping[str, Any]) -> str | None:

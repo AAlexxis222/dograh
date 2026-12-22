@@ -20,6 +20,7 @@ from api.services.configuration.masking import (
 from api.services.configuration.resolve import (
     inherits_global_section,
     own_secret_field,
+    stored_section_for,
 )
 from api.services.configuration.secrets_registry import find_secret_paths
 
@@ -69,6 +70,7 @@ def _merge_service_secret_fields(
     if not _same_provider(incoming_cfg, existing_cfg):
         return incoming_cfg
 
+    existing_cfg = stored_section_for(incoming_cfg, existing_cfg)
     refuse_moved_secrets(
         section,
         incoming_cfg,
