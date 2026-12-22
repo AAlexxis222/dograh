@@ -460,7 +460,7 @@ export interface components {
             /** Credential Type */
             credential_type: string;
             /** Allowed Origin */
-            allowed_origin: string | null;
+            allowed_origin?: string | null;
             /**
              * Created At
              * Format: date-time
