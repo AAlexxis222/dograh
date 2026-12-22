@@ -6,10 +6,12 @@ import { CreateCredentialDialog } from "./create-credential-dialog";
 
 const mocks = vi.hoisted(() => ({
     createCredential: vi.fn(),
+    updateCredential: vi.fn(),
 }));
 
 vi.mock("@/client", () => ({
     createCredentialApiV1CredentialsPost: mocks.createCredential,
+    updateCredentialApiV1CredentialsCredentialUuidPut: mocks.updateCredential,
 }));
 
 // The dialog and the select each trap the focus, and in jsdom they take it from each other without end.
@@ -54,6 +56,8 @@ beforeEach(() => {
     Element.prototype.scrollIntoView = vi.fn();
     mocks.createCredential.mockReset();
     mocks.createCredential.mockResolvedValue({ data: saved });
+    mocks.updateCredential.mockReset();
+    mocks.updateCredential.mockResolvedValue({ data: saved });
 });
 
 describe("CreateCredentialDialog creating a credential", () => {
@@ -138,5 +142,57 @@ describe("CreateCredentialDialog creating a credential", () => {
         fireEvent.click(button("Create"));
 
         await screen.findByText("Input should be a valid string");
+    });
+});
+
+describe("CreateCredentialDialog saving a credential again", () => {
+    const stored = {
+        ...saved,
+        description: "Production CRM",
+        credential_type: "api_key",
+        allowed_origin: null,
+    };
+
+    it("updates the same credential with the secret and the allowed URL typed", async () => {
+        const onOpenChange = vi.fn();
+        const onSaved = vi.fn();
+        render(<CreateCredentialDialog open onOpenChange={onOpenChange} onSaved={onSaved} credential={stored} />);
+
+        expect((screen.getByLabelText("Name *") as HTMLInputElement).value).toBe("CRM key");
+        expect((screen.getByLabelText("Description") as HTMLInputElement).value).toBe("Production CRM");
+        expect(screen.getByRole("combobox").textContent).toBe("API Key");
+        expect(button("Save").disabled).toBe(true);
+
+        type("Header Name", "X-API-Key");
+        type("API Key", "secret");
+        type("Allowed URL *", "https://api.example.com");
+        fireEvent.click(button("Save"));
+
+        await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+        expect(mocks.updateCredential).toHaveBeenCalledExactlyOnceWith({
+            headers: { Authorization: "Bearer access-token" },
+            path: { credential_uuid: "cred-1" },
+            body: {
+                name: "CRM key",
+                description: "Production CRM",
+                credential_type: "api_key",
+                credential_data: { header_name: "X-API-Key", api_key: "secret" },
+                allowed_origin: "https://api.example.com",
+            },
+        });
+        expect(mocks.createCredential).not.toHaveBeenCalled();
+        expect(onSaved).toHaveBeenCalledExactlyOnceWith(saved);
+    });
+
+    it("shows why the credential was refused and stays open", async () => {
+        const onOpenChange = vi.fn();
+        mocks.updateCredential.mockResolvedValue({ error: {} });
+        render(<CreateCredentialDialog open onOpenChange={onOpenChange} credential={stored} />);
+
+        type("Allowed URL *", "https://api.example.com");
+        fireEvent.click(button("Save"));
+
+        await screen.findByText("Failed to save credential");
+        expect(onOpenChange).not.toHaveBeenCalled();
     });
 });
