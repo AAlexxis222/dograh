@@ -180,7 +180,7 @@ def resolve_effective_config(
         section, one the caller sends no key from, keeps no secret that would break the rule (in the second
         case, none at all).
     - is_realtime is a simple boolean override.
-    - Sections not in the override are inherited from global unchanged.
+    - Sections not in the override, or null in it, are inherited from global unchanged.
     - The original user_config is never mutated.
     """
     if not model_overrides:
@@ -194,10 +194,10 @@ def resolve_effective_config(
 
     # Handle service sections
     for section_key, service_type in _SECTION_MAP.items():
-        if section_key not in model_overrides:
+        override = model_overrides.get(section_key)
+        if override is None:
             continue
 
-        override = model_overrides[section_key]
         base = getattr(effective, section_key)
 
         if not inherits_global_section(
