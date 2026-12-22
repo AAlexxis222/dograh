@@ -133,6 +133,63 @@ async def test_a_mask_never_restores_the_value_of_another_webhook(
     assert _header_values(_saved_graph(writes)) == [values[i] for i in kept]
 
 
+def _insert_new_first(hooks):
+    return [_hook("9", "new", "open"), *hooks]
+
+
+def _insert_new_between(hooks):
+    return [hooks[0], _hook("9", "new", "open"), hooks[1]]
+
+
+def _copy_first(hooks):
+    return [hooks[0], copy.deepcopy(hooks[0]), hooks[1]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("values", [("won", "lost"), ("deal_created", "lead_created")])
+@pytest.mark.parametrize(
+    "edit", [_swap, _delete_first, _insert_new_first, _insert_new_between, _copy_first]
+)
+async def test_the_same_code_saved_twice_stores_the_same_values(edit, values):
+    stored = _graph(_hook("12", "a", values[0]), _hook("13", "b", values[1]))
+    code = await _read(stored)
+    code["nodes"][2:] = edit(code["nodes"][2:])
+    result, writes = await _save(stored, copy.deepcopy(code))
+    assert result["saved"] is True, result
+    first = copy.deepcopy(_saved_graph(writes))
+
+    # Without a new read: the code still holds the masks of the graph before the first save.
+    result, writes = await _save(first, copy.deepcopy(code))
+
+    assert result["saved"] is True, result
+    assert _header_values(_saved_graph(writes)) == _header_values(first)
+
+
+@pytest.mark.asyncio
+async def test_the_mask_of_a_deleted_value_is_refused():
+    stored = _graph(_hook("12", "a", "won"), _hook("13", "b", "lost"))
+    code = await _read(stored)
+    current = _graph(_hook("12", "a", "open"), _hook("13", "b", "lost"))
+
+    result, writes = await _save(current, code)
+
+    assert result["error_code"] == "masked_secret_unmatched"
+    assert "nodes[a].data.custom_headers.value" in result["error"]
+    writes.draft.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_mask_depends_on_a_key_of_the_server():
+    stored = _graph(_hook("12", "a", "won"))
+    masks = []
+    for secret in ("one", "two"):
+        with patch(
+            "api.mcp_server.tools._workflow_projection.OSS_JWT_SECRET", secret
+        ):
+            masks += _header_values(await _read(stored))
+    assert masks[0] != masks[1]
+
+
 @pytest.mark.asyncio
 async def test_a_mask_does_not_move_to_another_header_or_endpoint():
     stored = _graph(_hook("12", "a", "won"), _hook("13", "b", "lost"))
