@@ -77,7 +77,7 @@ def _credential_refused_failure(error: CredentialOriginRefused) -> DograhFailure
         external_message=f"The webhook credential was not sent: {error.reason}. {error.hint}",
         provider="webhook",
         error_owner="user",
-        retryable=False,
+        retryable=True,
     )
 
 
@@ -382,14 +382,10 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
         await _handle_url_refusal(delivery, attempt, e)
         return
     except CredentialOriginRefused as e:
-        # Only a change to the credential or the URL makes it pass: parked, not retried.
+        # Nothing was sent. The credential is read again at every attempt, and saving it
+        # again keeps its uuid: a later attempt can pass.
         await _record_failed_attempt(
-            delivery,
-            attempt,
-            str(e),
-            None,
-            _credential_refused_failure(e),
-            retry=False,
+            delivery, attempt, str(e), None, _credential_refused_failure(e), retry=True
         )
         return
     except httpx.HTTPStatusError as e:
