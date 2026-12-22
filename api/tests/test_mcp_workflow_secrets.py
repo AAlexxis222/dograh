@@ -337,3 +337,23 @@ async def test_tracing_exports_no_secret_and_only_the_length_of_sources():
     assert json.loads(create["langfuse.observation.input"]) == {
         "request": f"<{len(str(request))} chars>"
     }
+
+
+@pytest.mark.asyncio
+async def test_tracing_exports_an_unlisted_argument_only_as_its_length():
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+
+    @tracing.traced_tool
+    async def probe(workflow_id: int, note: str) -> str:
+        return "ok"
+
+    with patch.object(tracing, "_TRACER", provider.get_tracer("test")):
+        await probe(workflow_id=1, note=CRM_CANARY)
+
+    (span,) = exporter.get_finished_spans()
+    assert json.loads(span.attributes["langfuse.observation.input"]) == {
+        "workflow_id": 1,
+        "note": f"<{len(CRM_CANARY)} chars>",
+    }
