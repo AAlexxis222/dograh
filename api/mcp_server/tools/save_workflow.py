@@ -96,8 +96,9 @@ async def save_workflow(workflow_id: int, code: str) -> dict[str, Any]:
     - `schema_validation` — wire-format (DTO) rejection; rare.
     - `graph_validation` — structural rule broken (e.g. no start node,
       unreachable node, edge to/from the wrong node type).
-    - `masked_secret_unmatched`: a masked value (`****1234`) matches no
-      stored value of its node, or the URL or provider it was saved for
+    - `masked_secret_unmatched`: no single stored node of the same type
+      holds the masked values (`****1234`) of this node under the same
+      fields and header keys, or the URL or provider they were saved for
       changed. Nothing was saved; ask the user for the full value.
     - `bridge_error` — internal/transient; retry once, then surface it.
     """

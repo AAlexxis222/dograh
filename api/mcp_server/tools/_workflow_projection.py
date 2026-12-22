@@ -1,16 +1,17 @@
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from api.db import db_client
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.mcp_server.ts_bridge import generate_code
 from api.services.configuration.masking import (
     mask_workflow_definition,
     merge_masked_paths,
 )
 from api.services.security import secret_surfaces
-from api.services.workflow.layout import pair_nodes
 
 
 @dataclass(frozen=True)
@@ -54,21 +55,53 @@ def restore_masked_secrets(
     payload: dict[str, Any], previous: dict[str, Any] | None
 ) -> None:
     """Restore, in place, each masked graph secret of a parsed `payload`
-    from the node of `previous` it continues.
+    from the nodes of `previous`.
 
-    The parser renumbers nodes, so each stored node is matched under the id
-    of its paired new node. A mask that matches nothing raises
-    `MaskedSecretUnmatched`; it is never stored."""
-    stored_nodes = [
-        {**node, "id": new_id} for new_id, node in pair_nodes(payload, previous).items()
-    ]
-    merge_masked_paths(
-        payload,
-        {"nodes": stored_nodes},
-        secret_surfaces.WORKFLOW_GRAPH_SECRET_PATHS,
-        where="workflow_definition",
-        destinations=secret_surfaces.SECRET_DESTINATIONS,
+    A mask that no stored node accounts for raises `MaskedSecretUnmatched`;
+    it is never stored. That is why `merge_workflow_api_keys` and
+    `refuse_masked_secrets` are not used here: they keep an unmatched mask
+    of a node secret field (`qa_api_key`, the integration keys) as sent."""
+    stored_nodes = (previous or {}).get("nodes") or []
+    for node in payload.get("nodes") or []:
+        node["data"] = _restored_node_data(node, stored_nodes)
+
+
+def _restored_node_data(
+    node: dict[str, Any], stored_nodes: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """The data of `node` with its masks restored from one stored node.
+
+    The parser renumbers nodes, so an id does not say which stored node this
+    one was. The stored nodes of its type are tried, those of the same name
+    first, until one holds every masked value for the same destination. When
+    none does, the refusal of the first one is raised."""
+    name = _node_name(node)
+    candidates = sorted(
+        (stored for stored in stored_nodes if stored.get("type") == node["type"]),
+        key=lambda stored: _node_name(stored) != name,
     )
+    refusals: list[MaskedSecretUnmatched] = []
+    # With no candidate, an empty node: a mask is refused, any other data passes.
+    for stored in candidates or [{}]:
+        # A refused attempt may be half restored, so each one gets its own copy.
+        attempt = copy.deepcopy(node)
+        try:
+            merge_masked_paths(
+                {"nodes": [attempt]},
+                {"nodes": [{**stored, "id": node["id"]}]},
+                secret_surfaces.WORKFLOW_GRAPH_SECRET_PATHS,
+                where="workflow_definition",
+                destinations=secret_surfaces.SECRET_DESTINATIONS,
+            )
+        except MaskedSecretUnmatched as e:
+            refusals.append(e)
+        else:
+            return attempt["data"]
+    raise refusals[0]
+
+
+def _node_name(node: dict[str, Any]) -> str | None:
+    return (node.get("data") or {}).get("name")
 
 
 async def project_workflow_to_sdk_view(workflow: Any) -> dict[str, Any]:
