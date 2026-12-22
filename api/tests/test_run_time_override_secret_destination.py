@@ -19,6 +19,7 @@ from api.services.configuration.masking import (
     MaskedSecretUnmatched,
     mask_key,
 )
+from api.services.configuration.merge import merge_workflow_configuration_secrets
 from api.services.configuration.options.deepgram import DEEPGRAM_DEFAULT_BASE_URL
 from api.services.configuration.registry import (
     AWSBedrockLLMConfiguration,
@@ -545,3 +546,72 @@ def test_v1_save_route_refuses_a_masked_own_key_once_the_org_has_moved():
     assert response.status_code == 422, response.text
     assert response.json()["error"]["where"] == "model_overrides:stt.api_key"
     db.update_workflow.assert_not_awaited()
+
+
+# The save compares destinations the way the run does: a section with its own secret is compared on what it names itself.
+
+
+def _masked(override):
+    """*override* as a client reads it back: every secret masked."""
+    return {
+        name: mask_key(value) if name in SERVICE_SECRET_FIELDS else value
+        for name, value in override.items()
+    }
+
+
+@pytest.mark.parametrize("case", OWN_SECRET_CASES)
+def test_v1_save_route_refuses_a_masked_own_key_for_the_org_destination(case):
+    section, org_section, override, destination, field = OWN_SECRET_CASES[case]
+    stored = {"model_overrides": {section: override}}  # names no destination itself
+    org_destination = {name: getattr(org_section, name) for name in destination}
+    body = {
+        "workflow_configurations": {
+            "model_overrides": {section: {**_masked(override), **org_destination}}
+        }
+    }
+    organization = _organization(section, org_section)
+    with _workflow_route(stored, organization=organization) as db:
+        response = _workflow_client().put("/workflow/33", json=body)
+    assert response.status_code == 422, response.text
+    assert (
+        response.json()["error"]["where"]
+        == f"workflow_configurations.model_overrides:{section}.{field}"
+    )
+    db.update_workflow.assert_not_awaited()
+
+
+def _save_masked(section, org_section, stored, incoming):
+    """The section a save stores and the one a run then builds from it."""
+    organization = _organization(section, org_section)
+    merged = merge_workflow_configuration_secrets(
+        {"model_overrides": {section: incoming}},
+        {"model_overrides": {section: stored}},
+        global_config=organization,
+    )["model_overrides"]
+    return merged[section], getattr(
+        resolve_effective_config(organization, merged), section
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["stt", "llm", "tts", "tts-region", "realtime-aws-region"]
+)
+def test_a_masked_own_key_is_kept_when_its_default_destination_is_written_out(case):
+    section, org_section, override, destination, _ = OWN_SECRET_CASES[case]
+    default = {
+        name: type(org_section).model_fields[name].default for name in destination
+    }
+    saved, built = _save_masked(
+        section, org_section, override, {**_masked(override), **default}
+    )
+    assert saved == {**override, **default}
+    assert {name: getattr(built, name) for name in saved} == saved
+
+
+@pytest.mark.parametrize("case", OWN_SECRET_CASES)
+def test_an_unchanged_save_keeps_the_own_key_next_to_its_own_destination(case):
+    section, org_section, override, destination, _ = OWN_SECRET_CASES[case]
+    stored = {**override, **destination}
+    saved, built = _save_masked(section, org_section, stored, _masked(stored))
+    assert saved == stored
+    assert {name: getattr(built, name) for name in saved} == saved
