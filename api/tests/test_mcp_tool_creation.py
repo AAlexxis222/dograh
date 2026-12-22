@@ -112,6 +112,29 @@ async def test_mcp_create_tool_rejects_unknown_credential(authed_user: MagicMock
     create_tool_mock.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_mcp_create_tool_names_a_masked_header(authed_user: MagicMock):
+    create_tool_mock = AsyncMock()
+
+    with (
+        patch(
+            "api.mcp_server.tools.tool_creation.authenticate_mcp_request",
+            AsyncMock(return_value=authed_user),
+        ),
+        patch(
+            "api.services.tool_management.db_client.create_tool",
+            create_tool_mock,
+        ),
+    ):
+        result = await create_tool(
+            _http_tool_request(headers={"Authorization": "****1234"})
+        )
+
+    assert result["created"] is False
+    assert result["error_code"] == "masked_secret_unmatched"
+    create_tool_mock.assert_not_awaited()
+
+
 def test_sdk_openapi_exposes_create_tool_schema_and_llm_hints():
     sdk_routes = [
         r
