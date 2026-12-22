@@ -549,6 +549,8 @@ async def _stored(account, db_session, uuid):
         (" HTTPS://API.Example.COM.:443/a/b?k=1 ", ALLOWED),
         ("http://api.example.com:8080/x", "http://api.example.com:8080"),
         ("https://user@[2001:DB8::1]:443", "https://[2001:db8::1]"),
+        ("https://MÜNCHEN.example.com/x", "https://münchen.example.com"),
+        ("http://crm_1.internal:8000", "http://crm_1.internal:8000"),
     ],
 )
 async def test_create_stores_and_shows_the_normalised_origin(
@@ -580,6 +582,11 @@ async def test_create_stores_and_shows_the_normalised_origin(
         "ftp://api.example.com",
         "https://",
         "https://api.example.com:99999",
+        "https://*.example.com",
+        "https://api.example.com, https://b.example.com",
+        "https://api.example.com;b.example.com",
+        "https://api example.com",
+        "https://api\u00a0example.com",
         "https://{{initial_context.host}}",
         "https://api.example.com/{{path}}",
     ],
