@@ -3,8 +3,15 @@
 import { AlertCircle, Loader2 } from "lucide-react";
 import { type Dispatch, type SetStateAction, useState } from "react";
 
-import { createCredentialApiV1CredentialsPost } from "@/client";
-import { CredentialResponse, WebhookCredentialType } from "@/client/types.gen";
+import {
+    createCredentialApiV1CredentialsPost,
+    updateCredentialApiV1CredentialsCredentialUuidPut,
+} from "@/client";
+import {
+    CreateCredentialRequest,
+    CredentialResponse,
+    WebhookCredentialType,
+} from "@/client/types.gen";
 import { Button } from "@/components/ui/button";
 import {
     Dialog,
@@ -29,8 +36,26 @@ import { useAuth } from "@/lib/auth";
 interface CreateCredentialDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
-    onCreated?: (credential: CredentialResponse) => void;
+    onSaved?: (credential: CredentialResponse) => void;
+    /** Saves this credential again instead of creating one. Its secret is never returned, so it is typed again. */
+    credential?: CredentialResponse;
 }
+
+const CREATE_TEXT = {
+    title: "Add Credential",
+    description: "Create a new credential for authentication.",
+    submit: "Create",
+    submitting: "Creating...",
+    failure: "Failed to create credential",
+};
+
+const SAVE_AGAIN_TEXT = {
+    title: "Save Credential Again",
+    description: "Type the secret again and the URL it may be sent to. Everything that uses this credential keeps using it.",
+    submit: "Save",
+    submitting: "Saving...",
+    failure: "Failed to save credential",
+};
 
 interface CredentialField {
     key: string;
@@ -117,65 +142,87 @@ function SecretFields({
     );
 }
 
+/** Creates the credential or, given a stored one, saves it again under the same uuid. */
+async function saveCredential(
+    body: CreateCredentialRequest,
+    accessToken: string,
+    stored?: CredentialResponse,
+) {
+    const headers = { Authorization: `Bearer ${accessToken}` };
+    if (stored) {
+        return updateCredentialApiV1CredentialsCredentialUuidPut({
+            headers,
+            path: { credential_uuid: stored.uuid },
+            body,
+        });
+    }
+    return createCredentialApiV1CredentialsPost({
+        headers,
+        body: { ...body, description: body.description || undefined },
+    });
+}
+
 export function CreateCredentialDialog({
     open,
     onOpenChange,
-    onCreated,
+    onSaved,
+    credential,
 }: CreateCredentialDialogProps) {
     const { getAccessToken } = useAuth();
+    const text = credential ? SAVE_AGAIN_TEXT : CREATE_TEXT;
+    const initialName = credential?.name ?? "";
+    const initialDescription = credential?.description ?? "";
+    const initialType = (credential?.credential_type ?? "bearer_token") as WebhookCredentialType;
 
-    const [name, setName] = useState("");
-    const [description, setDescription] = useState("");
-    const [credentialType, setCredentialType] = useState<WebhookCredentialType>("bearer_token");
+    const [name, setName] = useState(initialName);
+    const [description, setDescription] = useState(initialDescription);
+    const [credentialType, setCredentialType] = useState(initialType);
     const [credentialData, setCredentialData] = useState<Record<string, string>>({});
     const [allowedOrigin, setAllowedOrigin] = useState("");
-    const [isCreating, setIsCreating] = useState(false);
+    const [isSaving, setIsSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
-    const handleCreate = async () => {
+    const handleSave = async () => {
         if (!name.trim() || !allowedOrigin.trim()) return;
 
-        setIsCreating(true);
+        setIsSaving(true);
         setError(null);
 
         try {
             const accessToken = await getAccessToken();
-            const response = await createCredentialApiV1CredentialsPost({
-                headers: { Authorization: `Bearer ${accessToken}` },
-                body: {
-                    name,
-                    description: description || undefined,
-                    credential_type: credentialType,
-                    credential_data: credentialData,
-                    allowed_origin: allowedOrigin,
-                },
-            });
+            const response = await saveCredential({
+                name,
+                description,
+                credential_type: credentialType,
+                credential_data: credentialData,
+                allowed_origin: allowedOrigin,
+            }, accessToken, credential);
 
             if (response.error) {
-                setError(detailFromError(response.error, "Failed to create credential"));
+                setError(detailFromError(response.error, text.failure));
                 return;
             }
 
             if (response.data) {
-                onCreated?.(response.data);
+                onSaved?.(response.data);
                 handleClose();
             }
         } catch (err) {
-            console.error("Failed to create credential:", err);
+            console.error(`${text.failure}:`, err);
             setError(
                 err instanceof Error ? err.message : "An unexpected error occurred"
             );
         } finally {
-            setIsCreating(false);
+            setIsSaving(false);
         }
     };
 
     const handleClose = () => {
         onOpenChange(false);
         // Reset form
-        setName("");
-        setDescription("");
-        setCredentialType("bearer_token");
+        setName(initialName);
+        setDescription(initialDescription);
+        setCredentialType(initialType);
         setCredentialData({});
         setAllowedOrigin("");
         setError(null);
@@ -192,10 +239,8 @@ export function CreateCredentialDialog({
         <Dialog open={open} onOpenChange={handleOpenChange}>
             <DialogContent className="sm:max-w-md">
                 <DialogHeader>
-                    <DialogTitle>Add Credential</DialogTitle>
-                    <DialogDescription>
-                        Create a new credential for authentication.
-                    </DialogDescription>
+                    <DialogTitle>{text.title}</DialogTitle>
+                    <DialogDescription>{text.description}</DialogDescription>
                 </DialogHeader>
 
                 {error && (
@@ -260,21 +305,21 @@ export function CreateCredentialDialog({
                     <Button
                         variant="outline"
                         onClick={handleClose}
-                        disabled={isCreating}
+                        disabled={isSaving}
                     >
                         Cancel
                     </Button>
                     <Button
-                        onClick={handleCreate}
-                        disabled={!name.trim() || !allowedOrigin.trim() || isCreating}
+                        onClick={handleSave}
+                        disabled={!name.trim() || !allowedOrigin.trim() || isSaving}
                     >
-                        {isCreating ? (
+                        {isSaving ? (
                             <>
                                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                                Creating...
+                                {text.submitting}
                             </>
                         ) : (
-                            "Create"
+                            text.submit
                         )}
                     </Button>
                 </DialogFooter>
