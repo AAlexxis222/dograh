@@ -44,9 +44,10 @@ async def create_tool(request: CreateToolRequest) -> dict[str, Any]:
     - `credential_not_found` — a supplied credential_uuid is not in this
       organization; ask the user to create/select it in the UI first.
     - `credential_origin_refused` — the tool URL (or `config.resolver.url`) is
-      not of the credential's `allowed_origin` (see `list_credentials`; null
-      allows no URL). Use a URL of that origin, or ask the user to save the
-      credential again in the UI for this one.
+      not of the credential's `allowed_origin` (see `list_credentials`). Use a
+      URL of that origin, or ask the user to create another credential in the
+      UI for this one. With a null `allowed_origin` no URL is allowed: ask the
+      user to save it again in the UI.
     - `destination_not_found` — a `transfer_agent` tool's `workflow_id` is
       not an agent in this organization; confirm the id with `list_workflows`.
     - `organization_required` — the API key user has no selected organization.

@@ -29,6 +29,10 @@ _HOST_NAME = re.compile(r"(?:[A-Za-z0-9._-]|[^\x00-\x7f\s])+")
 _JOINERS = "\u200c\u200d"
 
 
+# For a credential with no allowed origin: the only one the UI saves again.
+_SAVE_AGAIN_HINT = "save the credential again with this origin as its allowed URL, typing the secret again"
+
+
 class CredentialOriginRefused(ValueError):
     """A URL a credential may not be sent to: stable code, what, where, reason, hint.
 
@@ -37,12 +41,10 @@ class CredentialOriginRefused(ValueError):
 
     code = "credential_origin_refused"
     what = "the credential is not allowed at this URL"
-    hint = (
-        "use a URL of the origin the credential was saved for, or save the credential again with this origin as "
-        "its allowed URL, typing the secret again"
-    )
+    hint = "use a URL of the origin the credential was saved for, or create another credential for this origin"
 
-    def __init__(self, url: str, reason: str):
+    def __init__(self, url: str, reason: str, hint: str | None = None):
+        self.hint = hint or self.hint
         self.where = f"URL origin '{url_origin(url)}'"
         self.reason = reason
         super().__init__(
@@ -132,7 +134,9 @@ def require_allowed_origin(credential: "ExternalCredentialModel", url: str) -> N
         return
     origin = allowed_origin_of(credential)
     if not origin:
-        raise CredentialOriginRefused(url, "the credential has no allowed origin")
+        raise CredentialOriginRefused(
+            url, "the credential has no allowed origin", hint=_SAVE_AGAIN_HINT
+        )
     if not same_url_origin(origin, url):
         raise CredentialOriginRefused(
             url, "this is not the origin the credential was saved for"
