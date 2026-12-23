@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 
 # In ASCII, what a host name is written with; past ASCII, everything but whitespace.
 _HOST_NAME = re.compile(r"(?:[A-Za-z0-9._-]|[^\x00-\x7f\s])+")
+# The longest name DNS carries.
+_MAX_HOST_NAME = 253
 # Invisible, but part of how names are written in several scripts.
 _JOINERS = "\u200c\u200d"
 
@@ -81,7 +83,7 @@ def normalized_origin(url: str) -> str | None:
     """``scheme://host[:port]`` of an http or https URL: the form an allowed origin is stored in.
 
     ``None`` when the URL has another scheme, no readable host or port, a host with a character no host name
-    has (a wildcard, a space, a comma, an invisible character), or holds a ``{{template}}``."""
+    has (a wildcard, a space, a comma, an invisible character), a host longer than a name can be, or holds a ``{{template}}``."""
     if "{{" in url:
         return None
     try:
@@ -90,6 +92,8 @@ def normalized_origin(url: str) -> str | None:
     except ValueError:
         return None
     if parts.scheme not in ("http", "https") or not host:
+        return None
+    if len(host) > _MAX_HOST_NAME:
         return None
     if any(_no_host_name_has(char) for char in host):
         return None
