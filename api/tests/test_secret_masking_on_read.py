@@ -17,9 +17,11 @@ from api.routes.tool import update_tool as call_update_tool_route
 from api.services.configuration.credential_refs import REDACTED, credential_ref
 from api.services.configuration.masking import (
     MaskedSecretUnmatched,
+    contains_masked_key,
     is_mask_of,
     mask_key,
     mask_tool_definition,
+    mask_workflow_configurations,
     mask_workflow_definition,
     merge_tool_headers,
     merge_workflow_api_keys,
@@ -518,3 +520,61 @@ def test_an_unmatched_node_secret_field_mask_is_kept_as_before():
     incoming = _graph({"id": "qa-1", "type": "qa", "data": {"qa_api_key": "****abcd"}})
     assert merge_workflow_api_keys(copy.deepcopy(incoming), None) == incoming
     assert refuse_masked_secrets(copy.deepcopy(incoming)) == incoming
+
+
+# --- workflow configuration: model overrides and voicemail key -----------------------------------------------------
+
+
+def test_masks_model_override_secrets():
+    configs = {
+        "model_overrides": {
+            "llm": {
+                "provider": "openai",
+                "api_key": "sk-real-llm-key",
+                "model": "gpt-4.1-mini",
+            },
+            "tts": {
+                "provider": "elevenlabs",
+                "api_key": "el-real-tts-key",
+                "voice": "Bella",
+            },
+        },
+        "ambient_noise_configuration": {"enabled": True},
+    }
+
+    masked = mask_workflow_configurations(configs)
+
+    assert masked["model_overrides"]["llm"]["api_key"] != "sk-real-llm-key"
+    assert contains_masked_key(masked["model_overrides"]["llm"]["api_key"])
+    assert masked["model_overrides"]["llm"]["api_key"].endswith("-key")
+    assert masked["model_overrides"]["tts"]["api_key"] != "el-real-tts-key"
+    assert masked["ambient_noise_configuration"] == {"enabled": True}
+    assert configs["model_overrides"]["llm"]["api_key"] == "sk-real-llm-key"
+
+
+def test_masks_voicemail_detection_api_key():
+    configs = {
+        "voicemail_detection": {
+            "enabled": True,
+            "use_workflow_llm": False,
+            "provider": "openai",
+            "model": "gpt-4.1",
+            "api_key": "sk-real-voicemail-key",
+        },
+        "max_call_duration": 300,
+    }
+
+    masked = mask_workflow_configurations(configs)
+
+    assert masked["voicemail_detection"]["api_key"] != "sk-real-voicemail-key"
+    assert contains_masked_key(masked["voicemail_detection"]["api_key"])
+    assert masked["voicemail_detection"]["api_key"].endswith("-key")
+    assert masked["voicemail_detection"]["provider"] == "openai"
+    assert masked["max_call_duration"] == 300
+    assert configs["voicemail_detection"]["api_key"] == "sk-real-voicemail-key"
+
+
+def test_masking_leaves_voicemail_without_key_untouched():
+    configs = {"voicemail_detection": {"enabled": True, "use_workflow_llm": True}}
+
+    assert mask_workflow_configurations(configs) == configs
