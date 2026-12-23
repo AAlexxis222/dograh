@@ -13,15 +13,31 @@ from loguru import logger
 
 from api.services.configuration.ai_model_configuration import (
     ResolvedAIModelConfiguration,
+    migrate_workflow_configuration_model_override_to_v2,
 )
-from api.services.configuration.masking import MaskedSecretUnmatched
+from api.services.configuration.masking import (
+    SERVICE_SECRET_FIELDS,
+    MaskedSecretUnmatched,
+    mask_key,
+)
+from api.services.configuration.merge import merge_workflow_configuration_secrets
 from api.services.configuration.options.deepgram import DEEPGRAM_DEFAULT_BASE_URL
-from api.services.configuration.registry import AWSBedrockLLMConfiguration
+from api.services.configuration.registry import (
+    AWSBedrockLLMConfiguration,
+    AWSNovaSonicRealtimeLLMConfiguration,
+    AzureLLMService,
+    AzureRealtimeLLMConfiguration,
+    AzureSpeechTTSConfiguration,
+    DeepgramSTTConfiguration,
+    OpenAILLMService,
+    OpenAITTSService,
+)
 from api.services.configuration.resolve import resolve_effective_config
 from api.tests.support.secret_destination import (
     EVIL,
     KEY,
     LLM_KEY,
+    TTS_KEY,
     _assert_names_no_value,
     _stored,
     _workflow_client,
@@ -354,3 +370,476 @@ async def test_migration_skips_the_whole_workflow_when_one_definition_refuses(
     )
     db.bulk_update_workflow_model_configurations.assert_not_awaited()  # nothing is written for workflow 5
     assert any("workflow 5" in line and "definition 72" in line for line in lines)
+
+
+# A section that brings its own secret takes the destination from itself, never from the organization.
+
+OWN = token_hex(12)
+ORG_HOST = "https://proxy.organization.example"
+OWN_HOST = "https://own.workflow.example"
+
+# id -> (section, the organization's section, the override's provider and own secrets, its own destination, the
+# secret field the refusal names)
+OWN_SECRET_CASES = {
+    "stt": (
+        "stt",
+        DeepgramSTTConfiguration(api_key=KEY, base_url=ORG_HOST),
+        {"provider": "deepgram", "api_key": OWN},
+        {"base_url": OWN_HOST},
+        "api_key",
+    ),
+    "llm": (
+        "llm",
+        OpenAILLMService(api_key=KEY, base_url=ORG_HOST),
+        {"provider": "openai", "api_key": OWN},
+        {"base_url": OWN_HOST},
+        "api_key",
+    ),
+    "tts": (
+        "tts",
+        OpenAITTSService(api_key=KEY, base_url=ORG_HOST),
+        {"provider": "openai", "api_key": OWN},
+        {"base_url": OWN_HOST},
+        "api_key",
+    ),
+    "realtime-required-endpoint": (
+        "realtime",
+        AzureRealtimeLLMConfiguration(api_key=KEY, endpoint=ORG_HOST),
+        {"provider": "azure_realtime", "api_key": OWN},
+        {"endpoint": OWN_HOST},
+        "api_key",
+    ),
+    "llm-required-endpoint": (
+        "llm",
+        AzureLLMService(api_key=KEY, endpoint=ORG_HOST),
+        {"provider": "azure", "api_key": OWN},
+        {"endpoint": OWN_HOST},
+        "api_key",
+    ),
+    "tts-region": (
+        "tts",
+        AzureSpeechTTSConfiguration(api_key=KEY, region="eastus"),
+        {"provider": "azure_speech", "api_key": OWN},
+        {"region": "westus"},
+        "api_key",
+    ),
+    "realtime-aws-region": (
+        "realtime",
+        AWSNovaSonicRealtimeLLMConfiguration(
+            aws_access_key=KEY, aws_secret_key=LLM_KEY, aws_region="us-east-1"
+        ),
+        {"provider": "aws_nova_sonic", "aws_access_key": OWN, "aws_secret_key": OWN},
+        {"aws_region": "us-west-2"},
+        "aws_access_key",
+    ),
+}
+
+
+def _organization(section, config):
+    return _stored().model_copy(update={section: config})
+
+
+def _assert_refused_for_borrowing(refusal, section, field):
+    from api.errors.masked_secret import (
+        RUN_TIME_DESTINATION_BORROWED,
+        RUN_TIME_DESTINATION_BORROWED_HINT,
+    )
+
+    assert refusal.where == f"model_overrides:{section}.{field}"
+    assert refusal.reason == RUN_TIME_DESTINATION_BORROWED
+    assert refusal.hint == RUN_TIME_DESTINATION_BORROWED_HINT
+    assert OWN not in str(refusal) and ORG_HOST not in str(refusal)
+
+
+@pytest.mark.parametrize("case", OWN_SECRET_CASES)
+def test_run_time_override_with_its_own_key_may_not_take_the_org_destination(case):
+    section, org_section, override, _, field = OWN_SECRET_CASES[case]
+    with pytest.raises(MaskedSecretUnmatched) as refused:
+        resolve_effective_config(
+            _organization(section, org_section), {section: override}
+        )
+    _assert_refused_for_borrowing(refused.value, section, field)
+
+
+@pytest.mark.parametrize("case", OWN_SECRET_CASES)
+def test_run_time_override_with_its_own_key_and_destination_goes_there(case):
+    section, org_section, override, destination, _ = OWN_SECRET_CASES[case]
+    effective = resolve_effective_config(
+        _organization(section, org_section), {section: {**override, **destination}}
+    )
+    built = getattr(effective, section).model_dump()
+    for name, value in {**override, **destination}.items():
+        assert built[name] == value
+
+
+@pytest.mark.parametrize("case", OWN_SECRET_CASES)
+def test_v1_save_route_refuses_an_own_key_that_would_take_the_org_destination(case):
+    section, org_section, override, _, field = OWN_SECRET_CASES[case]
+    body = {"workflow_configurations": {"model_overrides": {section: override}}}
+    organization = _organization(section, org_section)
+    with _workflow_route({}, organization=organization) as db:
+        response = _workflow_client().put("/workflow/33", json=body)
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["where"] == f"model_overrides:{section}.{field}"
+    db.update_workflow.assert_not_awaited()
+
+
+def test_run_time_override_with_its_own_key_works_on_the_registry_default():
+    effective = resolve_effective_config(
+        _stored(), {"stt": {"provider": "deepgram", "api_key": OWN}}
+    )
+    assert effective.stt.api_key == OWN
+    assert effective.stt.base_url == DEEPGRAM_DEFAULT_BASE_URL
+
+
+def test_run_time_override_without_a_key_keeps_the_org_key_and_destination():
+    section, org_section, *_ = OWN_SECRET_CASES["stt"]
+    effective = resolve_effective_config(
+        _organization(section, org_section), {"stt": {"model": "nova-3-medical"}}
+    )
+    assert effective.stt.api_key == KEY and effective.stt.base_url == ORG_HOST
+
+
+def test_run_time_override_is_refused_once_the_org_moves_its_destination():
+    overrides = {"stt": {"provider": "deepgram", "api_key": OWN}}
+    assert resolve_effective_config(_stored(), overrides).stt.api_key == OWN
+    moved = _organization("stt", OWN_SECRET_CASES["stt"][1])
+    with pytest.raises(MaskedSecretUnmatched) as refused:
+        resolve_effective_config(moved, overrides)
+    _assert_refused_for_borrowing(refused.value, "stt", "api_key")
+
+
+@pytest.mark.parametrize("case", OWN_SECRET_CASES)
+def test_an_unchecked_section_that_borrows_the_org_destination_holds_no_secret(case):
+    section, org_section, override, _, _ = OWN_SECRET_CASES[case]
+    effective = resolve_effective_config(
+        _organization(section, org_section),
+        {section: override},
+        checked_sections=(),
+    )
+    built = getattr(effective, section).model_dump()
+    assert all(not built.get(field) for field in SERVICE_SECRET_FIELDS)
+
+
+def test_an_llm_only_caller_is_not_refused_for_an_stt_that_borrows_the_org_destination():
+    moved = _organization("stt", OWN_SECRET_CASES["stt"][1])
+    effective = resolve_effective_config(
+        moved,
+        {"stt": {"provider": "deepgram", "api_key": OWN}},
+        checked_sections=("llm",),
+    )
+    assert effective.stt.get_all_api_keys() == []
+    assert effective.llm.api_key == LLM_KEY
+
+
+def test_v1_save_route_refuses_a_masked_own_key_once_the_org_has_moved():
+    section, org_section, *_ = OWN_SECRET_CASES["stt"]
+    stored = {"model_overrides": {"stt": {"provider": "deepgram", "api_key": OWN}}}
+    body = {
+        "workflow_configurations": {
+            "model_overrides": {
+                "stt": {"provider": "deepgram", "api_key": mask_key(OWN)}
+            }
+        }
+    }
+    organization = _organization(section, org_section)
+    with _workflow_route(stored, organization=organization) as db:
+        response = _workflow_client().put("/workflow/33", json=body)
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["where"] == "model_overrides:stt.api_key"
+    db.update_workflow.assert_not_awaited()
+
+
+# The save compares destinations the way the run does: a section with its own secret is compared on what it names itself.
+
+
+def _masked(override):
+    """*override* as a client reads it back: every secret masked."""
+    return {
+        name: mask_key(value) if name in SERVICE_SECRET_FIELDS else value
+        for name, value in override.items()
+    }
+
+
+@pytest.mark.parametrize("case", OWN_SECRET_CASES)
+def test_v1_save_route_refuses_a_masked_own_key_for_the_org_destination(case):
+    section, org_section, override, destination, field = OWN_SECRET_CASES[case]
+    stored = {"model_overrides": {section: override}}  # names no destination itself
+    org_destination = {name: getattr(org_section, name) for name in destination}
+    body = {
+        "workflow_configurations": {
+            "model_overrides": {section: {**_masked(override), **org_destination}}
+        }
+    }
+    organization = _organization(section, org_section)
+    with _workflow_route(stored, organization=organization) as db:
+        response = _workflow_client().put("/workflow/33", json=body)
+    assert response.status_code == 422, response.text
+    assert (
+        response.json()["error"]["where"]
+        == f"workflow_configurations.model_overrides:{section}.{field}"
+    )
+    db.update_workflow.assert_not_awaited()
+
+
+def _save_masked(section, org_section, stored, incoming):
+    """The section a save stores and the one a run then builds from it."""
+    organization = _organization(section, org_section)
+    merged = merge_workflow_configuration_secrets(
+        {"model_overrides": {section: incoming}},
+        {"model_overrides": {section: stored}},
+        global_config=organization,
+    )["model_overrides"]
+    return merged[section], getattr(
+        resolve_effective_config(organization, merged), section
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["stt", "llm", "tts", "tts-region", "realtime-aws-region"]
+)
+def test_a_masked_own_key_is_kept_when_its_default_destination_is_written_out(case):
+    section, org_section, override, destination, _ = OWN_SECRET_CASES[case]
+    default = {
+        name: type(org_section).model_fields[name].default for name in destination
+    }
+    saved, built = _save_masked(
+        section, org_section, override, {**_masked(override), **default}
+    )
+    assert saved == {**override, **default}
+    assert {name: getattr(built, name) for name in saved} == saved
+
+
+@pytest.mark.parametrize("case", OWN_SECRET_CASES)
+def test_an_unchanged_save_keeps_the_own_key_next_to_its_own_destination(case):
+    section, org_section, override, destination, _ = OWN_SECRET_CASES[case]
+    stored = {**override, **destination}
+    saved, built = _save_masked(section, org_section, stored, _masked(stored))
+    assert saved == stored
+    assert {name: getattr(built, name) for name in saved} == saved
+
+
+# An override with its own secret and no provider names no destination.
+
+
+@pytest.mark.parametrize("case", OWN_SECRET_CASES)
+def test_run_time_override_with_its_own_key_and_no_provider_is_refused(case):
+    section, org_section, override, destination, field = OWN_SECRET_CASES[case]
+    unnamed = {**override, **destination}
+    del unnamed["provider"]
+    with pytest.raises(MaskedSecretUnmatched) as refused:
+        resolve_effective_config(
+            _organization(section, org_section), {section: unnamed}
+        )
+    _assert_refused_for_borrowing(refused.value, section, field)
+
+
+def test_the_refusal_of_an_own_key_without_a_provider_says_to_set_the_provider():
+    with pytest.raises(MaskedSecretUnmatched) as refused:
+        resolve_effective_config(_stored(), {"stt": {"api_key": OWN, "base_url": EVIL}})
+    assert "set the provider and the destination" in refused.value.hint
+
+
+def test_v1_save_route_refuses_an_own_key_without_a_provider():
+    body = {"workflow_configurations": {"model_overrides": {"stt": {"api_key": OWN}}}}
+    with _workflow_route({}) as db:
+        response = _workflow_client().put("/workflow/33", json=body)
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["where"] == "model_overrides:stt.api_key"
+    db.update_workflow.assert_not_awaited()
+
+
+def test_v1_save_route_refuses_a_masked_own_key_that_was_stored_without_a_provider():
+    stored = {"model_overrides": {"stt": {"api_key": OWN}}}
+    body = {
+        "workflow_configurations": {
+            "model_overrides": {
+                "stt": {"provider": "deepgram", "api_key": mask_key(OWN)}
+            }
+        }
+    }
+    with _workflow_route(stored) as db:
+        response = _workflow_client().put("/workflow/33", json=body)
+    assert response.status_code == 422, response.text
+    assert (
+        response.json()["error"]["where"]
+        == "workflow_configurations.model_overrides:stt.api_key"
+    )
+    db.update_workflow.assert_not_awaited()
+
+
+def test_an_unchecked_own_key_without_a_provider_is_in_no_built_section():
+    effective = resolve_effective_config(
+        _stored(), {"stt": {"api_key": OWN}}, checked_sections=("llm",)
+    )
+    assert effective.stt.get_all_api_keys() == []
+
+
+# A copy of the organization's key is the organization's key; anything else that is not a mask is the override's own.
+
+
+@pytest.mark.parametrize("case", OWN_SECRET_CASES)
+def test_run_time_override_with_a_copy_of_the_org_key_goes_to_the_org_destination(case):
+    section, org_section, override, _, _ = OWN_SECRET_CASES[case]
+    copied = {
+        name: getattr(org_section, name) if name in SERVICE_SECRET_FIELDS else value
+        for name, value in override.items()
+    }
+    effective = resolve_effective_config(
+        _organization(section, org_section), {section: copied}
+    )
+    assert getattr(effective, section).model_dump() == org_section.model_dump()
+
+
+def _proxied_stt(api_key):
+    return _organization(
+        "stt", DeepgramSTTConfiguration(api_key=api_key, base_url=ORG_HOST)
+    )
+
+
+@pytest.mark.parametrize(
+    "copied", [KEY, [KEY], [LLM_KEY, KEY]], ids=["one", "list-of-one", "all"]
+)
+def test_a_copy_of_any_of_the_org_keys_is_not_an_own_key(copied):
+    effective = resolve_effective_config(
+        _proxied_stt([KEY, LLM_KEY]),
+        {"stt": {"provider": "deepgram", "api_key": copied}},
+    )
+    assert effective.stt.base_url == ORG_HOST
+
+
+@pytest.mark.parametrize("other", [KEY, mask_key(OWN)], ids=["org-copy", "mask"])
+def test_an_own_key_listed_next_to_another_value_is_still_an_own_key(other):
+    with pytest.raises(MaskedSecretUnmatched) as refused:
+        resolve_effective_config(
+            _proxied_stt(KEY),
+            {"stt": {"provider": "deepgram", "api_key": [other, OWN]}},
+        )
+    _assert_refused_for_borrowing(refused.value, "stt", "api_key")
+
+
+@pytest.mark.parametrize("written", [{}, {"base_url": ORG_HOST}])
+def test_a_masked_copy_of_the_org_key_is_kept_on_the_org_destination(written):
+    section, org_section, *_ = OWN_SECRET_CASES["stt"]
+    stored = {"provider": "deepgram", "api_key": KEY}
+    saved, built = _save_masked(
+        section, org_section, stored, {**_masked(stored), **written}
+    )
+    assert saved == {**stored, **written}
+    assert built.api_key == KEY and built.base_url == ORG_HOST
+
+
+@pytest.mark.parametrize("written", [EVIL, DEEPGRAM_DEFAULT_BASE_URL])
+def test_a_masked_copy_of_the_org_key_does_not_leave_the_org_destination(written):
+    section, org_section, *_ = OWN_SECRET_CASES["stt"]
+    stored = {"provider": "deepgram", "api_key": KEY}
+    with pytest.raises(MaskedSecretUnmatched) as refused:
+        _save_masked(
+            section, org_section, stored, {**_masked(stored), "base_url": written}
+        )
+    assert refused.value.where == "workflow_configurations.model_overrides:stt.api_key"
+
+
+def test_migration_converts_an_override_that_repeats_the_org_key():
+    migrated, changed = migrate_workflow_configuration_model_override_to_v2(
+        {"model_overrides": {"stt": {"provider": "deepgram", "api_key": KEY}}},
+        _proxied_stt(KEY),
+    )
+    assert changed is True
+    stt = migrated["model_configuration_v2_override"]["byok"]["pipeline"]["stt"]
+    assert (stt["api_key"], stt["base_url"]) == (KEY, ORG_HOST)
+
+
+def test_a_secret_field_the_section_does_not_declare_is_not_an_own_key():
+    section, org_section, *_ = OWN_SECRET_CASES["llm"]
+    effective = resolve_effective_config(
+        _organization(section, org_section),
+        {"llm": {"provider": "openai", "model": "m", "credentials": "x"}},
+    )
+    assert (effective.llm.api_key, effective.llm.base_url) == (KEY, ORG_HOST)
+
+
+def test_a_destination_field_the_section_does_not_declare_is_not_compared():
+    section, org_section, override, destination, _ = OWN_SECRET_CASES["llm"]
+    effective = resolve_effective_config(
+        _organization(section, org_section),
+        {"llm": {**override, **destination, "region": "x"}},
+    )
+    assert (effective.llm.api_key, effective.llm.base_url) == (OWN, OWN_HOST)
+
+
+def test_v1_save_route_names_a_mask_with_nothing_stored_before_the_org_destination():
+    body = {
+        "workflow_configurations": {
+            "model_overrides": {
+                "stt": {"provider": "deepgram", "api_key": mask_key(OWN)}
+            }
+        }
+    }
+    with _workflow_route({}, organization=_proxied_stt(KEY)) as db:
+        response = _workflow_client().put("/workflow/33", json=body)
+    assert response.status_code == 422, response.text
+    assert "appears to be masked" in response.json()["detail"]
+    db.update_workflow.assert_not_awaited()
+
+
+@pytest.mark.parametrize("section", ["llm", "tts", "stt", "realtime"])
+@pytest.mark.parametrize("in_organization", [True, False])
+def test_a_null_override_section_is_an_absent_one(section, in_organization):
+    organization = _stored().model_copy(
+        update={"realtime": OWN_SECRET_CASES["realtime-aws-region"][1]}
+    )
+    if not in_organization:
+        organization = organization.model_copy(update={section: None})
+    effective = resolve_effective_config(organization, {section: None})
+    assert effective == organization
+
+
+# AWS credentials are one set: the organization's session token goes with the organization's access key only.
+
+
+def _nova_with_a_session_token():
+    return AWSNovaSonicRealtimeLLMConfiguration(
+        aws_access_key=KEY,
+        aws_secret_key=LLM_KEY,
+        aws_session_token=TTS_KEY,
+        aws_region="us-east-1",
+    )
+
+
+@pytest.mark.parametrize("region", ["us-east-1", "us-west-2"])
+@pytest.mark.parametrize("checked_sections", [None, ()])
+def test_own_aws_keys_do_not_inherit_the_org_session_token(region, checked_sections):
+    own = {**OWN_SECRET_CASES["realtime-aws-region"][2], "aws_region": region}
+    effective = resolve_effective_config(
+        _organization("realtime", _nova_with_a_session_token()),
+        {"realtime": own},
+        checked_sections=checked_sections,
+    )
+    assert effective.realtime.aws_access_key == OWN
+    assert effective.realtime.aws_secret_key == OWN
+    assert effective.realtime.aws_session_token is None
+
+
+@pytest.mark.parametrize("copied", [{}, {"aws_access_key": KEY}])
+def test_the_org_aws_keys_keep_their_session_token(copied):
+    effective = resolve_effective_config(
+        _organization("realtime", _nova_with_a_session_token()),
+        {"realtime": {"provider": "aws_nova_sonic", "voice": "tiffany", **copied}},
+    )
+    assert effective.realtime.aws_session_token == TTS_KEY
+
+
+def test_own_aws_keys_still_inherit_every_other_secret():
+    with pytest.raises(MaskedSecretUnmatched) as refused:
+        resolve_effective_config(
+            _organization("realtime", _nova_with_a_session_token()),
+            {
+                "realtime": {
+                    "provider": "aws_nova_sonic",
+                    "aws_access_key": OWN,
+                    "aws_region": "us-west-2",
+                }
+            },
+        )
+    assert refused.value.where == "model_overrides:realtime.aws_secret_key"

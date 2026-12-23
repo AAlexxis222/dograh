@@ -73,8 +73,11 @@ def _workflow_client():
 
 
 @contextmanager
-def _workflow_route(stored_configs):
-    """The PUT /workflow/{id} route with storage stubbed (pattern of test_workflow_create_route.py:313-368)."""
+def _workflow_route(
+    stored_configs, *, organization: EffectiveAIModelConfiguration | None = None
+):
+    """The PUT /workflow/{id} route with storage stubbed (pattern of test_workflow_create_route.py:313-368).
+    *organization* is the organization's configuration, ``_stored()`` when left out."""
     stored = SimpleNamespace(
         workflow_json={"nodes": [], "edges": []},
         workflow_configurations=stored_configs,
@@ -94,7 +97,7 @@ def _workflow_route(stored_configs):
     # R18: the only sources get_resolved_ai_model_configuration returns are organization_v2 and empty
     # (ai_model_configuration.py:73-82), so the v1 branch runs its organization_v2 arms (routes/workflow.py:1340-1346, :1355-1363).
     resolved = ResolvedAIModelConfiguration(
-        effective=_stored(), source="organization_v2"
+        effective=organization or _stored(), source="organization_v2"
     )
     with (
         patch("api.routes.workflow.db_client") as db,
