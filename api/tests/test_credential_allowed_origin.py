@@ -1,6 +1,8 @@
 """A stored external credential is only sent to the origin (scheme, host, port) it was saved for."""
 
 import ast
+import secrets
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -31,7 +33,7 @@ from api.tasks.webhook_delivery import deliver_webhook
 from api.tests._at_rest_seed import new_context
 from api.tests.test_tool_url_guard import FakeMcpServer, Wire
 
-SECRET = "s3cret-token-value"
+SECRET = f"s3cret-{secrets.token_hex(8)}"
 ALLOWED = "https://api.example.com"
 OTHER = "https://other.example.net"
 HEADER = f"Bearer {SECRET}"
@@ -129,6 +131,12 @@ _NO_AUTH_HEADER = [
     ("basic_auth", {"username": "\ud800", "password": SECRET}),
     ("custom_header", {"header_name": None, "header_value": SECRET}),
     ("bearer_token", {"token": f"{SECRET}\u2014"}),
+    ("bearer_token", {"token": f"{SECRET} "}),
+    ("bearer_token", {"token": f"{SECRET}\x00"}),
+    ("api_key", {"header_name": "X-Key", "api_key": f"{SECRET}\n"}),
+    ("api_key", {"header_name": "X-Key", "api_key": f"{SECRET}\r\nX-Other: 1"}),
+    ("custom_header", {"header_name": "X-Key", "header_value": f" {SECRET}"}),
+    ("custom_header", {"header_name": "X Key", "header_value": SECRET}),
 ]
 
 
@@ -144,7 +152,22 @@ def _unusable(credential_type, data):
 def test_a_credential_no_header_can_be_built_from_is_refused(credential_type, data):
     with pytest.raises(CredentialOriginRefused) as caught:
         auth_header_for(_unusable(credential_type, data), f"{ALLOWED}/x")
-    assert SECRET not in str(caught.value)
+    # Nor in the errors behind it, which a traceback in a log would show.
+    assert SECRET not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize(
+    "credential_type, data",
+    [
+        ("bearer_token", {"token": f"{SECRET}\x01{SECRET}"}),
+        ("api_key", {"header_name": "X-Key", "api_key": f"{SECRET} \t {SECRET}"}),
+        ("basic_auth", {"username": "crm", "password": f"{SECRET} "}),
+        ("basic_auth", {"username": "crm\u00e9", "password": f"{SECRET}\n"}),
+    ],
+)
+def test_a_header_the_http_client_sends_is_built(credential_type, data):
+    credential = _unusable(credential_type, data)
+    assert auth_header_for(credential, f"{ALLOWED}/x")
 
 
 def test_only_the_origin_check_builds_auth_headers():
@@ -241,6 +264,18 @@ async def test_pre_call_fetch_sends_nothing_without_its_credential(monkeypatch, 
     assert wire.requests == []
     (failure,) = failures
     assert failure.code == "pre-call-fetch-credential-origin-refused"
+
+
+@pytest.mark.parametrize("credential_type, data", _NO_AUTH_HEADER)
+async def test_webhook_sends_nothing_without_its_credential(
+    monkeypatch, wire, credential_type, data
+):
+    credential = _unusable(credential_type, data)
+    db = _delivery_db(monkeypatch, f"{ALLOWED}/hook", credential)
+    await deliver_webhook({}, 1)
+    assert wire.requests == []
+    error = db.schedule_webhook_delivery_retry.call_args.kwargs["last_error"]
+    assert REFUSED in error and SECRET not in error
 
 
 def _http_tool(url):
@@ -917,7 +952,39 @@ async def test_a_field_without_text_is_422(
     await _assert_refused_at_save(account, db_session, credential_type, data, field)
 
 
-@pytest.mark.parametrize("username, password", [("", SECRET), ("crm", "")])
+_PASTED = [
+    ("bearer_token", {"token": f"{SECRET} "}, "token"),
+    ("bearer_token", {"token": f"{SECRET}\n"}, "token"),
+    ("bearer_token", {"token": f"{SECRET}\u2014"}, "token"),
+    ("api_key", {"header_name": "X-Key", "api_key": f" {SECRET}"}, "api_key"),
+    ("api_key", {"header_name": "X Key", "api_key": SECRET}, "header_name"),
+    (
+        "custom_header",
+        {"header_name": "X-Key", "header_value": f"{SECRET}\r\n"},
+        "header_value",
+    ),
+    ("custom_header", {"header_name": "X-Key:", "header_value": SECRET}, "header_name"),
+]
+
+
+@pytest.mark.parametrize("credential_type, data, field", _PASTED)
+async def test_a_field_no_header_can_carry_is_422(
+    account, db_session, credential_type, data, field
+):
+    await _assert_refused_at_save(account, db_session, credential_type, data, field)
+
+
+async def test_a_basic_auth_password_is_saved_as_it_was_typed(account, db_session):
+    data = {"username": "crm", "password": f"{SECRET} "}
+    created = await _create(account, credential_type="basic_auth", credential_data=data)
+    assert created.status_code == 200, created.text
+    stored = await _stored(account, db_session, created.json()["uuid"])
+    assert stored == {**data, "allowed_origin": ALLOWED}
+
+
+@pytest.mark.parametrize(
+    "username, password", [("", SECRET), ("crm", "")], ids=["password", "username"]
+)
 async def test_basic_auth_needs_only_one_of_its_two_fields(account, username, password):
     data = {"username": username, "password": password}
     created = await _create(account, credential_type="basic_auth", credential_data=data)
