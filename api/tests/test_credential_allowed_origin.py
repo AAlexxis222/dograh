@@ -222,6 +222,14 @@ def test_a_host_with_a_character_no_host_name_has_is_no_origin(host):
     assert normalized_origin(f"https://{host}/x") is None
 
 
+def test_a_host_longer_than_a_name_can_be_is_no_origin():
+    # 253 characters is the longest name DNS carries.
+    longest = ("a" * 49 + ".") * 5 + "com"
+    assert len(longest) == 253
+    assert normalized_origin(f"https://{longest}/x") == f"https://{longest}"
+    assert normalized_origin(f"https://a{longest}/x") is None
+
+
 @pytest.mark.parametrize(
     "host",
     [
