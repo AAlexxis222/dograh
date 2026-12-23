@@ -112,6 +112,65 @@ def get_function_schema(
     )
 
 
+def handler_timeout_secs(tool: Any) -> Optional[float]:
+    """The deadline a tool's handler is registered with; raises ``ValueError`` for a
+    configuration that cannot be registered (an invalid HTTP timeout)."""
+    if tool.category == ToolCategory.END_CALL.value:
+        return None
+    if tool.category == ToolCategory.TRANSFER_AGENT.value:
+        # The handler returns as soon as the handoff is accepted; the
+        # handoff itself runs on an engine-owned task well past this
+        # deadline.
+        return 10.0
+    if tool.category == ToolCategory.TRANSFER_CALL.value:
+        return _transfer_handler_timeout_secs(tool)
+    timeout_ms = ((tool.definition or {}).get("config", {}) or {}).get("timeout_ms")
+    # The tool schema allows an explicit null: it means the default.
+    return _parse_timeout_s(5000 if timeout_ms is None else timeout_ms) / 1000
+
+
+def _transfer_handler_timeout_secs(tool: Any) -> float:
+    config = (tool.definition or {}).get("config", {}) or {}
+    try:
+        transfer_timeout = int(config.get("timeout", 30))
+    except (TypeError, ValueError):
+        transfer_timeout = 30
+    transfer_timeout = min(max(transfer_timeout, 5), 120)
+
+    resolver_timeout = 0.0
+    resolver = config.get("resolver")
+    if config.get("destination_source", "static") == "dynamic" and isinstance(
+        resolver, dict
+    ):
+        try:
+            resolver_timeout = float(resolver.get("timeout_ms", 3000)) / 1000.0
+        except (TypeError, ValueError):
+            resolver_timeout = 3.0
+        resolver_timeout = min(max(resolver_timeout, 0.5), 5.0)
+
+    # The function-call deadline wraps every sequential transfer phase.
+    # In particular, external-PBX handoff waits for caller-facing speech,
+    # then makes a provider request (VICIdial caps this at 30s), and finally
+    # allows the remote PBX to redirect the customer before local teardown.
+    return (
+        float(transfer_timeout)
+        + resolver_timeout
+        + _TRANSFER_PLAYBACK_START_TIMEOUT_SECS
+        + _TRANSFER_PLAYBACK_FINISH_TIMEOUT_SECS
+        + _TRANSFER_EXTERNAL_PBX_API_TIMEOUT_SECS
+        + _TRANSFER_POST_HANDOFF_DELAY_SECS
+    )
+
+
+def is_registerable(tool: Any) -> bool:
+    """False exactly when ``handler_timeout_secs`` raises for this tool."""
+    try:
+        handler_timeout_secs(tool)
+    except Exception:
+        return False
+    return True
+
+
 class CustomToolManager:
     """Manager for custom tool registration and execution.
 
@@ -205,7 +264,7 @@ class CustomToolManager:
                 try:
                     # register_handlers skips a tool it cannot register; announcing
                     # it would let the LLM call a function that has no handler.
-                    self._handler_timeout_secs(tool)
+                    handler_timeout_secs(tool)
                     raw_schema = tool_to_function_schema(tool)
                 except Exception as e:
                     logger.error(f"Skipping tool '{tool.name}' ({tool.tool_uuid}): {e}")
@@ -341,7 +400,7 @@ class CustomToolManager:
         Returns:
             Async handler function for the tool
         """
-        timeout_secs = self._handler_timeout_secs(tool)
+        timeout_secs = handler_timeout_secs(tool)
 
         if tool.category == ToolCategory.END_CALL.value:
             handler = self._create_end_call_handler(tool, function_name)
@@ -353,54 +412,6 @@ class CustomToolManager:
             handler = self._create_http_tool_handler(tool, function_name)
 
         return handler, timeout_secs
-
-    def _handler_timeout_secs(self, tool: Any) -> Optional[float]:
-        """The deadline a tool's handler is registered with; raises ``ValueError`` for a
-        configuration that cannot be registered (an invalid HTTP timeout)."""
-        if tool.category == ToolCategory.END_CALL.value:
-            return None
-        if tool.category == ToolCategory.TRANSFER_AGENT.value:
-            # The handler returns as soon as the handoff is accepted; the
-            # handoff itself runs on an engine-owned task well past this
-            # deadline.
-            return 10.0
-        if tool.category == ToolCategory.TRANSFER_CALL.value:
-            return self._transfer_handler_timeout_secs(tool)
-        timeout_ms = ((tool.definition or {}).get("config", {}) or {}).get("timeout_ms")
-        # The tool schema allows an explicit null: it means the default.
-        return _parse_timeout_s(5000 if timeout_ms is None else timeout_ms) / 1000
-
-    def _transfer_handler_timeout_secs(self, tool: Any) -> float:
-        config = (tool.definition or {}).get("config", {}) or {}
-        try:
-            transfer_timeout = int(config.get("timeout", 30))
-        except (TypeError, ValueError):
-            transfer_timeout = 30
-        transfer_timeout = min(max(transfer_timeout, 5), 120)
-
-        resolver_timeout = 0.0
-        resolver = config.get("resolver")
-        if config.get("destination_source", "static") == "dynamic" and isinstance(
-            resolver, dict
-        ):
-            try:
-                resolver_timeout = float(resolver.get("timeout_ms", 3000)) / 1000.0
-            except (TypeError, ValueError):
-                resolver_timeout = 3.0
-            resolver_timeout = min(max(resolver_timeout, 0.5), 5.0)
-
-        # The function-call deadline wraps every sequential transfer phase.
-        # In particular, external-PBX handoff waits for caller-facing speech,
-        # then makes a provider request (VICIdial caps this at 30s), and finally
-        # allows the remote PBX to redirect the customer before local teardown.
-        return (
-            float(transfer_timeout)
-            + resolver_timeout
-            + _TRANSFER_PLAYBACK_START_TIMEOUT_SECS
-            + _TRANSFER_PLAYBACK_FINISH_TIMEOUT_SECS
-            + _TRANSFER_EXTERNAL_PBX_API_TIMEOUT_SECS
-            + _TRANSFER_POST_HANDOFF_DELAY_SECS
-        )
 
     def _register_calculator_handler(self) -> None:
         """Register the built-in calculator function with the LLM."""
