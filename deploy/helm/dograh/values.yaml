@@ -204,8 +204,8 @@ web:
   # test fails if one is edited by hand: raise the ceiling, never these. The
   # drain exits the instant active_calls hits 0, so idle/short-call pods still
   # terminate fast — this only stretches termination when a long call is live.
-  # Rendered value: pre-stop delay + drain window + 30s SIGTERM headroom.
-  terminationGracePeriodSeconds: 1305
+  # Rendered value: pre-stop delay + drain window + 60s SIGTERM headroom.
+  terminationGracePeriodSeconds: 1335
   # preStop initial delay (DRAIN_INITIAL_DELAY): long enough for the gateway /
   # load balancer to observe the pod leave the Service endpoints and stop
   # sending new connections. 15s is conservative for most controllers.

@@ -47,7 +47,7 @@ TURN traffic: dedicated L4 Service of type `LoadBalancer`.
 These are choices the chart made where `HELM_DEPLOYMENT_PLAN.md` was
 silent. Each is exposed in `values.yaml` for operator override.
 
-- **terminationGracePeriodSeconds for web: 1305s.** Covers a full-length
+- **terminationGracePeriodSeconds for web: 1335s.** Covers a full-length
   (20-minute) call plus the drain window so scale-down / rolling updates drain
   instead of cutting it. Rendered from the cell call-duration ceiling
   (`api/services/runtime/durations.py`, `scripts/xpand/render_durations.py`):
@@ -129,7 +129,7 @@ Spot-check expectations:
   `strategy.type: Recreate`.
 - `Deployment/<release>-campaign-orchestrator` has `replicas: 1` and
   `strategy.type: Recreate`.
-- `Deployment/<release>-web` has `terminationGracePeriodSeconds: 1305`
+- `Deployment/<release>-web` has `terminationGracePeriodSeconds: 1335`
   and a `lifecycle.preStop` exec hook running `./scripts/drain_web.sh`.
 - Liveness probe on ari-manager / campaign-orchestrator uses `exec`,
   not `httpGet`.
