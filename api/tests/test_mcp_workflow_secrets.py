@@ -92,7 +92,7 @@ def _stored_graph() -> dict:
 
 def _as_resubmitted(stored: dict) -> dict:
     """What a parse of the read code yields: masks, reordered nodes, new ids."""
-    masked, _ = mask_for_code(stored)
+    masked = mask_for_code(stored, 1)
     nodes = list(reversed(masked["nodes"]))
     new_ids = {node["id"]: str(i) for i, node in enumerate(nodes, start=1)}
     for node in nodes:
@@ -331,7 +331,7 @@ async def test_save_keeps_the_secrets_of_webhooks_only_their_values_tell_apart(e
     )
     for node in stored["nodes"][2:]:
         node["data"]["endpoint_url"] = "https://shared.example.com/hook"
-    payload, _ = mask_for_code(stored)
+    payload = mask_for_code(stored, 1)
     webhooks = payload["nodes"][2:]
     edit(webhooks)
     payload["nodes"][2:] = webhooks

@@ -159,7 +159,7 @@ async def create_workflow(code: str) -> dict[str, Any]:
 
     # A new workflow has no stored secret, so every mask is refused.
     try:
-        restore_masked_secrets(payload, None)
+        restore_masked_secrets(payload, None, None)
     except MaskedSecretUnmatched as e:
         return _error_result("masked_secret_unmatched", str(e))
 

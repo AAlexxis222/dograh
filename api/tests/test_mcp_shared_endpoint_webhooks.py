@@ -9,12 +9,17 @@ from __future__ import annotations
 import copy
 import shutil
 import time
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, PropertyMock, patch
 from uuid import uuid4
 
 import pytest
 
 from api.errors.masked_secret import MaskedSecretUnmatched
+from api.mcp_server.tools import _workflow_projection
+from api.mcp_server.tools._workflow_projection import (
+    mask_for_code,
+    restore_masked_secrets,
+)
 from api.mcp_server.tools.get_workflow_code import get_workflow_code
 from api.mcp_server.ts_bridge import generate_code, parse_code
 from api.services.configuration.credential_refs import REDACTED
@@ -235,6 +240,24 @@ async def test_a_save_adds_a_bounded_length_of_copied_values():
     writes.draft.assert_not_awaited()
 
 
+def test_a_mask_of_another_workflow_is_refused():
+    stored = _graph(_hook("12", "a", "won"))
+
+    with pytest.raises(MaskedSecretUnmatched):
+        restore_masked_secrets(mask_for_code(stored, 2), stored, 1)
+
+
+def test_a_stored_node_without_a_type_keeps_its_values():
+    stored = _graph(_hook("12", "a", "won"))
+    del stored["nodes"][2]["type"]
+    payload = mask_for_code(stored, 1)
+    assert payload != stored
+
+    restore_masked_secrets(payload, stored, 1)
+
+    assert payload == stored
+
+
 @pytest.mark.asyncio
 async def test_the_mask_of_a_deleted_value_is_refused():
     stored = _graph(_hook("12", "a", "won"), _hook("13", "b", "lost"))
@@ -402,6 +425,39 @@ async def test_a_header_does_not_cost_the_length_of_its_node(field):
     assert result["saved"] is True, result
     saved = _saved_graph(writes)["nodes"][2]["data"]
     assert saved["custom_headers"] == stored["nodes"][2]["data"]["custom_headers"]
+
+
+def test_a_destination_is_read_once_per_node():
+    headers = [{"key": "X-Event", "value": f"token-{number}"} for number in range(9)]
+    stored = _graph(_hook("12", "a", ""), _hook("13", "b", ""))
+    for node in stored["nodes"][2:]:
+        node["data"]["custom_headers"] = copy.deepcopy(headers)
+
+    with patch.object(
+        _workflow_projection,
+        "destination_key",
+        wraps=_workflow_projection.destination_key,
+    ) as read:
+        payload = mask_for_code(stored, 1)
+        assert read.call_count == 0
+        restore_masked_secrets(payload, stored, 1)
+
+    assert read.call_count == 4  # two nodes, stored and sent
+    assert payload == stored
+
+
+def test_the_name_of_a_node_is_read_only_for_a_refusal():
+    stored = _graph(_hook("12", "a", "won"), _hook("13", "b", "lost"))
+    payload = mask_for_code(stored, 1)
+
+    with patch.object(
+        _workflow_projection._SecretLeaf, "where", new_callable=PropertyMock
+    ) as where:
+        restore_masked_secrets(copy.deepcopy(payload), stored, 1)
+        assert where.call_count == 0
+        with pytest.raises(MaskedSecretUnmatched):
+            restore_masked_secrets(payload, None, 1)
+        assert where.call_count == 1
 
 
 def test_a_merge_of_many_headers_with_one_key_takes_linear_time():
