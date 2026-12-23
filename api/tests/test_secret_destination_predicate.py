@@ -8,6 +8,7 @@ import pytest
 from api.services.configuration.masking import MaskedSecretUnmatched
 from api.services.configuration.options.deepgram import DEEPGRAM_DEFAULT_BASE_URL
 from api.services.configuration.secret_destination import (
+    destination_key,
     same_destination,
     same_service_destination,
     same_url_origin,
@@ -237,3 +238,55 @@ def test_masked_secret_unmatched_keeps_its_texts_and_takes_a_reason():
     changed = MaskedSecretUnmatched("x", reason=DESTINATION_CHANGED)
     assert changed.reason == DESTINATION_CHANGED and changed.hint == plain.hint
     _b028(changed)
+
+
+_URLS = (
+    None,
+    "",
+    "https://crm.example.com/hook",
+    "https://crm.example.com/hook/",
+    "HTTPS://CRM.example.com.:443/hook",
+    "wss://crm.example.com/hook",
+    "crm.example.com/hook",
+    "http://crm.example.com/hook",
+    "https://crm.example.com/hook?a=1",
+    "https://crm.example.com/Hook",
+    "https://{{host}}/hook",
+    "{{url}}",
+    "https://",
+    "https://crm.example.com:99999/hook",
+    ["https://crm.example.com/hook"],
+    "['https://crm.example.com/hook']",
+)
+
+
+@pytest.mark.parametrize("pattern", secret_surfaces.WORKFLOW_GRAPH_SECRET_PATHS)
+def test_destination_key_is_equal_exactly_for_the_same_destination(pattern):
+    fields = secret_surfaces.SECRET_DESTINATIONS[pattern]
+    rules = {
+        "url_fields": secret_surfaces.SECRET_DESTINATION_URL_FIELDS,
+        "defaults": secret_surfaces.SECRET_DESTINATION_DEFAULTS,
+        "conditions": secret_surfaces.SECRET_DESTINATION_CONDITIONS,
+    }
+    documents = [
+        {"data": {"endpoint_url": url, "qa_endpoint": url, "qa_provider": provider}}
+        for url in _URLS
+        for provider in (None, "", "openai", "azure", "groq")
+    ]
+    for one in documents:
+        for other in documents:
+            same_key = destination_key(one, fields, **rules) == destination_key(
+                other, fields, **rules
+            )
+            assert same_key == same_destination(one, other, fields, **rules), (
+                one,
+                other,
+            )
+
+
+def test_a_destination_condition_looks_at_a_field_of_the_same_destination():
+    # What makes a key per side enough: a condition met on one side only is already another destination.
+    for fields in secret_surfaces.SECRET_DESTINATIONS.values():
+        for field in fields:
+            condition = secret_surfaces.SECRET_DESTINATION_CONDITIONS.get(field)
+            assert condition is None or condition[0] in fields

@@ -122,6 +122,40 @@ def same_destination(
     return True
 
 
+def destination_key(
+    document: Any,
+    fields: tuple[str, ...],
+    *,
+    url_fields: frozenset[str],
+    defaults: Mapping[str, Any] | None = None,
+    conditions: Mapping[str, tuple[str, str]] | None = None,
+) -> tuple[Any, ...]:
+    """The destination *fields* name in *document*, as a value to look up: two documents have the same key when
+    ``same_destination`` is true for them, so that many can be compared without reading each again.
+
+    The arguments are those of ``same_destination``. The field a condition looks at has to be one of *fields*. A value
+    that is neither text nor absent is only the same as one written alike."""
+    defaults = defaults or {}
+    conditions = conditions or {}
+    key: list[Any] = []
+    for field in fields:
+        condition = conditions.get(field)
+        if condition:
+            condition_field, required = condition
+            if _effective_value(document, condition_field, defaults) != required:
+                key.append(None)
+                continue
+        value = _effective_value(document, field, defaults)
+        parts = _url_parts(value) if field in url_fields else None
+        if parts is not None:
+            key.append(("url", parts))
+        elif value is None or isinstance(value, str):
+            key.append(("text", value))
+        else:
+            key.append((type(value).__name__, repr(value)))
+    return tuple(key)
+
+
 def same_service_destination(
     section: str, incoming_cfg: Mapping[str, Any], stored_cfg: Mapping[str, Any]
 ) -> bool:
