@@ -14,6 +14,7 @@ from api.services.auth.depends import get_user
 from api.services.security.credential_origin import (
     allowed_origin_of,
     normalized_origin,
+    why_unsendable,
     with_allowed_origin,
 )
 
@@ -64,14 +65,13 @@ class CredentialResponse(BaseModel):
         from_attributes = True
 
 
-def _require_text(credential_data: dict, *fields: str) -> None:
-    """422 unless each of *fields* is a string that is not empty. The value is never repeated."""
-    for field in fields:
-        value = credential_data[field]
-        if not isinstance(value, str) or not value:
-            raise HTTPException(
-                status_code=422, detail=f"{field} must be a string that is not empty"
-            )
+def _require_text(credential_data: dict, field: str) -> None:
+    """422 unless *field* is a string that is not empty. The value is never repeated."""
+    value = credential_data[field]
+    if not isinstance(value, str) or not value:
+        raise HTTPException(
+            status_code=422, detail=f"{field} must be a string that is not empty"
+        )
 
 
 def _require_username_or_password(credential_data: dict) -> None:
@@ -90,6 +90,32 @@ def _refuse_host_header(header_name: str) -> None:
         raise HTTPException(
             status_code=422,
             detail="header_name cannot be Host: the URL names the host of the request",
+        )
+
+
+def _require_sendable_value(credential_data: dict, field: str) -> None:
+    """422 unless *field* is text that can be the value of a header. The value is never repeated."""
+    _require_text(credential_data, field)
+    if why_unsendable({"X-Value": credential_data[field]}):
+        raise HTTPException(
+            status_code=422,
+            detail=f"{field} cannot be sent in a header: it has a space at one of its ends, "
+            "a line break, or a character that is not ASCII text",
+        )
+
+
+def _require_sendable_header(
+    credential_data: dict, name_field: str, value_field: str
+) -> None:
+    """422 unless the two fields make a header that can be sent, other than Host."""
+    _require_text(credential_data, name_field)
+    _require_sendable_value(credential_data, value_field)
+    name = credential_data[name_field]
+    _refuse_host_header(name)
+    if why_unsendable({name: credential_data[value_field]}):
+        raise HTTPException(
+            status_code=422,
+            detail=f"{name_field} is not the name of a header that can be sent",
         )
 
 
@@ -115,8 +141,7 @@ def validate_credential_data(
                 status_code=400,
                 detail="API Key credential requires 'header_name' and 'api_key' fields",
             )
-        _require_text(credential_data, "header_name", "api_key")
-        _refuse_host_header(credential_data["header_name"])
+        _require_sendable_header(credential_data, "header_name", "api_key")
 
     elif credential_type == WebhookCredentialType.BEARER_TOKEN:
         if "token" not in credential_data:
@@ -124,7 +149,7 @@ def validate_credential_data(
                 status_code=400,
                 detail="Bearer Token credential requires 'token' field",
             )
-        _require_text(credential_data, "token")
+        _require_sendable_value(credential_data, "token")
 
     elif credential_type == WebhookCredentialType.BASIC_AUTH:
         if "username" not in credential_data or "password" not in credential_data:
@@ -143,8 +168,7 @@ def validate_credential_data(
                 status_code=400,
                 detail="Custom Header credential requires 'header_name' and 'header_value' fields",
             )
-        _require_text(credential_data, "header_name", "header_value")
-        _refuse_host_header(credential_data["header_name"])
+        _require_sendable_header(credential_data, "header_name", "header_value")
 
 
 def _data_with_allowed_origin(

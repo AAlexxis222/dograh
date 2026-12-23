@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+import h11
 import httpx
 
 from api.enums import WebhookCredentialType
@@ -125,6 +126,19 @@ def require_allowed_origin(credential: "ExternalCredentialModel", url: str) -> N
         )
 
 
+def why_unsendable(header: Mapping[str, str]) -> str | None:
+    """The type of the error the HTTP client refuses *header* with, ``None`` when it sends it.
+
+    The rules are the client's own: httpx encodes a header as ASCII and h11 reads its name and its value. Only the
+    type is given, because the message may repeat the header."""
+    try:
+        encoded = httpx.Headers(header).raw
+        h11.Request(method="GET", target="/", headers=encoded, http_version="1.0")
+    except Exception as e:
+        return type(e).__name__
+    return None
+
+
 def auth_header_for(credential: "ExternalCredentialModel", url: str) -> dict[str, str]:
     """The auth header of *credential* for a request to *url*, empty for one of type ``none``.
 
@@ -133,13 +147,13 @@ def auth_header_for(credential: "ExternalCredentialModel", url: str) -> dict[str
     require_allowed_origin(credential, url)
     try:
         header = build_auth_header(credential)
-        httpx.Headers(header)  # raises on a name or a value that is not ASCII text
+        problem = why_unsendable(header)
     except Exception as e:
-        # The type only: the message may repeat a part of the secret.
-        reason = (
-            f"no auth header can be built from its stored data ({type(e).__name__})"
-        )
-        raise CredentialOriginRefused(url, reason) from e
+        # The type only, and no cause below: the message may repeat a part of the secret.
+        header, problem = {}, type(e).__name__
+    if problem:
+        reason = f"no auth header can be built from its stored data ({problem})"
+        raise CredentialOriginRefused(url, reason)
     return header
 
 
