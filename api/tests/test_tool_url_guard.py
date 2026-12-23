@@ -836,7 +836,10 @@ async def test_mcp_flag_off_client_is_the_one_pipecat_built(monkeypatch, mcp_ser
     monkeypatch.setattr("httpx2.AsyncClient", client)
     credential = MagicMock()
     credential.credential_type = "bearer_token"
-    credential.credential_data = {"token": "abc"}
+    credential.credential_data = {
+        "token": "abc",
+        "allowed_origin": "https://mcp.example.com",
+    }
     session = McpToolSession(
         tool_uuid="mcp-1",
         tool_name="Probe MCP",

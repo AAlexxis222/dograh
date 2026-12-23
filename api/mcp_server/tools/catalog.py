@@ -8,6 +8,7 @@ list the catalog before populating those fields with real UUIDs.
 from api.db import db_client
 from api.mcp_server.auth import authenticate_mcp_request
 from api.mcp_server.tracing import traced_tool
+from api.services.security.credential_origin import allowed_origin_of
 
 
 @traced_tool
@@ -62,7 +63,9 @@ async def list_credentials() -> list[dict]:
 
     Returns each credential's `credential_uuid` (use this in node
     `credential_uuid` / `pre_call_fetch_credential_uuid` properties), `name`,
-    `description`, and `credential_type`.
+    `description`, `credential_type`, and `allowed_origin`: the only origin
+    (scheme, host, port) the credential is sent to (null: it is not sent until
+    saved again).
     """
     user = await authenticate_mcp_request()
     credentials = await db_client.get_credentials_for_organization(
@@ -74,6 +77,7 @@ async def list_credentials() -> list[dict]:
             "name": c.name,
             "description": c.description or "",
             "credential_type": c.credential_type,
+            "allowed_origin": allowed_origin_of(c),
         }
         for c in credentials
     ]

@@ -161,7 +161,10 @@ def same_service_destination(
 ) -> bool:
     """``same_destination`` for one model service section, with the defaults of its registry class.
 
-    A ``provider`` left out of the incoming section is the stored one."""
+    A ``provider`` left out of the incoming section is the stored one. A stored section without a ``provider`` names
+    no destination: an incoming one that names a provider never has the same."""
+    if incoming_cfg.get("provider") and not stored_cfg.get("provider"):
+        return False
     provider = incoming_cfg.get("provider") or stored_cfg.get("provider")
     service_type = ServiceType.__members__.get(section.upper())
     config_class = REGISTRY[service_type].get(provider) if service_type else None

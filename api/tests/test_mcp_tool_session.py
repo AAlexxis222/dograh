@@ -22,7 +22,10 @@ async def test_mock_server_starts_and_serves():
 def test_build_streamable_http_params_with_credential():
     cred = MagicMock()
     cred.credential_type = "bearer_token"
-    cred.credential_data = {"token": "abc"}
+    cred.credential_data = {
+        "token": "abc",
+        "allowed_origin": "https://acme.example.com",
+    }
     params = build_streamable_http_params(
         url="https://acme.example.com/mcp",
         credential=cred,
@@ -54,6 +57,7 @@ async def test_session_start_passes_auth_header_to_real_server():
     async with running_mcp_server(
         required_headers={"Authorization": "Bearer abc"}
     ) as base_url:
+        cred.credential_data["allowed_origin"] = base_url
         session = McpToolSession(
             tool_uuid="uuid-auth-ok",
             tool_name="Secure MCP",

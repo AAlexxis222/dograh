@@ -31,6 +31,8 @@ from api.services.configuration.resolve import (
     resolve_effective_config,
 )
 
+ORG_PROXY = "https://deepgram.org-proxy.example"
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -212,7 +214,13 @@ class TestAPIKeyInheritance:
         """When override includes api_key, it takes precedence."""
         result = resolve_effective_config(
             global_config,
-            {"llm": {"model": "gpt-4.1-mini", "api_key": "sk-override-key"}},
+            {
+                "llm": {
+                    "provider": "openai",
+                    "model": "gpt-4.1-mini",
+                    "api_key": "sk-override-key",
+                }
+            },
         )
         assert result.llm.api_key == "sk-override-key"
 
@@ -595,7 +603,7 @@ class TestWorkflowConfigurationSecrets:
 
     @pytest.mark.parametrize(
         ("stored_base_url", "refused"),
-        [(None, True), (DEEPGRAM_DEFAULT_BASE_URL, False)],
+        [(ORG_PROXY, True), (DEEPGRAM_DEFAULT_BASE_URL, False)],
         ids=["stored-on-org-url", "stored-on-default-url"],
     )
     def test_override_with_null_provider_is_compared_as_the_run_builds_it(
@@ -605,13 +613,13 @@ class TestWorkflowConfigurationSecrets:
         # organization's from the override alone, an explicit None included, so its
         # destination is the override's own, not the organization's base_url.
         org = EffectiveAIModelConfiguration(
-            stt=DeepgramSTTConfiguration(
-                api_key="dg-org-key", base_url="https://deepgram.org-proxy.example"
-            )
+            stt=DeepgramSTTConfiguration(api_key="dg-org-key", base_url=ORG_PROXY)
         )
-        stored = {"provider": "deepgram", "api_key": "dg-workflow-key"}
-        if stored_base_url:
-            stored["base_url"] = stored_base_url
+        stored = {
+            "provider": "deepgram",
+            "api_key": "dg-workflow-key",
+            "base_url": stored_base_url,
+        }
         existing = {"model_overrides": {"stt": stored}}
         incoming = {
             "model_overrides": {

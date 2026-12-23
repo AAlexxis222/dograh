@@ -27,6 +27,11 @@ from api.services.configuration.masking import (
     refuse_masked_tool_headers,
 )
 from api.services.posthog_client import capture_event
+from api.services.security.credential_origin import (
+    CredentialOriginRefused,
+    has_templated_origin,
+    require_allowed_origin,
+)
 from api.services.security.egress_guard import ToolUrlBlocked
 from api.services.workflow.mcp_tool_session import discover_mcp_tools
 from api.services.workflow.tools.mcp_tool import (
@@ -70,29 +75,42 @@ def build_tool_response(tool: Any, include_created_by: bool = False) -> ToolResp
     )
 
 
-def _credential_uuid_from_definition(definition: dict[str, Any]) -> Optional[str]:
+def _credential_blocks(definition: dict[str, Any]) -> list[dict[str, Any]]:
+    """The blocks of *definition* that name a credential, of the two that can: ``config`` and ``config.resolver``."""
     config = definition.get("config")
     if not isinstance(config, dict):
-        return None
-    credential_uuid = config.get("credential_uuid")
-    return credential_uuid if isinstance(credential_uuid, str) else None
+        return []
+    return [
+        block
+        for block in (config, config.get("resolver"))
+        if isinstance(block, dict)
+        and isinstance(block.get("credential_uuid"), str)
+        and block["credential_uuid"]
+    ]
 
 
 def _credential_uuids_from_definition(definition: dict[str, Any]) -> list[str]:
-    credential_uuids: list[str] = []
-    top_level = _credential_uuid_from_definition(definition)
-    if top_level:
-        credential_uuids.append(top_level)
+    blocks = _credential_blocks(definition)
+    return list(dict.fromkeys(block["credential_uuid"] for block in blocks))
 
-    config = definition.get("config")
-    if isinstance(config, dict):
-        resolver = config.get("resolver")
-        if isinstance(resolver, dict):
-            resolver_credential_uuid = resolver.get("credential_uuid")
-            if isinstance(resolver_credential_uuid, str) and resolver_credential_uuid:
-                credential_uuids.append(resolver_credential_uuid)
 
-    return list(dict.fromkeys(credential_uuids))
+def _refuse_urls_outside_credential_origin(
+    definition: dict[str, Any], credentials: dict[str, Any]
+) -> None:
+    """Refuse a URL the definition would send a credential to outside its allowed origin.
+
+    An HTTP tool renders its URL during the call, so a host it takes from a template is checked then. The URL
+    of a transfer resolver or an MCP server is sent as it is written."""
+    renders_url = definition.get("type") == ToolCategory.HTTP_API.value
+    for block in _credential_blocks(definition):
+        credential = credentials[block["credential_uuid"]]
+        url = block.get("url")
+        if not url or (renders_url and has_templated_origin(url)):
+            continue
+        try:
+            require_allowed_origin(credential, url)
+        except CredentialOriginRefused as e:
+            raise ToolManagementError(e.code, str(e)) from e
 
 
 async def fetch_credential(credential_uuid: Optional[str], organization_id: int):
@@ -115,8 +133,10 @@ async def validate_tool_references(
     the agent a transfer hands the call to. The id proves the row exists and
     nothing about who owns it, so each one is fetched under the caller's
     organization and refused if it comes back empty. Checked here rather than
-    where the tool runs, because there the failure lands mid-call.
+    where the tool runs, because there the failure lands mid-call. A URL
+    outside the credential's allowed origin is refused here for the same reason.
     """
+    credentials: dict[str, Any] = {}
     for credential_uuid in _credential_uuids_from_definition(definition):
         credential = await db_client.get_credential_by_uuid(
             credential_uuid, organization_id
@@ -131,6 +151,8 @@ async def validate_tool_references(
                 ),
                 status_code=404,
             )
+        credentials[credential_uuid] = credential
+    _refuse_urls_outside_credential_origin(definition, credentials)
 
     if definition.get("type") == ToolCategory.TRANSFER_AGENT.value:
         # Required and typed by `TransferAgentConfig`, so it is an int here.
@@ -284,7 +306,7 @@ async def refresh_mcp_tool_for_user(
             timeout_secs=cfg["timeout_secs"],
             sse_read_timeout_secs=cfg["sse_read_timeout_secs"],
         )
-    except ToolUrlBlocked as e:
+    except (ToolUrlBlocked, CredentialOriginRefused) as e:
         logger.warning(f"MCP refresh blocked for tool {tool_uuid}: {e}")
         return McpRefreshResponse(
             tool_uuid=tool_uuid,

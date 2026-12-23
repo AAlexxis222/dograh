@@ -35,7 +35,10 @@ from api.services.configuration.masking import (
     resolve_masked_api_keys,
 )
 from api.services.configuration.registry import ServiceProviders
-from api.services.configuration.resolve import resolve_effective_config
+from api.services.configuration.resolve import (
+    resolve_effective_config,
+    stored_section_for,
+)
 
 AIModelConfigurationSource = Literal["organization_v2", "legacy_user_v1", "empty"]
 WORKFLOW_MODEL_CONFIGURATION_V2_OVERRIDE_KEY = "model_configuration_v2_override"
@@ -409,6 +412,7 @@ def _merge_service_secret_fields(
         and incoming.get("provider") != existing.get("provider")
     ):
         return
+    existing = stored_section_for(incoming, existing)
     refuse_moved_secrets(
         section, incoming, existing, where=where, restores_missing=True
     )

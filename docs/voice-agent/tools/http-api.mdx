@@ -82,6 +82,8 @@ An HTTP API Tool is a REST API definition that the LLM can invoke at runtime.
 - Add custom headers
 - Works with internal services and third-party APIs
 
+A credential is only sent to the scheme, host, and port of its **Allowed URL**. If the endpoint URL has another origin, the request is not sent. A credential saved before credentials had an Allowed URL is not sent until you save it again: select it and click **Save again**.
+
 <br/>
 <div style={{ borderBottom: '2px solid #e5e5e5', margin: '20px 0' }}></div>
 

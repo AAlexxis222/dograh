@@ -1661,6 +1661,12 @@ export type CreateCredentialRequest = {
     credential_data: {
         [key: string]: unknown;
     };
+    /**
+     * Allowed Origin
+     *
+     * An http or https URL. The credential is sent only to its origin (scheme, host and port), the part that is stored. Required unless credential_type is none.
+     */
+    allowed_origin?: string | null;
 };
 
 /**
@@ -1913,6 +1919,10 @@ export type CredentialResponse = {
      * Credential Type
      */
     credential_type: string;
+    /**
+     * Allowed Origin
+     */
+    allowed_origin?: string | null;
     /**
      * Created At
      */
@@ -7787,6 +7797,12 @@ export type UpdateCredentialRequest = {
     credential_data?: {
         [key: string]: unknown;
     } | null;
+    /**
+     * Allowed Origin
+     *
+     * The URL whose origin the credential may be sent to. It changes only together with credential_data, and is required with it unless the credential type is none.
+     */
+    allowed_origin?: string | null;
 };
 
 /**

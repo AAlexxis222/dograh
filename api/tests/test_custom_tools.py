@@ -1042,7 +1042,10 @@ class TestExecuteHttpTool:
         mock_credential = Mock()
         mock_credential.name = "API Token"
         mock_credential.credential_type = "bearer_token"
-        mock_credential.credential_data = {"token": "my-secret-token"}
+        mock_credential.credential_data = {
+            "token": "my-secret-token",
+            "allowed_origin": "https://api.example.com",
+        }
 
         with patch(
             "api.services.workflow.tools.custom_tool.httpx.AsyncClient"
@@ -1266,6 +1269,7 @@ class TestExecuteHttpTool:
         credential.credential_data = {
             "header_name": "Content-Type",
             "header_value": "application/json",
+            "allowed_origin": "https://api.example.com",
         }
         captured = {}
 
