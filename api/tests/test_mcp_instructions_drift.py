@@ -185,3 +185,14 @@ async def test_tool_documents_every_error_code_it_returns(tool_name, module):
         f"{tool_name} returns error_code(s) {undocumented} absent from the description "
         f"shipped via tools/list. Document them in the {tool_name} docstring."
     )
+
+
+@pytest.mark.asyncio
+async def test_create_tool_names_the_ways_out_the_ui_offers():
+    """The UI saves a credential again only when it has no allowed origin; for another origin it creates one."""
+    tools = {tool.name: tool.description or "" for tool in await mcp.list_tools()}
+    entry = tools["create_tool"].split("`credential_origin_refused`")[1]
+    entry = " ".join(entry.split("\n- `")[0].split())
+    other_origin, _, no_origin = entry.partition("null")
+    assert "create another credential" in other_origin and "again" not in other_origin
+    assert "save it again" in no_origin

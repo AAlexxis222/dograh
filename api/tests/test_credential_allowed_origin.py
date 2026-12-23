@@ -105,7 +105,9 @@ def test_the_header_is_refused_outside_the_allowed_origin(url):
     with pytest.raises(CredentialOriginRefused) as caught:
         auth_header_for(_credential(), url)
     error = caught.value
-    assert error.code == REFUSED and error.where and error.reason and error.hint
+    assert error.code == REFUSED and error.where and error.reason
+    # The UI saves a credential again only when it has no allowed origin.
+    assert "create another credential" in error.hint and "again" not in error.hint
     assert SECRET not in str(error)
 
 
@@ -130,6 +132,7 @@ def test_a_credential_saved_without_an_origin_is_refused(credential):
         auth_header_for(credential, ALLOWED)
     assert caught.value.code == REFUSED
     assert "save the credential again" in caught.value.hint
+    assert caught.value.hint in str(caught.value)
 
 
 def test_a_credential_of_type_none_needs_no_origin():
