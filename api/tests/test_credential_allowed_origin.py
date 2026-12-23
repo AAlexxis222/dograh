@@ -39,6 +39,7 @@ ALLOWED = "https://api.example.com"
 OTHER = "https://other.example.net"
 HEADER = f"Bearer {SECRET}"
 REFUSED = "credential_origin_refused"
+UNUSABLE = "credential_unusable"
 
 
 def _credential(allowed_origin=ALLOWED, credential_type="bearer_token"):
@@ -116,9 +117,18 @@ def test_the_refusal_names_the_origin_and_never_the_whole_url():
     assert "private-query" not in str(caught.value)
 
 
-def test_a_credential_saved_without_an_origin_is_refused():
+@pytest.mark.parametrize(
+    "credential",
+    [
+        _credential(allowed_origin=None),
+        SimpleNamespace(credential_type="bearer_token", credential_data=[SECRET]),
+    ],
+    ids=["no origin", "data that is not an object"],
+)
+def test_a_credential_saved_without_an_origin_is_refused(credential):
     with pytest.raises(CredentialOriginRefused) as caught:
-        auth_header_for(_credential(allowed_origin=None), ALLOWED)
+        auth_header_for(credential, ALLOWED)
+    assert caught.value.code == REFUSED
     assert "save the credential again" in caught.value.hint
 
 
@@ -128,7 +138,6 @@ def test_a_credential_of_type_none_needs_no_origin():
 
 
 _NO_AUTH_HEADER = [
-    ("bearer_token", ["not", "an", "object"]),
     ("basic_auth", {"username": "\ud800", "password": SECRET}),
     ("custom_header", {"header_name": None, "header_value": SECRET}),
     ("bearer_token", {"token": f"{SECRET}\u2014"}),
@@ -153,6 +162,10 @@ def _unusable(credential_type, data):
 def test_a_credential_no_header_can_be_built_from_is_refused(credential_type, data):
     with pytest.raises(CredentialOriginRefused) as caught:
         auth_header_for(_unusable(credential_type, data), f"{ALLOWED}/x")
+    error = caught.value
+    assert error.code == UNUSABLE and f"code={UNUSABLE} " in str(error)
+    assert "not allowed at this URL" not in error.what
+    assert "save the credential again with a clean secret" in error.hint
     # Nor in the errors behind it, which a traceback in a log would show.
     assert SECRET not in "".join(traceback.format_exception(caught.value))
 
@@ -253,7 +266,7 @@ async def test_pre_call_fetch_sends_nothing_to_another_origin(monkeypatch, wire)
     assert await _pre_call_fetch(f"{OTHER}/ctx") == {}
     assert wire.requests == []
     (failure,) = failures
-    assert failure.code == "pre-call-fetch-credential-origin-refused"
+    assert failure.code == "pre-call-fetch-credential-refused"
     assert failure.error_owner == "user" and REFUSED in failure.internal_message
 
 
@@ -264,7 +277,8 @@ async def test_pre_call_fetch_sends_nothing_without_its_credential(monkeypatch, 
     assert await _pre_call_fetch(f"{ALLOWED}/ctx") == {}
     assert wire.requests == []
     (failure,) = failures
-    assert failure.code == "pre-call-fetch-credential-origin-refused"
+    assert failure.code == "pre-call-fetch-credential-refused"
+    assert UNUSABLE in failure.internal_message
 
 
 @pytest.mark.parametrize("credential_type, data", _NO_AUTH_HEADER)
@@ -276,7 +290,7 @@ async def test_webhook_sends_nothing_without_its_credential(
     await deliver_webhook({}, 1)
     assert wire.requests == []
     error = db.schedule_webhook_delivery_retry.call_args.kwargs["last_error"]
-    assert REFUSED in error and SECRET not in error
+    assert UNUSABLE in error and SECRET not in error
 
 
 def _http_tool(url):
@@ -352,9 +366,9 @@ async def test_custom_tool_answers_an_error_when_no_auth_header_can_be_built(
     finally:
         logger.remove(sink)
     assert wire.requests == []
-    assert result["status"] == "error" and result["code"] == REFUSED
+    assert result["status"] == "error" and result["code"] == UNUSABLE
     (line,) = lines
-    assert "'Probe'" in line and f"code={REFUSED}" in line
+    assert "'Probe'" in line and f"code={UNUSABLE}" in line
     assert SECRET not in line and SECRET not in str(result)
 
 
@@ -415,16 +429,16 @@ async def test_transfer_resolver_names_a_credential_it_cannot_use(monkeypatch, w
     _db(monkeypatch, "api.services.workflow.tools.transfer_resolver", credential)
     with pytest.raises(TransferResolutionError) as caught:
         await _resolve_transfer(f"{ALLOWED}/route")
-    assert caught.value.reason == REFUSED
+    assert caught.value.reason == UNUSABLE
     assert wire.requests == []
 
 
-def _mcp_session(url):
+def _mcp_session(url, credential=None):
     return McpToolSession(
         tool_uuid="mcp-1",
         tool_name="Probe MCP",
         url=url,
-        credential=_credential(),
+        credential=credential or _credential(),
         tools_filter=[],
         timeout_secs=5,
         sse_read_timeout_secs=5,
@@ -447,6 +461,15 @@ async def test_mcp_session_does_not_open_to_another_origin(monkeypatch):
     session = _mcp_session(f"{OTHER}/mcp")
     await session.start()
     assert session.available is False and session.blocked.code == REFUSED
+    assert server.requests == []
+
+
+async def test_mcp_session_does_not_open_without_its_credential(monkeypatch):
+    server = FakeMcpServer()
+    server.patch(monkeypatch)
+    session = _mcp_session(f"{ALLOWED}/mcp", _unusable(*_NO_AUTH_HEADER[1]))
+    await session.start()
+    assert session.available is False and session.blocked.code == UNUSABLE
     assert server.requests == []
 
 
@@ -541,7 +564,7 @@ async def test_webhook_to_another_origin_is_parked_after_the_last_attempt(
     db.mark_webhook_delivery_dead_letter.assert_awaited_once()
     db.schedule_webhook_delivery_retry.assert_not_called()
     (failure,) = failures
-    assert failure.code == "webhook-credential-origin-refused"
+    assert failure.code == "webhook-credential-refused"
     assert failure.error_owner == "user" and REFUSED in failure.internal_message
 
 
