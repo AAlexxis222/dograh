@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
+import httpx2
 import pytest
 from loguru import logger
 
@@ -542,6 +543,103 @@ async def test_webhook_to_another_origin_is_parked_after_the_last_attempt(
     (failure,) = failures
     assert failure.code == "webhook-credential-origin-refused"
     assert failure.error_owner == "user" and REFUSED in failure.internal_message
+
+
+# --- the text of a request error: the HTTP client repeats the header it refuses ---
+
+
+@pytest.fixture
+def log_lines():
+    lines = []
+    sink = logger.add(lines.append, level="DEBUG", format="{message}")
+    yield lines
+    logger.remove(sink)
+
+
+def _refuse_header(request):
+    value = request.headers["x-key"].encode()
+    raise httpx.LocalProtocolError(f"Illegal header value {value!r}")
+
+
+def _cannot_connect(request):
+    raise httpx.ConnectError("no route to the host")
+
+
+_CONFIGURED = {"X-Key": f"{SECRET} "}
+_REQUEST_ERRORS = pytest.mark.parametrize(
+    "handler, text",
+    [
+        (_refuse_header, "LocalProtocolError"),
+        (_cannot_connect, "no route to the host"),
+    ],
+)
+
+
+@_REQUEST_ERRORS
+async def test_custom_tool_error_does_not_repeat_a_header(
+    monkeypatch, wire, log_lines, handler, text
+):
+    wire._handler = handler
+    _db(monkeypatch, "api.services.workflow.tools.custom_tool")
+    tool = _http_tool(f"{ALLOWED}/items")
+    tool.definition["config"]["headers"] = _CONFIGURED
+    result = await execute_http_tool(tool, {}, organization_id=42)
+    assert result == {"status": "error", "error": f"Request failed: {text}"}
+    assert any(text in line for line in log_lines)
+    assert SECRET not in "".join(log_lines)
+
+
+@_REQUEST_ERRORS
+async def test_transfer_resolver_error_does_not_repeat_a_header(
+    monkeypatch, wire, handler, text
+):
+    wire._handler = handler
+    _db(monkeypatch, "api.services.workflow.tools.transfer_resolver")
+    with pytest.raises(TransferResolutionError) as caught:
+        await _resolve_transfer(f"{ALLOWED}/route", headers=_CONFIGURED)
+    assert caught.value.reason == "resolver_request_failed"
+    assert str(caught.value) == f"Transfer resolver request failed: {text}"
+
+
+@_REQUEST_ERRORS
+async def test_webhook_error_does_not_repeat_a_header(
+    monkeypatch, wire, log_lines, handler, text
+):
+    wire._handler = handler
+    db = _delivery_db(
+        monkeypatch,
+        f"{ALLOWED}/hook",
+        custom_headers=[{"key": k, "value": v} for k, v in _CONFIGURED.items()],
+    )
+    await deliver_webhook({}, 1)
+    error = db.schedule_webhook_delivery_retry.call_args.kwargs["last_error"]
+    assert text in error and SECRET not in error
+    assert SECRET not in "".join(log_lines)
+
+
+async def test_webhook_error_does_not_repeat_a_header_it_cannot_encode(
+    monkeypatch, wire, log_lines
+):
+    header = {"key": "X-Key", "value": f"{SECRET}\u2014"}
+    db = _delivery_db(monkeypatch, f"{ALLOWED}/hook", custom_headers=[header])
+    await deliver_webhook({}, 1)
+    error = db.mark_webhook_delivery_dead_letter.call_args.args[2]
+    assert "UnicodeEncodeError" in error and SECRET not in error
+    assert SECRET not in "".join(log_lines)
+
+
+async def test_mcp_session_error_does_not_repeat_a_header(monkeypatch, log_lines):
+    def refuse(_request):
+        raise httpx2.LocalProtocolError(f"Illegal header value b'{SECRET} '")
+
+    server = FakeMcpServer()
+    server.handle = refuse
+    server.patch(monkeypatch)
+    session = _mcp_session(f"{ALLOWED}/mcp")
+    await session.start()
+    assert session.available is False
+    assert any("LocalProtocolError" in line for line in log_lines)
+    assert SECRET not in "".join(log_lines)
 
 
 # --- the tool save ---
