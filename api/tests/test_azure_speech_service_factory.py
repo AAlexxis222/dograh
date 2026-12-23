@@ -97,6 +97,26 @@ def test_create_azure_speech_stt_service():
     assert kwargs["sample_rate"] == 16000
 
 
+@pytest.mark.parametrize("region", [None, ""])
+def test_azure_speech_without_a_region_uses_the_registry_default(region):
+    # The destination rule reads an unset region as the registry default, so the factory connects there.
+    tts = AzureSpeechTTSConfiguration(api_key="test-key").model_copy(
+        update={"region": region}
+    )
+    stt = AzureSpeechSTTConfiguration(api_key="test-key").model_copy(
+        update={"region": region}
+    )
+    with (
+        patch("api.services.pipecat.service_factory.AzureTTSService") as tts_service,
+        patch("api.services.pipecat.service_factory.AzureSTTService") as stt_service,
+    ):
+        create_tts_service(SimpleNamespace(tts=tts), _audio_config())
+        create_stt_service(SimpleNamespace(stt=stt), _audio_config())
+
+    assert tts_service.call_args.kwargs["region"] == "westeurope"
+    assert stt_service.call_args.kwargs["region"] == "westeurope"
+
+
 def test_create_azure_speech_stt_service_preserves_custom_language():
     user_config = SimpleNamespace(
         stt=SimpleNamespace(

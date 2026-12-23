@@ -16,7 +16,8 @@ _NAMED_REFUSAL_CODES = frozenset({MASKED_SECRET_UNMATCHED, *KNOB_REFUSAL_STATUS}
 
 
 def is_configuration_refusal(result: QuotaCheckResult) -> bool:
-    """The run is refused because a stored secret cannot be re-attached to its configuration."""
+    """The run is refused because a secret of its configuration cannot be re-attached, or would go to another
+    destination than its own."""
     return result.error_code == MASKED_SECRET_UNMATCHED
 
 
