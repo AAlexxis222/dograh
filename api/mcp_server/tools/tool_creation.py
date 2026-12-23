@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import ValidationError as PydanticValidationError
 
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.mcp_server.auth import authenticate_mcp_request
 from api.mcp_server.tracing import traced_tool
 from api.schemas.tool import CreateToolRequest
@@ -50,6 +51,9 @@ async def create_tool(request: CreateToolRequest) -> dict[str, Any]:
       user to save it again in the UI.
     - `destination_not_found` — a `transfer_agent` tool's `workflow_id` is
       not an agent in this organization; confirm the id with `list_workflows`.
+    - `masked_secret_unmatched`: a header holds a masked value (`****1234`);
+      a new tool has no stored value to keep. Nothing was created; ask the
+      user for the full value.
     - `organization_required` — the API key user has no selected organization.
     - `create_failed` — unexpected persistence or backend failure; retry once,
       then surface the error.
@@ -65,6 +69,8 @@ async def create_tool(request: CreateToolRequest) -> dict[str, Any]:
         tool = await create_tool_for_user(parsed_request, user, source="mcp")
     except ToolManagementError as e:
         return _error_result(e.error_code, e.message)
+    except MaskedSecretUnmatched as e:
+        return _error_result("masked_secret_unmatched", str(e))
     except Exception as e:  # noqa: BLE001
         return _error_result("create_failed", str(e))
 

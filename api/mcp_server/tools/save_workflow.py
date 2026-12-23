@@ -27,8 +27,10 @@ from loguru import logger
 from pydantic import ValidationError as PydanticValidationError
 
 from api.db import db_client
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.mcp_server.auth import authenticate_mcp_request
 from api.mcp_server.tools._workflow_projection import (
+    restore_masked_secrets,
     select_workflow_projection_source,
 )
 from api.mcp_server.tracing import traced_tool
@@ -70,7 +72,10 @@ async def save_workflow(workflow_id: int, code: str) -> dict[str, Any]:
 
     `code` is TypeScript source using `@dograh/sdk`. Fetch the current
     code first via `get_workflow_code(workflow_id)`, edit it, then pass
-    the full updated source here.
+    the full updated source here. Stored secrets appear masked
+    (`****1234#5f0c9a7be3124d08`): leave a mask
+    exactly as it is, also in a copied node, to keep the stored value, or
+    type the full new value to replace it.
 
     Example code:
         import { Workflow } from "@dograh/sdk";
@@ -94,6 +99,11 @@ async def save_workflow(workflow_id: int, code: str) -> dict[str, Any]:
     - `schema_validation` — wire-format (DTO) rejection; rare.
     - `graph_validation` — structural rule broken (e.g. no start node,
       unreachable node, edge to/from the wrong node type).
+    - `masked_secret_unmatched`: a mask (`****1234#5f0c9a7be3124d08`) is not one
+      the current code shows for the same field and header key, or the URL or provider
+      its value was saved for changed, or the masks copy more stored text
+      than one save may add. Nothing was saved; fetch the code again, or
+      ask the user for the full value.
     - `bridge_error` — internal/transient; retry once, then surface it.
     """
     user = await authenticate_mcp_request()
@@ -124,7 +134,8 @@ async def save_workflow(workflow_id: int, code: str) -> dict[str, Any]:
     # The parser drops positions by design (LLMs don't place nodes well);
     # here we fill them back in from what was there before, and pick
     # approximate placements for newly-introduced nodes.
-    payload = reconcile_positions(payload, await _previous_workflow_json(workflow))
+    previous = await _previous_workflow_json(workflow)
+    payload = reconcile_positions(payload, previous)
     trigger_path_issues = validate_trigger_paths(payload)
     if trigger_path_issues:
         return _error_result(
@@ -154,6 +165,13 @@ async def save_workflow(workflow_id: int, code: str) -> dict[str, Any]:
             "\n".join(error["message"] for error in tool_name_errors),
             errors=tool_name_errors,
         )
+
+    # Secrets come back only after every validation, so no validation error
+    # can quote one, and before the first write.
+    try:
+        restore_masked_secrets(payload, previous, workflow.id)
+    except MaskedSecretUnmatched as e:
+        return _error_result("masked_secret_unmatched", str(e))
 
     # 4a. If the `new Workflow({ name })` in the edited source differs from
     # the stored name, rename the workflow. Name is a workflow-level field

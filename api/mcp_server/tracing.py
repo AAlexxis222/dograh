@@ -33,6 +33,33 @@ _TRACER = trace.get_tracer("dograh.mcp")
 # Langfuse truncates long payloads anyway; cap here to keep span size
 # bounded. Tune up if you find tool outputs consistently clipped.
 _MAX_ATTR_LEN = 8000
+# Arguments exported as sent: ids, filters and lookups. Any other argument may
+# carry a secret (authored source, a definition), so only its length is exported.
+_EXPORTED_ARGUMENTS = frozenset(
+    {
+        "call_id",
+        "depth",
+        "disposition",
+        "limit",
+        "min_duration_seconds",
+        "name",
+        "node_type",
+        "path",
+        "query",
+        "section",
+        "stage",
+        "status",
+        "topic",
+        "workflow_id",
+    }
+)
+
+
+def _exported_input(kwargs: dict[str, Any]) -> dict[str, Any]:
+    return {
+        name: value if name in _EXPORTED_ARGUMENTS else f"<{len(str(value))} chars>"
+        for name, value in kwargs.items()
+    }
 
 
 def _safe_json(value: Any) -> str:
@@ -45,10 +72,10 @@ def _safe_json(value: Any) -> str:
 def traced_tool(fn: Callable[..., Awaitable[R]]) -> Callable[..., Awaitable[R]]:
     """Wrap an MCP tool so each invocation produces a span.
 
-    Captures tool name, input kwargs, output, and exceptions. Stacks
-    below `@mcp.tool` so FastMCP sees the wrapped function when
-    introspecting the tool schema (`functools.wraps` preserves the
-    signature the framework reads).
+    Captures tool name, input kwargs (those outside `_EXPORTED_ARGUMENTS`
+    only as their length), output, and exceptions. Stacks below `@mcp.tool`
+    so FastMCP sees the wrapped function when introspecting the tool schema
+    (`functools.wraps` preserves the signature the framework reads).
     """
 
     @wraps(fn)
@@ -70,7 +97,7 @@ def traced_tool(fn: Callable[..., Awaitable[R]]) -> Callable[..., Awaitable[R]]:
             span.set_attribute("langfuse.trace.name", f"mcp.{fn.__name__}")
             span.set_attribute(
                 "langfuse.observation.input",
-                _safe_json(kwargs)[:_MAX_ATTR_LEN],
+                _safe_json(_exported_input(kwargs))[:_MAX_ATTR_LEN],
             )
             try:
                 result = await fn(*args, **kwargs)
