@@ -83,6 +83,8 @@ Webhook requests support the following authentication methods, configured via a 
 | `BASIC_AUTH` | HTTP Basic authentication (username + password) |
 | `CUSTOM_HEADER` | Any custom header key-value pair |
 
+A credential is only sent to the scheme, host, and port of its **Allowed URL**. If the webhook URL has another origin, the request is not sent. A credential saved before credentials had an Allowed URL is not sent until you save it again: select it and click **Save again**.
+
 ---
 
 ## Receiving webhooks

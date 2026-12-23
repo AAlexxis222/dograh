@@ -33,12 +33,17 @@ from api.errors.failure import (
     ErrorType,
     classify_exception,
     classify_http_response,
+    exception_text,
     log_failure,
     url_origin,
 )
+from api.services.security.credential_origin import (
+    CredentialOriginRefused,
+    auth_header_for,
+    headers_beside_credential,
+)
 from api.services.security.egress_guard import EgressBlocked, RefusalKind, guard_egress
 from api.tasks.function_names import FunctionNames
-from api.utils.credential_auth import build_auth_header
 
 # HTTP statuses that are worth retrying even though the server answered.
 _RETRYABLE_STATUS_CODES = {408, 425, 429, 500, 502, 503, 504}
@@ -60,6 +65,23 @@ def _url_refused_failure(error: EgressBlocked) -> DograhFailure:
         provider="webhook",
         error_owner="user",
         retryable=error.kind is RefusalKind.UNRESOLVED,
+    )
+
+
+def _credential_refused_failure(error: CredentialOriginRefused) -> DograhFailure:
+    """The failure of a delivery whose credential is not sent to its endpoint URL (user-owned).
+
+    It retries: the credential is read again at every attempt, and saving it again keeps
+    its uuid, so a later attempt can pass."""
+    return DograhFailure(
+        source=ErrorSource.WEBHOOK,
+        type=ErrorType.CONFIG_ERROR,
+        code="webhook-credential-refused",
+        internal_message=str(error),
+        external_message=f"The webhook credential was not sent: {error.reason}. {error.hint}",
+        provider="webhook",
+        error_owner="user",
+        retryable=True,
     )
 
 
@@ -193,23 +215,27 @@ async def _build_headers(delivery: WebhookDeliveryModel, attempt: int) -> dict:
     """Assemble request headers, re-resolving credential auth at send time so
     secrets are never persisted on the delivery row and rotation is honoured."""
     headers = {"Content-Type": "application/json"}
+    auth: dict[str, str] = {}
 
     if delivery.credential_uuid:
         credential = await db_client.get_credential_by_uuid(
             delivery.credential_uuid, delivery.organization_id
         )
         if credential:
-            headers.update(build_auth_header(credential))
+            auth = auth_header_for(credential, delivery.endpoint_url)
+            headers.update(auth)
         else:
             logger.warning(
                 f"Credential {delivery.credential_uuid} not found for webhook "
                 f"'{delivery.webhook_name}' (delivery {delivery.id})"
             )
 
-    for h in delivery.custom_headers or []:
-        key, value = h.get("key"), h.get("value")
-        if key and value:
-            headers[key] = value
+    custom_headers = {
+        h["key"]: h["value"]
+        for h in delivery.custom_headers or []
+        if h.get("key") and h.get("value")
+    }
+    headers.update(headers_beside_credential(custom_headers, auth))
 
     # Stable idempotency signal so the receiver can dedupe retried deliveries.
     headers["X-Dograh-Delivery-Id"] = delivery.delivery_uuid
@@ -287,12 +313,14 @@ async def _record_failed_attempt(
     _log_dead_letter_failure(delivery, failure)
 
 
-async def _handle_url_refusal(
-    delivery: WebhookDeliveryModel, attempt: int, error: EgressBlocked
+async def _handle_refusal(
+    delivery: WebhookDeliveryModel,
+    attempt: int,
+    error: EgressBlocked | CredentialOriginRefused,
+    failure: DograhFailure,
 ) -> None:
-    """Record a delivery whose endpoint URL the egress guard refused: it retries as
-    the failure's ``retryable`` says (_url_refused_failure owns that rule)."""
-    failure = _url_refused_failure(error)
+    """Record a delivery refused before anything was sent: it retries as the
+    ``retryable`` of ``failure`` says (the function that builds it owns that rule)."""
     await _record_failed_attempt(
         delivery, attempt, str(error), None, failure, retry=bool(failure.retryable)
     )
@@ -357,7 +385,10 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
 
         response.raise_for_status()
     except EgressBlocked as e:
-        await _handle_url_refusal(delivery, attempt, e)
+        await _handle_refusal(delivery, attempt, e, _url_refused_failure(e))
+        return
+    except CredentialOriginRefused as e:
+        await _handle_refusal(delivery, attempt, e, _credential_refused_failure(e))
         return
     except httpx.HTTPStatusError as e:
         status_code = e.response.status_code
@@ -384,13 +415,23 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
         # Connect/read timeouts, DNS, connection resets -- the transient class that
         # previously lost the webhook entirely. str(e) is often empty, so use repr.
         await _record_failed_attempt(
-            delivery, attempt, repr(e), None, _webhook_exception_failure(e), retry=True
+            delivery,
+            attempt,
+            exception_text(e, repr),
+            None,
+            _webhook_exception_failure(e),
+            retry=True,
         )
         return
     except Exception as e:
         # Unexpected (e.g. a bug): don't loop on it, surface as dead-letter.
         await _record_failed_attempt(
-            delivery, attempt, repr(e), None, _webhook_exception_failure(e), retry=False
+            delivery,
+            attempt,
+            exception_text(e, repr),
+            None,
+            _webhook_exception_failure(e),
+            retry=False,
         )
         return
 

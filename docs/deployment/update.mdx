@@ -99,6 +99,10 @@ curl -k https://YOUR_SERVER_IP/api/v1/health      # remote
 curl http://localhost:8000/api/v1/health           # local
 ```
 
+## After the update: credentials without an Allowed URL
+
+A stored credential is only sent to the scheme, host, and port of its **Allowed URL**. Credentials saved before credentials had an Allowed URL are not sent, so the tools, webhooks, and pre-call fetches that use them fail until you save each credential again. Open each tool or node that uses a credential: if it is marked as needing to be saved again, click **Save again** and type the secret and its Allowed URL. Everything that uses the credential keeps using it.
+
 ## Roll back
 
 `update_remote.sh` saves backups of every file it touched. To roll back, restore them and recreate the stack — the exact commands (including the timestamp it used) are printed at the end of the script's output. The generic form:

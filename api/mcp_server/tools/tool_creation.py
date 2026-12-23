@@ -30,9 +30,10 @@ async def create_tool(request: CreateToolRequest) -> dict[str, Any]:
     `config.workflow_id` (an integer agent id, not a phone number or SIP
     endpoint). Create the destination agent first so its id exists, then the
     tool, then the agent that routes to it. For authenticated HTTP or MCP tools,
-    reference an existing `credential_uuid` from `list_credentials`; users
-    create credential secrets in the UI, and this flow only stores the UUID
-    reference. For MCP tools, the server best-effort discovers the remote
+    reference an existing `credential_uuid` from `list_credentials` whose
+    `allowed_origin` is the origin of the tool URL; users create credential
+    secrets in the UI, and this flow only stores the UUID reference. For MCP
+    tools, the server best-effort discovers the remote
     tool catalog and caches it in `definition.config.discovered_tools`.
 
     On success, returns `created: true` and the new `tool_uuid`; use that
@@ -42,6 +43,11 @@ async def create_tool(request: CreateToolRequest) -> dict[str, Any]:
     - `validation_error` — the request failed schema validation.
     - `credential_not_found` — a supplied credential_uuid is not in this
       organization; ask the user to create/select it in the UI first.
+    - `credential_origin_refused` — the tool URL (or `config.resolver.url`) is
+      not of the credential's `allowed_origin` (see `list_credentials`). Use a
+      URL of that origin, or ask the user to create another credential in the
+      UI for this one. With a null `allowed_origin` no URL is allowed: ask the
+      user to save it again in the UI.
     - `destination_not_found` — a `transfer_agent` tool's `workflow_id` is
       not an agent in this organization; confirm the id with `list_workflows`.
     - `organization_required` — the API key user has no selected organization.

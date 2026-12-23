@@ -158,6 +158,8 @@ When using a dynamic resolver, configure:
 - **Custom Headers**: Static headers sent to your resolver endpoint
 - **Credential**: Optional saved credential used to authenticate the resolver request
 
+A credential is only sent to the scheme, host, and port of its **Allowed URL**. If the resolver URL has another origin, the request is not sent and the transfer fails. A credential saved before credentials had an Allowed URL is not sent until you save it again: select it and click **Save again**.
+
 <Note>
 The dynamic resolver uses `POST` only. If you need custom backend behavior, implement it behind your resolver endpoint and return the expected `transfer_context` shape.
 </Note>

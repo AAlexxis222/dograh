@@ -49,6 +49,8 @@ Dograh sends a `POST` request with the following JSON payload:
 
 The `Content-Type` header is set to `application/json`. If you configured a credential, the corresponding authentication header is included.
 
+A credential is only sent to the scheme, host, and port of its **Allowed URL**. If the endpoint URL has another origin, the request is not sent and the call starts without the fetched data. A credential saved before credentials had an Allowed URL is not sent until you save it again: select it and click **Save again**.
+
 ## Expected Response Format
 
 Your API should return a **JSON object** with a `2xx` status code. The variables to inject into the call context should be placed inside the `initial_context` key:

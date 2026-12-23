@@ -8,12 +8,14 @@ record that later phases can consume without changing runtime behaviour.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+import httpx2
 from loguru import logger
 from pipecat.utils.run_context import get_current_org_id
 
@@ -123,6 +125,29 @@ def redact_failure_message(message: object) -> str:
     if len(value) > _MAX_MESSAGE_LENGTH:
         value = f"{value[:_MAX_MESSAGE_LENGTH]}…"
     return value
+
+
+def exception_text(
+    exc: BaseException, render: Callable[[BaseException], str] = str
+) -> str:
+    """``render(exc)`` (``str`` or ``repr``), or the type name alone when that text would repeat a request header.
+
+    The HTTP client repeats the header it refuses, and the ``repr`` of an encoding error holds the string it could
+    not encode. A header can hold a secret of any shape, which no redaction pattern recognises."""
+    repeats_header = isinstance(
+        exc, (httpx.LocalProtocolError, httpx2.LocalProtocolError)
+    ) or (render is repr and isinstance(exc, UnicodeEncodeError))
+    return type(exc).__name__ if repeats_header else render(exc)
+
+
+def _typed_exception_text(exc: BaseException) -> str:
+    """``Type: text``, redacted; the type alone when the text adds nothing."""
+    name = type(exc).__name__
+    try:
+        detail = exception_text(exc)
+    except Exception:
+        detail = ""
+    return redact_failure_message(name if detail in ("", name) else f"{name}: {detail}")
 
 
 # A URL ends only at whitespace, a quote, "<" or ">", and needs no word boundary before its scheme (repr() writes a
@@ -443,13 +468,7 @@ def classify_exception(
             "exception_traceback", "\n".join(traceback_frames[-20:])
         )
 
-    try:
-        detail = str(exc)
-    except Exception:
-        detail = ""
-    internal_message = redact_failure_message(
-        f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
-    )
+    internal_message = _typed_exception_text(exc)
     status_code = extract_http_status(exc)
     provider_error_code = extract_provider_error_code(exc, http_status=status_code)
     if status_code is not None:
