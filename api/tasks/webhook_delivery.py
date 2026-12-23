@@ -33,6 +33,7 @@ from api.errors.failure import (
     ErrorType,
     classify_exception,
     classify_http_response,
+    exception_text,
     log_failure,
     url_origin,
 )
@@ -414,13 +415,23 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
         # Connect/read timeouts, DNS, connection resets -- the transient class that
         # previously lost the webhook entirely. str(e) is often empty, so use repr.
         await _record_failed_attempt(
-            delivery, attempt, repr(e), None, _webhook_exception_failure(e), retry=True
+            delivery,
+            attempt,
+            exception_text(e, repr),
+            None,
+            _webhook_exception_failure(e),
+            retry=True,
         )
         return
     except Exception as e:
         # Unexpected (e.g. a bug): don't loop on it, surface as dead-letter.
         await _record_failed_attempt(
-            delivery, attempt, repr(e), None, _webhook_exception_failure(e), retry=False
+            delivery,
+            attempt,
+            exception_text(e, repr),
+            None,
+            _webhook_exception_failure(e),
+            retry=False,
         )
         return
 

@@ -14,6 +14,7 @@ from api.errors.failure import (
     ErrorType,
     classify_exception,
     classify_http_response,
+    exception_text,
     log_failure,
     url_origin,
 )
@@ -612,7 +613,7 @@ async def execute_http_tool(
         return build_result(
             {
                 "status": "error",
-                "error": f"Request failed: {e!s}",
+                "error": f"Request failed: {exception_text(e)}",
             }
         )
     except Exception as e:

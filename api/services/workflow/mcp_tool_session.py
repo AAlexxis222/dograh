@@ -21,7 +21,12 @@ from mcp.client.session_group import StreamableHttpParameters
 from mcp.client.streamable_http import streamable_http_client
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 
-from api.errors.failure import origins_only, redact_failure_message, url_origin
+from api.errors.failure import (
+    exception_text,
+    origins_only,
+    redact_failure_message,
+    url_origin,
+)
 from api.services.security.credential_origin import (
     CredentialOriginRefused,
     auth_header_for,
@@ -259,7 +264,7 @@ class McpToolSession:
         logger.warning(
             f"MCP session unavailable for tool '{self._tool_name}' "
             f"({self._tool_uuid}) at {url_origin(self._url)}: "
-            f"{origins_only(redact_failure_message(repr(cause)))}. "
+            f"{origins_only(redact_failure_message(exception_text(cause, repr)))}. "
             f"Call proceeds without these tools."
         )
 
@@ -330,7 +335,7 @@ class McpToolSession:
         if error is not None:
             logger.warning(
                 f"Error closing MCP session {self._tool_uuid}: "
-                f"{origins_only(redact_failure_message(error))}"
+                f"{origins_only(redact_failure_message(exception_text(error)))}"
             )
 
 

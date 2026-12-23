@@ -11,6 +11,7 @@ import httpx
 from loguru import logger
 
 from api.db import db_client
+from api.errors.failure import exception_text
 from api.services.security.credential_origin import (
     CredentialOriginRefused,
     auth_header_for,
@@ -313,7 +314,8 @@ async def _execute_http_resolver(
         ) from exc
     except httpx.RequestError as exc:
         raise TransferResolutionError(
-            "resolver_request_failed", f"Transfer resolver request failed: {exc}"
+            "resolver_request_failed",
+            f"Transfer resolver request failed: {exception_text(exc)}",
         ) from exc
 
     if response.status_code < 200 or response.status_code >= 300:
