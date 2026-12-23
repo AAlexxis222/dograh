@@ -68,7 +68,10 @@ def _url_refused_failure(error: EgressBlocked) -> DograhFailure:
 
 
 def _credential_refused_failure(error: CredentialOriginRefused) -> DograhFailure:
-    """The failure of a delivery whose credential may not be sent to its endpoint URL (user-owned)."""
+    """The failure of a delivery whose credential may not be sent to its endpoint URL (user-owned).
+
+    It retries: the credential is read again at every attempt, and saving it again keeps
+    its uuid, so a later attempt can pass."""
     return DograhFailure(
         source=ErrorSource.WEBHOOK,
         type=ErrorType.CONFIG_ERROR,
@@ -309,12 +312,14 @@ async def _record_failed_attempt(
     _log_dead_letter_failure(delivery, failure)
 
 
-async def _handle_url_refusal(
-    delivery: WebhookDeliveryModel, attempt: int, error: EgressBlocked
+async def _handle_refusal(
+    delivery: WebhookDeliveryModel,
+    attempt: int,
+    error: EgressBlocked | CredentialOriginRefused,
+    failure: DograhFailure,
 ) -> None:
-    """Record a delivery whose endpoint URL the egress guard refused: it retries as
-    the failure's ``retryable`` says (_url_refused_failure owns that rule)."""
-    failure = _url_refused_failure(error)
+    """Record a delivery refused before anything was sent: it retries as the
+    ``retryable`` of ``failure`` says (the function that builds it owns that rule)."""
     await _record_failed_attempt(
         delivery, attempt, str(error), None, failure, retry=bool(failure.retryable)
     )
@@ -379,14 +384,10 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
 
         response.raise_for_status()
     except EgressBlocked as e:
-        await _handle_url_refusal(delivery, attempt, e)
+        await _handle_refusal(delivery, attempt, e, _url_refused_failure(e))
         return
     except CredentialOriginRefused as e:
-        # Nothing was sent. The credential is read again at every attempt, and saving it
-        # again keeps its uuid: a later attempt can pass.
-        await _record_failed_attempt(
-            delivery, attempt, str(e), None, _credential_refused_failure(e), retry=True
-        )
+        await _handle_refusal(delivery, attempt, e, _credential_refused_failure(e))
         return
     except httpx.HTTPStatusError as e:
         status_code = e.response.status_code
