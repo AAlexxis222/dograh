@@ -6,6 +6,7 @@ the URL it is about to send to. That origin is then the only host the request na
 """
 
 import re
+import unicodedata
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -23,6 +24,8 @@ if TYPE_CHECKING:
 
 # In ASCII, what a host name is written with; past ASCII, everything but whitespace.
 _HOST_NAME = re.compile(r"(?:[A-Za-z0-9._-]|[^\x00-\x7f\s])+")
+# Invisible, but part of how names are written in several scripts.
+_JOINERS = "\u200c\u200d"
 
 
 class CredentialOriginRefused(ValueError):
@@ -46,11 +49,23 @@ class CredentialOriginRefused(ValueError):
         )
 
 
+def _no_host_name_has(char: str) -> bool:
+    """Whether *char* is a non-ASCII character that never belongs in a host name.
+
+    It is invisible, or Unicode reads it as an ASCII character no host name has (a fullwidth comma)."""
+    if char.isascii() or char in _JOINERS:
+        return False
+    if unicodedata.category(char) in ("Cc", "Cf"):
+        return True
+    folded = unicodedata.normalize("NFKC", char)
+    return any(c.isascii() and not _HOST_NAME.fullmatch(c) for c in folded)
+
+
 def normalized_origin(url: str) -> str | None:
     """``scheme://host[:port]`` of an http or https URL: the form an allowed origin is stored in.
 
     ``None`` when the URL has another scheme, no readable host or port, a host with a character no host name
-    has (a wildcard, a space, a comma), or holds a ``{{template}}``."""
+    has (a wildcard, a space, a comma, an invisible character), or holds a ``{{template}}``."""
     if "{{" in url:
         return None
     try:
@@ -59,6 +74,8 @@ def normalized_origin(url: str) -> str | None:
     except ValueError:
         return None
     if parts.scheme not in ("http", "https") or not host:
+        return None
+    if any(_no_host_name_has(char) for char in host):
         return None
     if ":" in host:
         host = f"[{host}]"
