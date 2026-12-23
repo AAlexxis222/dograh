@@ -177,6 +177,65 @@ async def test_the_same_code_saved_twice_stores_the_same_values(edit, values):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "node, spelling",
+    [
+        (_hook("12", "a", "won"), {"endpoint_url": "https://HUB.example.com/hook/"}),
+        (
+            _node("12", "qa", "review", qa_api_key="qa-key-1234"),
+            {"qa_provider": "openai"},
+        ),
+    ],
+)
+async def test_the_same_destination_written_another_way_keeps_the_masks(node, spelling):
+    stored = _graph(copy.deepcopy(node))
+    code = await _read(stored)
+    code["nodes"][2]["data"].update(spelling)
+
+    # The second save, without a new read, is over the spelling the first one stored.
+    for _ in range(2):
+        result, writes = await _save(stored, copy.deepcopy(code))
+        assert result["saved"] is True, result
+        stored = copy.deepcopy(_saved_graph(writes))
+
+    assert stored["nodes"][2]["data"] == {**node["data"], **spelling}
+
+
+@pytest.mark.asyncio
+async def test_one_value_under_two_header_keys_is_kept_in_both():
+    stored = _graph(_hook("12", "a", "won"))
+    headers = [{"key": key, "value": "won"} for key in ("X-Event", "X-Other")]
+    stored["nodes"][2]["data"]["custom_headers"] = headers
+
+    result, writes = await _save_edited(stored, _keep)
+
+    assert result["saved"] is True, result
+    assert _saved_graph(writes)["nodes"][2]["data"]["custom_headers"] == headers
+
+
+def _copies(count):
+    return lambda hooks: [*hooks, *(copy.deepcopy(hooks[0]) for _ in range(count))]
+
+
+@pytest.mark.asyncio
+async def test_a_save_adds_a_bounded_length_of_copied_values():
+    # Longer than what a save may add: what is already stored does not count.
+    stored = _graph(_hook("12", "a", "x" * 1_100_000), _hook("13", "b", "y" * 400_000))
+    result, _ = await _save_edited(stored, _keep)
+    assert result["saved"] is True, result
+
+    stored = _graph(_hook("12", "a", "y" * 400_000))
+    result, writes = await _save_edited(stored, _copies(2))
+    assert result["saved"] is True, result
+    assert _header_values(_saved_graph(writes)) == ["y" * 400_000] * 3
+
+    result, writes = await _save_edited(stored, _copies(3))
+    assert result["error_code"] == "masked_secret_unmatched"
+    assert "more stored text than one save may add" in result["error"]
+    writes.draft.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_the_mask_of_a_deleted_value_is_refused():
     stored = _graph(_hook("12", "a", "won"), _hook("13", "b", "lost"))
     code = await _read(stored)
@@ -248,6 +307,7 @@ async def test_a_value_that_ends_like_a_number_is_not_taken_for_another():
 @pytest.mark.asyncio
 async def test_a_redacted_value_is_left_as_it_is():
     stored = _graph(_hook("12", "a", REDACTED), _hook("13", "b", REDACTED))
+    assert _header_values(await _read(stored)) == [REDACTED, REDACTED]
 
     result, writes = await _save_edited(stored, _keep)
 
@@ -309,6 +369,39 @@ async def test_a_save_of_many_alike_webhooks_takes_linear_time():
     assert time.perf_counter() - start < LINEAR_SECONDS
     assert result["saved"] is True, result
     assert _header_values(_saved_graph(writes)) == values[::-1]
+
+
+def _long_webhook(field: str) -> dict:
+    """A webhook of many headers with a text of 1 MB in `field`."""
+    hook = _hook("12", "Webhook", "")
+    hook["data"]["custom_headers"] = [
+        {"key": "X-Event", "value": f"token-{number}"} for number in range(10_000)
+    ]
+    long = "a" * 1_000_000
+    if field == "type":
+        hook["type"] = long
+    else:
+        hook["data"][field] = f"https://hub.example.com/{long}"
+    return hook
+
+
+def _as_a_webhook(hooks):
+    hooks[0]["type"] = "webhook"
+    return hooks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["endpoint_url", "name", "type"])
+async def test_a_header_does_not_cost_the_length_of_its_node(field):
+    stored = _graph(_long_webhook(field))
+
+    start = time.perf_counter()
+    result, writes = await _save_edited(stored, _as_a_webhook)
+
+    assert time.perf_counter() - start < LINEAR_SECONDS
+    assert result["saved"] is True, result
+    saved = _saved_graph(writes)["nodes"][2]["data"]
+    assert saved["custom_headers"] == stored["nodes"][2]["data"]["custom_headers"]
 
 
 def test_a_merge_of_many_headers_with_one_key_takes_linear_time():
