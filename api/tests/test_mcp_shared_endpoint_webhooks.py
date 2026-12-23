@@ -133,6 +133,17 @@ async def test_a_mask_never_restores_the_value_of_another_webhook(
     assert _header_values(_saved_graph(writes)) == [values[i] for i in kept]
 
 
+@pytest.mark.asyncio
+async def test_one_value_sent_to_two_endpoints_is_kept_in_both():
+    stored = _graph(_hook("12", "a", "won"), _hook("13", "b", "won"))
+    stored["nodes"][3]["data"]["endpoint_url"] = "https://other.example.com/hook"
+
+    result, writes = await _save_edited(stored, _keep)
+
+    assert result["saved"] is True, result
+    assert _header_values(_saved_graph(writes)) == ["won", "won"]
+
+
 def _insert_new_first(hooks):
     return [_hook("9", "new", "open"), *hooks]
 
