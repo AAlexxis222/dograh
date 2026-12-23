@@ -156,6 +156,24 @@ async def test_org_defaults_reject_secrets_pbx_and_model_keys(
     assert expected in response.text
 
 
+async def test_org_defaults_forbidden_key_answers_a_named_error(
+    test_client_factory, org_user
+):
+    org, user = org_user
+    async with test_client_factory(user) as client:
+        response = await client.put(
+            _defaults_url(org.id), json={"model_configuration_override": {}}
+        )
+    assert response.status_code == 422, response.text
+    error = response.json()["error"]
+    assert error["code"] == "organization_key_forbidden"
+    assert error["where"] == "model_configuration_override"
+    assert error["reason"] == f"{KEY}: model_configuration_override"
+    assert response.json()["detail"] == (
+        f"{error['code']}: {error['reason']}. {error['hint']}"
+    )
+
+
 async def test_get_masks_stored_secret_defensively(
     test_client_factory, db_session, org_user
 ):

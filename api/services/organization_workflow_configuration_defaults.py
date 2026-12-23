@@ -39,6 +39,22 @@ class OrganizationWorkflowConfigurationRejected(ValueError):
     """The organization document may not carry secrets, PBX keys or AI-model sections."""
 
 
+class OrganizationKeysForbidden(OrganizationWorkflowConfigurationRejected):
+    """Keys with their own gate or their own organization level (VOZ-AC-B0-28
+    shape); the app handler answers it with a 422."""
+
+    code = "organization_key_forbidden"
+    hint = (
+        "drop these keys from the request; they are not set through the "
+        "organization workflow defaults"
+    )
+
+    def __init__(self, keys: list[str]):
+        self.where = ", ".join(keys)
+        self.reason = f"keys not allowed at organization level: {self.where}"
+        super().__init__(self.reason)
+
+
 async def get_organization_workflow_configuration_defaults(
     organization_id: int,
 ) -> dict:
@@ -50,9 +66,7 @@ async def get_organization_workflow_configuration_defaults(
 def validate_organization_workflow_configuration_document(document: dict) -> None:
     forbidden = sorted(ORGANIZATION_FORBIDDEN_KEYS & document.keys())
     if forbidden:
-        raise OrganizationWorkflowConfigurationRejected(
-            f"keys not allowed at organization level: {', '.join(forbidden)}"
-        )
+        raise OrganizationKeysForbidden(forbidden)
     # Any depth, registered or not: the document accepts unknown keys, so a
     # secret under an unknown section would be stored and read back in clear.
     secrets = find_secret_named_paths(document, extra_names=REJECTED_SECRET_NAMES)

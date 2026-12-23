@@ -110,6 +110,7 @@ from api.services.organization_preferences import (
     update_organization_preferences,
 )
 from api.services.organization_workflow_configuration_defaults import (
+    OrganizationKeysForbidden,
     OrganizationWorkflowConfigurationRejected,
     get_effective_organization_workflow_configuration_defaults,
     get_organization_workflow_configuration_defaults,
@@ -801,6 +802,8 @@ async def save_workflow_configuration_defaults_for_organization(
             user_id=target.operator_id,
             configurations=request,
         )
+    except OrganizationKeysForbidden:
+        raise  # the app handler answers with the named body
     except OrganizationWorkflowConfigurationRejected as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"workflow_configurations": stored}
