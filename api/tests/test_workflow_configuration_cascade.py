@@ -26,6 +26,10 @@ from api.services.configuration.default_configurations import (
     EffectiveDefaultConfigurationsResponse,
     build_default_configurations_response,
 )
+from api.services.organization_workflow_configuration_defaults import (
+    OrganizationWorkflowConfigurationRejected,
+    validate_organization_workflow_configuration_document,
+)
 
 # A minimal, valid effective AI-model configuration. Inlined rather than
 # imported from the pipeline integration helpers: this module is a fast unit
@@ -240,6 +244,17 @@ def test_organization_forbidden_keys_are_the_pbx_and_ai_model_sections():
         "model_configuration_override",
     }
     assert PASSTHROUGH_KEYS <= ORGANIZATION_FORBIDDEN_KEYS
+
+
+@pytest.mark.parametrize("key", sorted(ORGANIZATION_FORBIDDEN_KEYS))
+def test_organization_document_with_a_forbidden_key_is_a_named_refusal(key):
+    with pytest.raises(OrganizationWorkflowConfigurationRejected) as refused:
+        validate_organization_workflow_configuration_document({key: {}})
+    error = refused.value
+    assert error.code == "organization_key_forbidden"
+    assert error.where == key
+    assert error.reason == f"keys not allowed at organization level: {key}"
+    assert error.hint
 
 
 def test_invalid_fallback_catalog_resolves_to_an_empty_one_with_two_warnings():
