@@ -1,7 +1,7 @@
 """API routes for managing webhook credentials."""
 
 from datetime import datetime
-from typing import Any, List, Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -64,9 +64,29 @@ class CredentialResponse(BaseModel):
         from_attributes = True
 
 
-def _refuse_host_header(header_name: Any) -> None:
+def _require_text(credential_data: dict, *fields: str) -> None:
+    """422 unless each of *fields* is a string that is not empty. The value is never repeated."""
+    for field in fields:
+        value = credential_data[field]
+        if not isinstance(value, str) or not value:
+            raise HTTPException(
+                status_code=422, detail=f"{field} must be a string that is not empty"
+            )
+
+
+def _require_username_or_password(credential_data: dict) -> None:
+    """422 unless both are strings and one of them is not empty: an API key is often sent as either one."""
+    values = (credential_data["username"], credential_data["password"])
+    if not all(isinstance(value, str) for value in values) or not any(values):
+        raise HTTPException(
+            status_code=422,
+            detail="username and password must be strings, and one of them must not be empty",
+        )
+
+
+def _refuse_host_header(header_name: str) -> None:
     """The URL, whose origin is checked, is the only thing that names the host of a request."""
-    if isinstance(header_name, str) and header_name.strip().lower() == "host":
+    if header_name.strip().lower() == "host":
         raise HTTPException(
             status_code=422,
             detail="header_name cannot be Host: the URL names the host of the request",
@@ -95,6 +115,7 @@ def validate_credential_data(
                 status_code=400,
                 detail="API Key credential requires 'header_name' and 'api_key' fields",
             )
+        _require_text(credential_data, "header_name", "api_key")
         _refuse_host_header(credential_data["header_name"])
 
     elif credential_type == WebhookCredentialType.BEARER_TOKEN:
@@ -103,6 +124,7 @@ def validate_credential_data(
                 status_code=400,
                 detail="Bearer Token credential requires 'token' field",
             )
+        _require_text(credential_data, "token")
 
     elif credential_type == WebhookCredentialType.BASIC_AUTH:
         if "username" not in credential_data or "password" not in credential_data:
@@ -110,6 +132,7 @@ def validate_credential_data(
                 status_code=400,
                 detail="Basic Auth credential requires 'username' and 'password' fields",
             )
+        _require_username_or_password(credential_data)
 
     elif credential_type == WebhookCredentialType.CUSTOM_HEADER:
         if (
@@ -120,6 +143,7 @@ def validate_credential_data(
                 status_code=400,
                 detail="Custom Header credential requires 'header_name' and 'header_value' fields",
             )
+        _require_text(credential_data, "header_name", "header_value")
         _refuse_host_header(credential_data["header_name"])
 
 
