@@ -879,6 +879,51 @@ async def test_a_credential_with_any_other_header_name_is_saved(
     assert created.status_code == 200, created.text
 
 
+_NOT_A_SECRET = [
+    ("bearer_token", {"token": ""}, "token"),
+    ("bearer_token", {"token": None}, "token"),
+    ("bearer_token", {"token": 5}, "token"),
+    ("api_key", {"header_name": "X-Key", "api_key": ""}, "api_key"),
+    ("api_key", {"header_name": None, "api_key": SECRET}, "header_name"),
+    ("custom_header", {"header_name": "X-Key", "header_value": None}, "header_value"),
+    ("custom_header", {"header_name": "", "header_value": SECRET}, "header_name"),
+    ("basic_auth", {"username": "", "password": ""}, "username"),
+    ("basic_auth", {"username": "crm", "password": None}, "password"),
+]
+
+
+async def _assert_refused_at_save(account, db_session, credential_type, data, field):
+    """Create and update answer 422, name *field*, keep the value out, and store nothing."""
+    change = {"credential_type": credential_type, "credential_data": data}
+    uuid = (await _create(account)).json()["uuid"]
+    for refused in (
+        await _create(account, name="new", **change),
+        await account.client.put(
+            f"/api/v1/credentials/{uuid}", json={**change, "allowed_origin": ALLOWED}
+        ),
+    ):
+        assert refused.status_code == 422, refused.text
+        assert field in refused.json()["detail"]
+        assert SECRET not in refused.text
+    listed = (await account.client.get("/api/v1/credentials/")).json()
+    assert [c["name"] for c in listed] == ["CRM"]
+    assert (await _stored(account, db_session, uuid))["token"] == SECRET
+
+
+@pytest.mark.parametrize("credential_type, data, field", _NOT_A_SECRET)
+async def test_a_field_without_text_is_422(
+    account, db_session, credential_type, data, field
+):
+    await _assert_refused_at_save(account, db_session, credential_type, data, field)
+
+
+@pytest.mark.parametrize("username, password", [("", SECRET), ("crm", "")])
+async def test_basic_auth_needs_only_one_of_its_two_fields(account, username, password):
+    data = {"username": username, "password": password}
+    created = await _create(account, credential_type="basic_auth", credential_data=data)
+    assert created.status_code == 200, created.text
+
+
 _OPEN = {"credential_type": "none", "credential_data": {}, "allowed_origin": None}
 
 
