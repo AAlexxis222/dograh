@@ -183,6 +183,14 @@ def test_passthrough_model_sections_replace_whole_and_lowest_layer_wins():
     assert _resolve(org, {}).effective["model_overrides"] == org["model_overrides"]
 
 
+def test_passthrough_model_link_replaces_whole_and_is_never_deep_merged():
+    org = {"model_configuration_override": {"llm": {"provider": "openai"}}}
+    wf = {"model_configuration_override": {"tts": {"provider": "deepgram"}}}
+    key = "model_configuration_override"
+    assert _resolve(org, wf).effective[key] == wf[key]
+    assert _resolve({}, wf).effective[key] == wf[key]
+
+
 def test_numeric_bound_is_clamped_in_effective_with_warning():
     resolved = _resolve({}, {"max_call_duration": 5000})
     assert resolved.effective["max_call_duration"] == MAX_CALL_DURATION_SECONDS
@@ -229,6 +237,7 @@ def test_organization_forbidden_keys_are_the_pbx_and_ai_model_sections():
         "external_pbx_lead_headers",
         "model_overrides",
         "model_configuration_v2_override",
+        "model_configuration_override",
     }
     assert PASSTHROUGH_KEYS <= ORGANIZATION_FORBIDDEN_KEYS
 
