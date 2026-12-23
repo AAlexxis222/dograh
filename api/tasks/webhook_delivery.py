@@ -69,14 +69,14 @@ def _url_refused_failure(error: EgressBlocked) -> DograhFailure:
 
 
 def _credential_refused_failure(error: CredentialOriginRefused) -> DograhFailure:
-    """The failure of a delivery whose credential may not be sent to its endpoint URL (user-owned).
+    """The failure of a delivery whose credential is not sent to its endpoint URL (user-owned).
 
     It retries: the credential is read again at every attempt, and saving it again keeps
     its uuid, so a later attempt can pass."""
     return DograhFailure(
         source=ErrorSource.WEBHOOK,
         type=ErrorType.CONFIG_ERROR,
-        code="webhook-credential-origin-refused",
+        code="webhook-credential-refused",
         internal_message=str(error),
         external_message=f"The webhook credential was not sent: {error.reason}. {error.hint}",
         provider="webhook",

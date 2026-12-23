@@ -130,7 +130,7 @@ async def execute_pre_call_fetch(
                 )
         except CredentialOriginRefused as e:
             _log_config_failure(
-                "pre-call-fetch-credential-origin-refused",
+                "pre-call-fetch-credential-refused",
                 str(e),
                 f"The pre-call fetch credential was not sent: {e.reason}. {e.hint}",
                 organization_id=organization_id,

@@ -50,6 +50,19 @@ class CredentialOriginRefused(ValueError):
         )
 
 
+class CredentialUnusable(CredentialOriginRefused):
+    """No auth header can be built from what is stored, whatever the URL.
+
+    A subclass, so a sender that catches the refusal of a credential catches both kinds."""
+
+    code = "credential_unusable"
+    what = "no auth header can be built from the stored credential"
+    hint = (
+        "save the credential again with a clean secret (ASCII text, no line break, no space at its ends), or "
+        "create another credential with it"
+    )
+
+
 def _no_host_name_has(char: str) -> bool:
     """Whether *char* is a non-ASCII character that never belongs in a host name.
 
@@ -142,8 +155,9 @@ def why_unsendable(header: Mapping[str, str]) -> str | None:
 def auth_header_for(credential: "ExternalCredentialModel", url: str) -> dict[str, str]:
     """The auth header of *credential* for a request to *url*, empty for one of type ``none``.
 
-    Raises ``CredentialOriginRefused`` when the credential may not be sent to *url*, and when no header
-    can be built from its stored data: the request never goes out without the credential it is configured with."""
+    Raises ``CredentialOriginRefused`` when the credential may not be sent to *url*, and its subclass
+    ``CredentialUnusable`` when no header can be built from its stored data: the request never goes out without the
+    credential it is configured with."""
     require_allowed_origin(credential, url)
     try:
         header = build_auth_header(credential)
@@ -152,8 +166,7 @@ def auth_header_for(credential: "ExternalCredentialModel", url: str) -> dict[str
         # The type only, and no cause below: the message may repeat a part of the secret.
         header, problem = {}, type(e).__name__
     if problem:
-        reason = f"no auth header can be built from its stored data ({problem})"
-        raise CredentialOriginRefused(url, reason)
+        raise CredentialUnusable(url, f"building it failed with {problem}")
     return header
 
 
