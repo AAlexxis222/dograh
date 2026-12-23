@@ -14,6 +14,7 @@ from api.services.pipecat.pre_call_fetch import execute_pre_call_fetch
 from api.services.security.credential_origin import (
     CredentialOriginRefused,
     auth_header_for,
+    normalized_origin,
 )
 from api.services.tool_management import (
     ToolManagementError,
@@ -160,6 +161,45 @@ def test_only_the_origin_check_builds_auth_headers():
             if name and name.startswith("build_auth_header"):
                 users.add(relative.as_posix())
     assert users == {"services/security/credential_origin.py"}
+
+
+# --- the host of an allowed URL ---
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "api.example.com\u200b",
+        "\ufeffapi.example.com",
+        "api\u00ad.example.com",
+        "api\u0081.example.com",
+        "api.example.com\uff0cb.example.com",
+        "\uff0a.example.com",
+        "[fe80::1%eth0\u200b]",
+    ],
+)
+def test_a_host_with_a_character_no_host_name_has_is_no_origin(host):
+    assert normalized_origin(f"https://{host}/x") is None
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "localhost",
+        "my_service",
+        "10.0.0.5",
+        "[2001:db8::1]",
+        "xn--mnchen-3ya.example",
+        "m\u00fcnchen.example",
+        "\u65e5\u672c\u8a9e.example",
+        "\u0939\u093f\u0928\u094d\u0926\u0940.example",
+        "\u0646\u0627\u0645\u0647\u200c\u0627\u06cc.example",
+        "\u0915\u094d\u200d\u0937.example",
+        "example\u3002jp",
+    ],
+)
+def test_the_host_names_in_use_are_kept(host):
+    assert normalized_origin(f"https://{host}/x") == f"https://{host}"
 
 
 # --- the five senders, each with a real client over a mock transport ---
@@ -722,6 +762,7 @@ async def test_create_stores_and_shows_the_normalised_origin(
         "https://api.example.com;b.example.com",
         "https://api example.com",
         "https://api\u00a0example.com",
+        "https://api.example.com\u200b",
         "https://{{initial_context.host}}",
         "https://api.example.com/{{path}}",
     ],
