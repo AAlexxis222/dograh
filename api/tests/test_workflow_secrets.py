@@ -239,3 +239,45 @@ def test_a_save_without_the_voicemail_section_deletes_it_with_its_key():
 
     assert response.status_code == 200, response.text
     assert saved == configurations
+
+
+_NO_PROVIDER = pytest.mark.parametrize(
+    "no_provider", [{}, {"provider": None}], ids=["no-provider", "null-provider"]
+)
+_KEPT_KEY = pytest.mark.parametrize(
+    "kept_key",
+    [{"api_key": mask_key("voicemail-key-first")}, {}, {"api_key": None}],
+    ids=["mask", "absent", "null"],
+)
+
+
+@pytest.mark.parametrize("provider", ["openai", "groq"])
+def test_turning_the_workflow_llm_on_and_off_keeps_the_voicemail_key(provider):
+    """The settings page leaves provider, model and key out while "Use Workflow LLM" is on."""
+    stored = _voicemail(
+        use_workflow_llm=False, provider=provider, api_key="voicemail-key-first"
+    )
+
+    response, turned_on = _save(stored, _voicemail(use_workflow_llm=True))
+    assert response.status_code == 200, response.text
+    response, turned_off = _save(turned_on, mask_workflow_configurations(stored))
+
+    assert response.status_code == 200, response.text
+    assert turned_off == stored
+
+
+@_NO_PROVIDER
+@_KEPT_KEY
+def test_a_voicemail_key_stored_without_provider_is_not_given_to_a_named_one(
+    no_provider, kept_key
+):
+    stored = _voicemail(api_key="voicemail-key-first", **no_provider)
+
+    response, saved = _save(stored, _voicemail(provider="openai", **kept_key))
+
+    assert response.status_code == 422, response.text
+    assert saved is None
+    error = response.json()["error"]
+    assert error["code"] == "masked_secret_unmatched"
+    assert error["where"] == "workflow_configurations:voicemail_detection.api_key"
+    assert "without a provider" in error["reason"]
