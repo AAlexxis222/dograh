@@ -198,35 +198,15 @@ async def handle_workflow_definition_not_visible(
     )
 
 
-@app.exception_handler(RegionError)
-async def handle_twilio_region_error(
-    _request: Request,
-    exc: RegionError,
-) -> JSONResponse:
-    """A Twilio region cannot be used as configured: answer a named 422.
+def _named_error(status_code: int, exc: Any) -> JSONResponse:
+    """VOZ-AC-B0-28 body. ``exc`` carries ``code``/``where``/``reason``/``hint``
+    (one NamedError base: VOZ-FU-B028-base).
 
     ``detail`` stays a readable string, as in every other handler here (the UI
     renders it as text); the stable code, reason, hint and where travel in
     ``error`` so a caller can act on them.
     """
 
-    return JSONResponse(
-        status_code=422,
-        content={
-            "detail": f"{exc.code}: {exc.reason}. {exc.hint}",
-            "error": {
-                "code": exc.code,
-                "reason": exc.reason,
-                "hint": exc.hint,
-                "where": exc.where,
-            },
-        },
-    )
-
-
-def _named_error(status_code: int, exc: Any) -> JSONResponse:
-    """VOZ-AC-B0-28 body, the shape of the region handler above. ``exc`` carries
-    ``code``/``where``/``reason``/``hint`` (one NamedError base: VOZ-FU-B028-base)."""
     return JSONResponse(
         status_code=status_code,
         content={
@@ -239,6 +219,15 @@ def _named_error(status_code: int, exc: Any) -> JSONResponse:
             },
         },
     )
+
+
+@app.exception_handler(RegionError)
+async def handle_twilio_region_error(
+    _request: Request,
+    exc: RegionError,
+) -> JSONResponse:
+    """A Twilio region cannot be used as configured: answer a named 422."""
+    return _named_error(422, exc)
 
 
 @app.exception_handler(MaskedSecretUnmatched)
