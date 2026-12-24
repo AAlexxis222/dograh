@@ -44,16 +44,17 @@ def _merge_voicemail_secret(merged: dict, existing_config: dict) -> None:
     """Restore the stored voicemail_detection.api_key in place.
 
     Responses mask the key, and the settings dialog re-sends the whole
-    ``voicemail_detection`` object (without ``provider`` and ``api_key`` while
-    ``use_workflow_llm`` is on), so a masked or missing key means "keep the
+    ``voicemail_detection`` object (without ``provider``, ``model`` and ``api_key``
+    while ``use_workflow_llm`` is on), so a masked or missing key means "keep the
     stored one"; any other value is stored as sent (the block is
     ``extra="allow"``, so nothing upstream typed it).
 
     The stored key only ever stays with the provider it was stored with. A save
     that names another one loses the key, a save that names none gets the stored
-    provider back with it, and a key stored without a provider is refused
-    (``SecretDestinationChanged``) to a save that names one. A mask that is not
-    the mask of the stored key is refused (``MaskedSecretUnmatched``).
+    provider back with it, and the stored model unless it names its own. A key
+    stored without a provider is refused (``SecretDestinationChanged``) to a save
+    that names one. A mask that is not the mask of the stored key is refused
+    (``MaskedSecretUnmatched``).
     """
     incoming = merged.get(VOICEMAIL_DETECTION_KEY)
     if not isinstance(incoming, dict):
@@ -81,5 +82,7 @@ def _merge_voicemail_secret(merged: dict, existing_config: dict) -> None:
     if is_mask and not is_mask_of(incoming_key, existing_key):
         raise MaskedSecretUnmatched(_VOICEMAIL_KEY_WHERE)
     incoming["api_key"] = existing_key
-    if existing_provider is not None:
-        incoming["provider"] = existing_provider
+    if provider is None:
+        for field in ("provider", "model"):
+            if incoming.get(field) is None and existing.get(field) is not None:
+                incoming[field] = existing[field]

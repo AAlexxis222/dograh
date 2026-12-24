@@ -246,8 +246,10 @@ URL, is a `422` `masked_secret_unmatched` and nothing is saved: read the configu
 send the full value. The same holds for the mask of the voicemail classifier's own key,
 `voicemail_detection.api_key`.
 
-The voicemail key stays with the provider it was saved with. A key stored without a provider has to
-be typed again when a provider is chosen: until then the save is a `422` `masked_secret_unmatched`.
+The voicemail key stays with the provider it was saved with: a save that keeps the key and names no
+provider keeps the stored provider too, and the stored model unless it sends one. A key stored without
+a provider has to be typed again when a provider is chosen: until then the save is a `422`
+`masked_secret_unmatched`.
 
 ## Knobs this build does not serve
 
