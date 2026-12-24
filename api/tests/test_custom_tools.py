@@ -2080,7 +2080,6 @@ class TestCustomToolManagerUnit:
     def test_registration_guard_needs_no_tool_manager(self):
         from api.services.workflow.pipecat_engine_custom_tools import (
             handler_timeout_secs,
-            is_registerable,
         )
 
         def tool(category, **config):
@@ -2097,12 +2096,9 @@ class TestCustomToolManagerUnit:
         end_call = tool("end_call")
 
         assert handler_timeout_secs(valid) == 2.0
-        assert is_registerable(valid)
         with pytest.raises(ValueError):
             handler_timeout_secs(invalid)
-        assert not is_registerable(invalid)
         assert handler_timeout_secs(end_call) is None
-        assert is_registerable(end_call)
 
     @pytest.mark.asyncio
     async def test_transfer_call_renders_destination_from_initial_context(self):

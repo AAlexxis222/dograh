@@ -162,15 +162,6 @@ def _transfer_handler_timeout_secs(tool: Any) -> float:
     )
 
 
-def is_registerable(tool: Any) -> bool:
-    """False exactly when ``handler_timeout_secs`` raises for this tool."""
-    try:
-        handler_timeout_secs(tool)
-    except Exception:
-        return False
-    return True
-
-
 class CustomToolManager:
     """Manager for custom tool registration and execution.
 
