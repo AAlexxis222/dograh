@@ -52,8 +52,8 @@ def _merge_voicemail_secret(merged: dict, existing_config: dict) -> None:
 # merge above (voicemail_detection) or by an explicit masked-value check
 # elsewhere (model_overrides via MODEL_OVERRIDE_FIELDS in merge.py;
 # model_configuration_v2_override in ai_model_configuration.py — see the
-# secrets_registry.py module docstring for why that one is deliberately not
-# restored here).
+# comment above MODEL_OVERRIDE_FIELDS in masking.py for why that one is
+# deliberately not restored here).
 _SECRET_ROOTS_MERGED_ELSEWHERE = frozenset(
     {VOICEMAIL_DETECTION_KEY, "model_overrides", "model_configuration_v2_override"}
 )
