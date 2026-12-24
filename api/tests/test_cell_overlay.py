@@ -258,7 +258,7 @@ def test_call_role_drains_and_is_the_oom_victim(cfg):
 
 
 def _compose_seconds(duration):
-    """Compose renders 1305s as 21m45s."""
+    """Compose renders 1335s as 22m15s."""
     hours, minutes, seconds = (int(part or 0) for part in re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", duration).groups())
     return hours * 3600 + minutes * 60 + seconds
 
