@@ -325,3 +325,35 @@ def test_an_unknown_provider_is_reported_before_a_voicemail_mask_that_matches_no
 
     with pytest.raises(SecretDestinationChanged):
         merge_workflow_configuration_secrets(configurations, stored, global_config=None)
+
+
+@pytest.mark.parametrize("no_model", [{}, {"model": None}], ids=["absent", "null"])
+def test_a_voicemail_key_kept_without_naming_a_provider_keeps_its_model(no_model):
+    """The settings page leaves the model out too, and fills a missing one with an OpenAI default."""
+    stored = _voicemail(
+        provider="groq", model="stored-model", api_key="voicemail-key-first"
+    )
+
+    response, saved = _save(stored, _voicemail(use_workflow_llm=True, **no_model))
+
+    assert response.status_code == 200, response.text
+    stored["voicemail_detection"]["use_workflow_llm"] = True
+    assert saved == stored
+
+
+@pytest.mark.parametrize(
+    "named",
+    [{"model": "typed-model"}, {"provider": "groq"}],
+    ids=["model", "provider"],
+)
+def test_the_stored_voicemail_model_never_replaces_what_the_save_names(named):
+    stored = _voicemail(
+        provider="groq", model="stored-model", api_key="voicemail-key-first"
+    )
+
+    response, saved = _save(stored, _voicemail(**named))
+
+    assert response.status_code == 200, response.text
+    assert saved == _voicemail(
+        **{"provider": "groq", "api_key": "voicemail-key-first", **named}
+    )
