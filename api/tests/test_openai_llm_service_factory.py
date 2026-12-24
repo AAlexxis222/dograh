@@ -6,7 +6,7 @@ from api.services.pipecat.service_factory import create_llm_service_from_provide
 
 
 def _settings(model: str, provider: str = "openai"):
-    with patch("api.services.pipecat.service_factory.OpenAILLMService") as mock_service:
+    with patch("api.services.pipecat.openai_llm.OpenAILLMService") as mock_service:
         create_llm_service_from_provider(
             provider=provider, model=model, api_key="test-key"
         )

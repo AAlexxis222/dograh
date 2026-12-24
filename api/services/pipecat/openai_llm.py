@@ -24,6 +24,7 @@ from api.services.pipecat.openai_efforts import (
     reasons,
     refuse_tools_by_chat,
     row_for,
+    takes_temperature,
     wire_params,
 )
 from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
@@ -167,7 +168,9 @@ def _translate(plan: TuningPlan, model: str, api: str, wire: dict) -> TuningPlan
         return plan
     if not {"temperature", "max_tokens"} & set(plan.settings):
         return plan
-    if "temperature" in plan.settings and reasons(model) and "temperature" not in wire:
+    if "temperature" in plan.settings and not takes_temperature(
+        model, _effort_of(wire)
+    ):
         _refuse_temperature(model, api)
     settings = {
         name: value for name, value in plan.settings.items() if name != "max_tokens"
@@ -183,15 +186,19 @@ def _chat_base(model: str, temperature: float | None) -> dict[str, Any]:
     any effort but ``none``, so it would start the run and fail every turn
     (§1.2)."""
     wire = wire_params(model=model, requested_effort=None, api="chat_completions")
-    return {"model": model, **_temperature_of(wire, temperature)}
+    return {"model": model, **_temperature_of(model, wire, temperature)}
+
+
+def _effort_of(wire: Mapping[str, Any]) -> str | None:
+    return wire.get("reasoning_effort") or wire.get("reasoning", {}).get("effort")
 
 
 def _temperature_of(
-    wire: Mapping[str, Any], temperature: float | None
+    model: str, wire: Mapping[str, Any], temperature: float | None
 ) -> dict[str, Any]:
     """The matrix says whether a temperature travels, the configuration which
     one; ``None`` leaves the field out."""
-    if temperature is None or "temperature" not in wire:
+    if temperature is None or not takes_temperature(model, _effort_of(wire)):
         return {}
     return {"temperature": temperature}
 
@@ -250,7 +257,7 @@ def build_openai_llm(
         options = {k: v for k, v in options.items() if k not in dropped}
     wire = _wire(model, api, options)
     plan = _translate(plan, model, api, wire)
-    base = {"model": model, **_temperature_of(wire, temperature)}
+    base = {"model": model, **_temperature_of(model, wire, temperature)}
     if api == "responses":
         return _responses_llm(api_key, model, wire, plan, base, kwargs)
     # The service_tuning row reaches the LLM that carries the workflow's

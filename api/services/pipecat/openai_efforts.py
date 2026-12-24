@@ -6,8 +6,9 @@ pipecat's Responses service sends ``effort: "none"`` when nobody sets it.
 
 Values are OpenAI's documented ones (docs-closure-a PB-03, UV-51a-e). On
 chat/completions the row reproduces what production sent before this table
-existed ("exponer ≠ cambiar", VOZ-AC-B0-14): the gpt-5 family keeps
-``reasoning_effort: minimal`` and ``verbosity: low``; models whose effort was
+existed ("exponer ≠ cambiar", VOZ-AC-B0-14): the first gpt-5 releases keep
+``reasoning_effort: minimal`` and ``verbosity: low``, and gpt-5.1 to 5.6 send
+``none``, which is what they accept there; models whose effort was
 an implicit API default get the documented default (``medium``) declared.
 Presets, not this table, change production defaults (VOZ-D13).
 """
@@ -27,6 +28,9 @@ Rule = Literal["any", "only_with_effort_none", "never"]
 
 _BOTH_APIS: frozenset[str] = frozenset({"chat_completions", "responses"})
 _GPT5_TODAY = {"reasoning_effort": "minimal", "verbosity": "low"}
+# The numbered releases reject "minimal" and, on chat/completions, take function
+# tools only with "none" (VOZ-SYNC-R3).
+_GPT5_POINT_CHAT = {"reasoning_effort": "none", "verbosity": "low"}
 _DECLARED_MEDIUM = {"reasoning_effort": "medium"}
 _EFFORT = "llm.openai.options.reasoning.effort"
 
@@ -84,7 +88,7 @@ _GPT5_BY_NAME = replace(_GPT5_ORIGINAL, apis=frozenset({"chat_completions"}))
 _GPT5_POINT = EffortRow(
     allowed=frozenset({"none", "low", "medium", "high", "xhigh"}),
     default="medium",
-    chat_default=_GPT5_TODAY,
+    chat_default=_GPT5_POINT_CHAT,
     temperature="only_with_effort_none",
     temperature_value=None,
     tools_by_chat="any",
@@ -93,7 +97,7 @@ _GPT5_POINT = EffortRow(
 _GPT5_6 = EffortRow(
     allowed=frozenset({"none", "low", "medium", "high", "xhigh", "max"}),
     default="medium",
-    chat_default=_GPT5_TODAY,
+    chat_default=_GPT5_POINT_CHAT,
     temperature="only_with_effort_none",
     temperature_value=None,
     tools_by_chat="any",
@@ -149,6 +153,12 @@ def row_for(model: str) -> EffortRow:
 
 def reasons(model: str) -> bool:
     return bool(row_for(model).allowed)
+
+
+def takes_temperature(model: str, effort: str | None) -> bool:
+    """Whether ``model`` accepts a temperature next to ``effort``."""
+    rule = row_for(model).temperature
+    return rule == "any" or (rule == "only_with_effort_none" and effort == "none")
 
 
 def wire_params(
@@ -219,10 +229,7 @@ def wire_params(
                 params["reasoning"]["summary"] = requested_summary
         if requested_verbosity is not None:
             params["text"] = {"verbosity": requested_verbosity}
-    if row.temperature_value is not None and (
-        row.temperature == "any"
-        or (row.temperature == "only_with_effort_none" and effort == "none")
-    ):
+    if row.temperature_value is not None and takes_temperature(model, effort):
         params["temperature"] = row.temperature_value
     return params
 

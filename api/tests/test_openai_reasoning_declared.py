@@ -36,6 +36,7 @@ from api.tests.service_tuning._transport import (
 
 _IMPACT_KNOBS = ("temperature", "reasoning_effort", "verbosity")
 _GPT5_TODAY = {"reasoning_effort": "minimal", "verbosity": "low"}
+_GPT5_POINT_CHAT = {"reasoning_effort": "none", "verbosity": "low"}
 _AZURE = {"endpoint": "https://example.openai.azure.com"}
 
 
@@ -55,9 +56,9 @@ TODAY_CHAT = [
     ("openai", "gpt-5", {}, _GPT5_TODAY),
     ("openai", "gpt-5-mini", {}, _GPT5_TODAY),
     ("openai", "gpt-5-nano", {}, _GPT5_TODAY),
-    ("openai", "gpt-5.1", {}, _GPT5_TODAY),
-    ("openai", "gpt-5.4-mini", {}, _GPT5_TODAY),
-    ("openai", "gpt-5.6-luna", {}, _GPT5_TODAY),
+    ("openai", "gpt-5.1", {}, _GPT5_POINT_CHAT),
+    ("openai", "gpt-5.4-mini", {}, _GPT5_POINT_CHAT),
+    ("openai", "gpt-5.6-luna", {}, _GPT5_POINT_CHAT),
     ("openai", "gpt-5-chat-latest", {}, {"temperature": 0.1}),
     ("atlascloud", "gpt-5-mini", {}, _GPT5_TODAY),
     ("openrouter", "openai/gpt-5-mini", {}, {}),
