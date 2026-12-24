@@ -201,6 +201,9 @@ def test_committed_files_carry_the_rendered_default_values():
         _script_default("rolling_update.sh", "DRAIN_TIMEOUT")
         == out["env"]["DRAIN_TIMEOUT"]
     )
+    assert _script_default("rolling_update.sh", "STOP_TIMEOUT") == str(
+        d.sigterm_headroom_s
+    )
     assert (
         _script_default("drain_web.sh", "DRAIN_MAX_WAIT")
         == out["env"]["DRAIN_MAX_WAIT"]
