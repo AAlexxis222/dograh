@@ -67,8 +67,14 @@ def test_hostinger_example_leaves_the_root_credentials_empty():
 def test_hostinger_compose_without_the_credentials_refuses_to_render(tmp_path):
     if not shutil.which("docker"):
         pytest.skip("GATED docker_missing: install Docker Compose to render the stack")
-    empty = tmp_path / "empty.env"
-    empty.write_text("")
+    # Compose stops at any one missing variable, in no fixed order: only the credentials may be missing.
+    required = re.findall(
+        r"\$\{([A-Z_]+):\?", (ROOT / HOSTINGER_COMPOSE).read_text(encoding="utf-8")
+    )
+    others = tmp_path / "others.env"
+    others.write_text(
+        "".join(f"{name}=x\n" for name in sorted({*required} - {*ROOT_CREDENTIALS}))
+    )
     env = {k: os.environ[k] for k in PLATFORM_VARS if k in os.environ}
     out = subprocess.run(
         [
@@ -77,7 +83,7 @@ def test_hostinger_compose_without_the_credentials_refuses_to_render(tmp_path):
             "-f",
             HOSTINGER_COMPOSE,
             "--env-file",
-            str(empty),
+            str(others),
             "config",
         ],
         cwd=ROOT,
