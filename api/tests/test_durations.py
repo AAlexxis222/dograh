@@ -99,10 +99,12 @@ def test_deployed_values_below_the_derived_ones_are_a_named_error():
     ]:
         with pytest.raises(DurationsError) as e:
             d.check_deployed({name: str(derived - 1)})
-        assert (
-            e.value.code == "durations_incoherent"
-            and name in e.value.reason
-            and e.value.hint
+        assert e.value.code == "durations_incoherent" and name in e.value.reason
+        # A margin of durations.py moves the derived values as the ceiling does, so the hint blames neither alone.
+        assert e.value.hint == (
+            "the cell env was rendered with other durations (the ceiling or a margin changed): "
+            "re-render the cell env from the ceiling: python -m scripts.xpand.render_durations, "
+            "then a drained restart"
         )
         d.check_deployed({name: str(derived)})  # equal is coherent
     d.check_deployed({})  # unset = not checked
