@@ -264,7 +264,7 @@ def _compose_seconds(duration):
 
 
 def test_stop_grace_is_rendered_from_the_cell_env(cfg):
-    # VOZ-AC-B5-72: call waits for its longest call plus the drain; the other roles hold nothing and stop in 60 s.
+    # VOZ-AC-B5-72: call waits for the pre-stop delay, the drain window and the SIGTERM headroom; the other roles hold nothing and stop in 60 s.
     assert _compose_seconds(cfg["call"]["stop_grace_period"]) == _DURATIONS.grace
     for role in CELL_ROLES - {"call"}:
         assert _compose_seconds(cfg[role]["stop_grace_period"]) == ROLE_STOP_GRACE_S, role

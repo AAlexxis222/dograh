@@ -198,13 +198,13 @@ web:
   # routing new connections to a terminating pod and give in-flight calls
   # time to finish.
   # Ceiling on how long the kubelet waits for drain before SIGKILL. For truly
-  # call-safe scale-down it must be >= the longest call plus the drain window.
+  # call-safe scale-down it must be >= the pre-stop delay + the drain window +
+  # the SIGTERM headroom; the drain window already contains the longest call.
   # The four numbers below are rendered from the cell call-duration ceiling
   # (api/services/runtime/durations.py; scripts/xpand/render_durations.py) and a
   # test fails if one is edited by hand: raise the ceiling, never these. The
   # drain exits the instant active_calls hits 0, so idle/short-call pods still
   # terminate fast — this only stretches termination when a long call is live.
-  # Rendered value: pre-stop delay + drain window + SIGTERM headroom.
   terminationGracePeriodSeconds: 1335
   # preStop initial delay (DRAIN_INITIAL_DELAY): long enough for the gateway /
   # load balancer to observe the pod leave the Service endpoints and stop

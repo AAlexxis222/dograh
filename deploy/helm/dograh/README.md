@@ -47,9 +47,10 @@ TURN traffic: dedicated L4 Service of type `LoadBalancer`.
 These are choices the chart made where `HELM_DEPLOYMENT_PLAN.md` was
 silent. Each is exposed in `values.yaml` for operator override.
 
-- **terminationGracePeriodSeconds for web: 1335s.** Covers a full-length
-  (20-minute) call plus the drain window so scale-down / rolling updates drain
-  instead of cutting it. Rendered from the cell call-duration ceiling
+- **terminationGracePeriodSeconds for web: 1335s.** Pre-stop delay +
+  drain window + SIGTERM headroom; the drain window already contains a
+  full-length (20-minute) call, so scale-down / rolling updates drain instead of
+  cutting it. Rendered from the cell call-duration ceiling
   (`api/services/runtime/durations.py`, `scripts/xpand/render_durations.py`):
   raise the ceiling, do not edit the number.
 - **preStop active-call drain (scripts/drain_web.sh).** Waits
