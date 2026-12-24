@@ -1,8 +1,11 @@
 import pytest
+from httpx import ASGITransport, AsyncClient
 from loguru import logger
 
+from api.app import app
 from api.db.models import OrganizationModel, UserModel
 from api.enums import OrganizationConfigurationKey
+from api.services.auth.privacy_operator import PrivacyTarget, get_privacy_operator
 from api.services.configuration.cascade import (
     load_effective_workflow_configurations,
 )
@@ -174,6 +177,68 @@ async def test_org_defaults_forbidden_key_answers_a_named_error(
     )
 
 
+REFUSED_DOCUMENTS = [
+    (
+        {"external_pbx_lead_headers": ["first_name"]},
+        "organization_key_forbidden",
+        "external_pbx_lead_headers",
+        f"{KEY}: external_pbx_lead_headers",
+    ),
+    (
+        {"my_integration": {"api_key": "sk-secret"}},
+        "organization_secret_key_forbidden",
+        "my_integration.api_key",
+        f"{SECRET}: my_integration.api_key",
+    ),
+    (
+        {"service_tuning": {"stt": {"deepgram": {"ctor": {"url": "wss://x"}}}}},
+        "organization_secret_path_forbidden",
+        "service_tuning.stt.deepgram.ctor.url",
+        "organization defaults cannot carry secrets: "
+        "service_tuning.stt.deepgram.ctor.url",
+    ),
+    (
+        {"dictionary": "x" * 70000},
+        "organization_document_too_large",
+        "document",
+        "document is 70018 bytes, over the 65536 byte limit",
+    ),
+]
+
+
+@pytest.mark.parametrize(("body", "code", "where", "reason"), REFUSED_DOCUMENTS)
+async def test_each_refusal_of_the_document_is_a_named_error(
+    monkeypatch, body, code, where, reason
+):
+    """Refused before the store is reached, so no database is needed."""
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_privacy_operator,
+        lambda: PrivacyTarget(operator_id=1, organization_id=2),
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.put(_defaults_url(2), json=body)
+    assert response.status_code == 422, response.text
+    answer = response.json()
+    error = answer.get("error") or {}
+    assert (error.get("code"), error.get("where"), error.get("reason")) == (
+        code,
+        where,
+        reason,
+    ), answer
+    assert error["hint"]
+    assert answer["detail"] == f"{code}: {reason}. {error['hint']}"
+
+
+def test_the_published_422_names_every_refusal_of_the_document():
+    operation = app.openapi()["paths"][_defaults_url("{organization_id}")]["put"]
+    description = operation["responses"]["422"]["description"]
+    missing = [code for _, code, _, _ in REFUSED_DOCUMENTS if code not in description]
+    assert missing == []
+
+
 async def test_get_masks_stored_secret_defensively(
     test_client_factory, db_session, org_user
 ):
@@ -207,10 +272,6 @@ async def test_user_defaults_endpoint_unchanged_and_anonymous(
         OrganizationConfigurationKey.WORKFLOW_CONFIGURATION_DEFAULTS.value,
         {"max_call_duration": 600},
     )
-    from httpx import ASGITransport, AsyncClient
-
-    from api.app import app
-
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as anonymous:

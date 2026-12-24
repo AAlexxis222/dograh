@@ -13524,7 +13524,7 @@ export type SaveWorkflowConfigurationDefaultsForOrganizationApiV1OrganizationsOr
      */
     404: unknown;
     /**
-     * Validation Error, or, for an XPAND operator whose organization id in the path is not an integer, {detail: {code: privacy_target_organization_required, where, reason, hint}}
+     * Validation Error, or, for an XPAND operator whose organization id in the path is not an integer, {detail: {code: privacy_target_organization_required, where, reason, hint}}, or, for a document the organization level refuses, {detail: string, error: {code, reason, hint, where}} with code organization_key_forbidden, organization_secret_key_forbidden, organization_secret_path_forbidden or organization_document_too_large
      */
     422: HttpValidationError;
 };

@@ -110,8 +110,6 @@ from api.services.organization_preferences import (
     update_organization_preferences,
 )
 from api.services.organization_workflow_configuration_defaults import (
-    OrganizationKeysForbidden,
-    OrganizationWorkflowConfigurationRejected,
     get_effective_organization_workflow_configuration_defaults,
     get_organization_workflow_configuration_defaults,
     upsert_organization_workflow_configuration_defaults,
@@ -180,6 +178,19 @@ _OPERATOR_ONLY = {
         "description": "Validation Error, or, for an XPAND operator whose "
         "organization id in the path is not an integer, {detail: {code: "
         "privacy_target_organization_required, where, reason, hint}}",
+        "content": _VALIDATION_SCHEMA,
+    },
+}
+# The PUT of the workflow configuration defaults also refuses the document itself
+# (OrganizationWorkflowConfigurationRejected, answered by the app handler).
+_WORKFLOW_DEFAULTS_WRITE = {
+    **_OPERATOR_ONLY,
+    422: {
+        "description": f"{_OPERATOR_ONLY[422]['description']}, or, for a document "
+        "the organization level refuses, {detail: string, error: {code, reason, "
+        "hint, where}} with code organization_key_forbidden, "
+        "organization_secret_key_forbidden, organization_secret_path_forbidden or "
+        "organization_document_too_large",
         "content": _VALIDATION_SCHEMA,
     },
 }
@@ -790,22 +801,17 @@ async def get_workflow_configuration_defaults_for_organization(
 @router.put(
     "/{organization_id}/workflow-configuration-defaults",
     response_model=OrganizationWorkflowConfigurationDefaultsResponse,
-    responses=_OPERATOR_ONLY,
+    responses=_WORKFLOW_DEFAULTS_WRITE,
 )
 async def save_workflow_configuration_defaults_for_organization(
     request: WorkflowConfigurationDefaults,
     target: PrivacyTarget = Depends(get_privacy_operator),
 ):
-    try:
-        stored = await upsert_organization_workflow_configuration_defaults(
-            target.organization_id,
-            user_id=target.operator_id,
-            configurations=request,
-        )
-    except OrganizationKeysForbidden:
-        raise  # the app handler answers with the named body
-    except OrganizationWorkflowConfigurationRejected as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    stored = await upsert_organization_workflow_configuration_defaults(
+        target.organization_id,
+        user_id=target.operator_id,
+        configurations=request,
+    )
     return {"workflow_configurations": stored}
 
 

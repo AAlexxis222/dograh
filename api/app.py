@@ -66,7 +66,7 @@ from api.services.configuration.credential_refs import (
 )
 from api.services.configuration.masking import MaskedSecretUnmatched
 from api.services.organization_workflow_configuration_defaults import (
-    OrganizationKeysForbidden,
+    OrganizationWorkflowConfigurationRejected,
 )
 from api.services.pipecat.tracing_config import (
     handle_langfuse_sync,
@@ -238,11 +238,11 @@ async def handle_masked_secret_unmatched(
     return _named_error(422, exc)
 
 
-@app.exception_handler(OrganizationKeysForbidden)
-async def handle_organization_keys_forbidden(
-    _request: Request, exc: OrganizationKeysForbidden
+@app.exception_handler(OrganizationWorkflowConfigurationRejected)
+async def handle_organization_workflow_configuration_rejected(
+    _request: Request, exc: OrganizationWorkflowConfigurationRejected
 ) -> JSONResponse:
-    """A key the organization workflow defaults may not carry: never stored."""
+    """A document the organization workflow defaults may not hold: never stored."""
     return _named_error(422, exc)
 
 

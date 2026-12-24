@@ -14,6 +14,7 @@ from loguru import logger
 
 from api.db import db_client
 from api.enums import OrganizationConfigurationKey
+from api.errors.knob_refusal import KnobRefusal
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
 from api.services.configuration.cascade import (
     ORGANIZATION_FORBIDDEN_KEYS,
@@ -35,24 +36,10 @@ _KEY = OrganizationConfigurationKey.WORKFLOW_CONFIGURATION_DEFAULTS.value
 MAX_DOCUMENT_BYTES = 65536
 
 
-class OrganizationWorkflowConfigurationRejected(ValueError):
-    """The organization document may not carry secrets, PBX keys or AI-model sections."""
-
-
-class OrganizationKeysForbidden(OrganizationWorkflowConfigurationRejected):
-    """Keys with their own gate or their own organization level (VOZ-AC-B0-28
-    shape); the app handler answers it with a 422."""
-
-    code = "organization_key_forbidden"
-    hint = (
-        "drop these keys from the request; they are not set through the "
-        "organization workflow defaults"
-    )
-
-    def __init__(self, keys: list[str]):
-        self.where = ", ".join(keys)
-        self.reason = f"keys not allowed at organization level: {self.where}"
-        super().__init__(self.reason)
+class OrganizationWorkflowConfigurationRejected(KnobRefusal):
+    """The organization document may not be stored: it carries secrets, PBX keys
+    or AI-model sections, or it is too large. One ``code`` per case; the app
+    handler answers all of them with a 422."""
 
 
 async def get_organization_workflow_configuration_defaults(
@@ -66,30 +53,45 @@ async def get_organization_workflow_configuration_defaults(
 def validate_organization_workflow_configuration_document(document: dict) -> None:
     forbidden = sorted(ORGANIZATION_FORBIDDEN_KEYS & document.keys())
     if forbidden:
-        raise OrganizationKeysForbidden(forbidden)
+        where = ", ".join(forbidden)
+        raise OrganizationWorkflowConfigurationRejected(
+            code="organization_key_forbidden",
+            where=where,
+            reason=f"keys not allowed at organization level: {where}",
+            hint="drop these keys from the request; they are not set through the "
+            "organization workflow defaults",
+        )
     # Any depth, registered or not: the document accepts unknown keys, so a
     # secret under an unknown section would be stored and read back in clear.
     secrets = find_secret_named_paths(document, extra_names=REJECTED_SECRET_NAMES)
     if secrets:
+        where = ", ".join(".".join(path) for path in secrets)
         raise OrganizationWorkflowConfigurationRejected(
-            "secrets are not allowed at organization level: "
-            + ", ".join(".".join(path) for path in secrets)
-            + ". Drop these keys from the request; a value read back from the "
+            code="organization_secret_key_forbidden",
+            where=where,
+            reason=f"secrets are not allowed at organization level: {where}",
+            hint="Drop these keys from the request; a value read back from the "
             "GET is masked, and sending a masked value back is refused the "
-            "same way."
+            "same way.",
         )
     # Registered paths whose leaf name is not itself secret-looking (e.g.
     # service_tuning.*.*.ctor.url) never trip the named-key scan above.
     registered = find_secret_paths(document)
     if registered:
+        where = ", ".join(".".join(path) for path in registered)
         raise OrganizationWorkflowConfigurationRejected(
-            "organization defaults cannot carry secrets: "
-            + ", ".join(".".join(path) for path in registered)
+            code="organization_secret_path_forbidden",
+            where=where,
+            reason=f"organization defaults cannot carry secrets: {where}",
+            hint="drop these keys from the request; set them on the workflow",
         )
     size = len(json.dumps(document).encode("utf-8"))
     if size > MAX_DOCUMENT_BYTES:
         raise OrganizationWorkflowConfigurationRejected(
-            f"document is {size} bytes, over the {MAX_DOCUMENT_BYTES} byte limit"
+            code="organization_document_too_large",
+            where="document",
+            reason=f"document is {size} bytes, over the {MAX_DOCUMENT_BYTES} byte limit",
+            hint="shorten or drop keys until the document fits the limit",
         )
 
 
