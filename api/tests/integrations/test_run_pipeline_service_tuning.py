@@ -3,13 +3,16 @@ extraction LLM stops sharing the conversation instance when scope.extraction
 is false. Mold: integrations/test_run_pipeline.py (fixture + boot/teardown)."""
 
 import asyncio
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from pipecat.tests.mock_transport import MockTransport
 from pipecat.transports.base_transport import TransportParams
 
 from api.enums import WorkflowRunMode
+from api.services.pipecat import run_pipeline as run_pipeline_module
+from api.services.pipecat.agent_runtime_factory import AgentRuntimeFactory
 from api.services.pipecat.audio_config import create_audio_config
 from api.services.pipecat.run_pipeline import _run_pipeline
 from api.services.pipecat.worker_runner import wait_for_pipeline_worker_started
@@ -61,7 +64,27 @@ async def untuned_workflow_run_setup(db_session, async_session):
     )
 
 
-async def _boot_and_stop(workflow_run, user, workflow, captured_task):
+async def _boot_and_stop(
+    workflow_run, user, workflow, captured_task, *, loaded_run=None
+):
+    """Run the call until its first agent has its services; returns that agent."""
+    first_agent = asyncio.get_running_loop().create_future()
+    populate = AgentRuntimeFactory.populate
+
+    async def spy_populate(factory, runtime, **kwargs):
+        await populate(factory, runtime, **kwargs)
+        first_agent.set_result(runtime)
+
+    with patch.object(AgentRuntimeFactory, "populate", spy_populate):
+        await _run_until(
+            first_agent, workflow_run, user, workflow, captured_task, loaded_run
+        )
+    return first_agent.result()
+
+
+async def _run_until(
+    done, workflow_run, user, workflow, captured_task, loaded_run
+) -> None:
     transport = MockTransport(
         TransportParams(
             audio_in_enabled=True,
@@ -77,6 +100,7 @@ async def _boot_and_stop(workflow_run, user, workflow, captured_task):
             user_id=user.id,
             audio_config=create_audio_config(WorkflowRunMode.SMALLWEBRTC.value),
             user_provider_id=user.provider_id,
+            workflow_run=loaded_run,
         )
     )
     for _ in range(60):
@@ -89,6 +113,8 @@ async def _boot_and_stop(workflow_run, user, workflow, captured_task):
     await wait_for_pipeline_worker_started(
         captured_task[0], timeout=3.0, run_task=run_task
     )
+    # The first agent is built once the pipeline is up and the caller connected.
+    await asyncio.wait_for(done, timeout=5.0)
     await captured_task[0].cancel()
     await asyncio.wait_for(run_task, timeout=5.0)
 
@@ -107,7 +133,7 @@ async def test_factories_receive_service_tuning_from_the_frozen_run(
             side_effect=lambda *a, **k: stt_calls.append(k) or PassthroughProcessor(),
         ),
         patch(
-            "api.services.pipecat.run_pipeline.create_tts_service",
+            "api.services.pipecat.agent_runtime_factory.create_tts_service",
             side_effect=lambda *a, **k: tts_calls.append(k) or MockTTSService(),
         ),
     ):
@@ -150,7 +176,7 @@ async def test_extraction_llm_is_requested_with_its_own_role_when_scope_excludes
     with (
         patch_run_pipeline_externals(captured_task),
         patch(
-            "api.services.pipecat.run_pipeline.create_llm_service",
+            "api.services.pipecat.agent_runtime_factory.create_llm_service",
             side_effect=lambda *a, **k: (
                 llm_calls.append(k) or MockLLMService(api_key="test")
             ),
@@ -175,7 +201,7 @@ async def test_extraction_keeps_sharing_the_conversation_llm_without_tuning(
     with (
         patch_run_pipeline_externals(captured_task),
         patch(
-            "api.services.pipecat.run_pipeline.create_llm_service",
+            "api.services.pipecat.agent_runtime_factory.create_llm_service",
             side_effect=lambda *a, **k: (
                 llm_calls.append(k) or MockLLMService(api_key="test")
             ),
@@ -184,3 +210,137 @@ async def test_extraction_keeps_sharing_the_conversation_llm_without_tuning(
         await _boot_and_stop(workflow_run, user, workflow, captured_task)
     assert [c.get("role", "conversation") for c in llm_calls] == ["conversation"]
     assert llm_calls[0]["tuning"] is None
+
+
+# The four settings the first visit takes from the run, and what its pinned
+# definition says instead: reading the definition shows up in every one of them.
+FROZEN = {
+    "tts_cache_enabled": True,
+    "call_dispositions": CALL_DISPOSITIONS,
+    "prompt_variables": {"mode": "call_context"},
+    "service_tuning": TUNING,
+}
+PINNED_DEFINITION = {
+    "tts_cache_enabled": False,
+    "call_dispositions": [],
+    "prompt_variables": {"mode": "inline"},
+    "service_tuning": {"llm": {"_all": {"settings": {"temperature": 0.9}}}},
+}
+
+
+@pytest.fixture
+async def frozen_settings_run_setup(db_session, async_session):
+    return await create_workflow_run_rows(
+        db_session,
+        async_session,
+        workflow_definition=WORKFLOW_DEFINITION,
+        name_prefix="Frozen Settings Integration",
+        provider_id_suffix="frozen-settings",
+        organization_configuration_defaults=FROZEN,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", FROZEN)
+async def test_the_first_visit_takes_each_setting_from_the_frozen_document(
+    frozen_settings_run_setup, db_session, setting
+):
+    workflow_run, user, workflow = frozen_settings_run_setup
+    loaded_run = await db_session.get_workflow_run(workflow_run.id, user_id=user.id)
+    loaded_run.definition.workflow_configurations = PINNED_DEFINITION
+    captured_task: list = []
+    llm_calls, tts_calls = [], []
+    with (
+        patch_run_pipeline_externals(captured_task),
+        patch(
+            "api.services.pipecat.agent_runtime_factory.create_llm_service",
+            side_effect=lambda *a, **k: (
+                llm_calls.append(k) or MockLLMService(api_key="test")
+            ),
+        ),
+        patch(
+            "api.services.pipecat.agent_runtime_factory.create_tts_service",
+            side_effect=lambda *a, **k: tts_calls.append(k) or MockTTSService(),
+        ),
+    ):
+        agent = await _boot_and_stop(
+            workflow_run, user, workflow, captured_task, loaded_run=loaded_run
+        )
+
+    if setting == "tts_cache_enabled":
+        assert tts_calls[0]["tts_cache_enabled"] is True
+    elif setting == "call_dispositions":
+        # The workflow extracts nothing: only the catalog asks for this client.
+        assert "extraction" in [c.get("role") for c in llm_calls]
+    elif setting == "prompt_variables":
+        assert agent.prompt_variables.mode == "call_context"
+    else:
+        assert agent.service_tuning == TUNING
+        assert all(c["tuning"] == TUNING for c in (*llm_calls, *tts_calls))
+
+
+class _ServicesBuilt(Exception):
+    """Raised by the first database write after the call-scoped services are built."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scope", "roles"),
+    [
+        ({}, ["inference"]),
+        ({"inference": True, "extraction": True}, ["inference"]),
+        ({"extraction": True}, ["inference", "extraction"]),
+        ({"inference": True}, ["inference", "extraction"]),
+    ],
+    ids=["neither_tuned", "both_tuned", "only_extraction", "only_inference"],
+)
+async def test_realtime_extraction_shares_the_inference_llm_only_when_tuned_alike(
+    monkeypatch, scope, roles
+):
+    """The rule of the cascade path, over the LLM a realtime call has on offer."""
+    tuning = {**TUNING, "scope": scope}
+    db = run_pipeline_module.db_client
+    workflow = SimpleNamespace(id=1, organization_id=5, name="Agent")
+    monkeypatch.setattr(db, "get_workflow", AsyncMock(return_value=workflow))
+    monkeypatch.setattr(
+        db, "update_workflow_run", AsyncMock(side_effect=_ServicesBuilt)
+    )
+    monkeypatch.setattr(
+        "api.services.managed_model_services.ensure_mps_correlation_id",
+        AsyncMock(return_value=None),
+    )
+    create_realtime = Mock(return_value=object())
+    create_llm = Mock(side_effect=lambda *a, **k: object())
+    monkeypatch.setattr(
+        run_pipeline_module, "create_realtime_llm_service", create_realtime
+    )
+    monkeypatch.setattr(run_pipeline_module, "create_llm_service", create_llm)
+    model = SimpleNamespace(provider="openai", model="m")
+
+    with pytest.raises(_ServicesBuilt):
+        await run_pipeline_module._run_pipeline_impl(
+            object(),
+            1,
+            42,
+            7,
+            workflow_run=SimpleNamespace(
+                id=42,
+                workflow_id=1,
+                is_completed=False,
+                initial_context={},
+                call_type="outbound",
+                definition=SimpleNamespace(id=1, workflow_json=WORKFLOW_DEFINITION),
+            ),
+            resolved_user_config=SimpleNamespace(
+                is_realtime=True, realtime=model, llm=model
+            ),
+            organization_id=5,
+            run_configurations={
+                "service_tuning": tuning,
+                "call_dispositions": CALL_DISPOSITIONS,
+            },
+        )
+
+    assert create_realtime.call_args.kwargs["tuning"] == tuning
+    assert [c.kwargs["role"] for c in create_llm.call_args_list] == roles
+    assert all(c.kwargs["tuning"] == tuning for c in create_llm.call_args_list)

@@ -28,7 +28,7 @@ WITHOUT_FOREIGN_KEY = {"enabled": True}
 
 
 def _stub_db(monkeypatch):
-    """Wire the two DB reads and hand the caller the rows it wired."""
+    """Wire the DB calls and hand the caller the rows it wired."""
     workflow = SimpleNamespace(
         id=1,
         organization_id=5,
@@ -51,13 +51,18 @@ def _stub_db(monkeypatch):
         "get_workflow_run",
         AsyncMock(return_value=workflow_run),
     )
+    monkeypatch.setattr(
+        run_pipeline_module.db_client,
+        "mark_workflow_run_running",
+        AsyncMock(return_value=True),
+    )
     return workflow, workflow_run
 
 
 def _patch_effective_config():
     return patch(
-        "api.services.configuration.ai_model_configuration."
-        "get_effective_ai_model_configuration_for_workflow",
+        "api.services.configuration.run_model_configuration."
+        "get_effective_ai_model_configuration_for_run",
         AsyncMock(return_value=SimpleNamespace(is_realtime=False, realtime=None)),
     )
 

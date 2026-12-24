@@ -104,11 +104,10 @@ class MockEndCallToolModel:
         self.definition = {
             "schema_version": 1,
             "type": "end_call",
-            "config": {
-                "messageType": message_type,
-                "customMessage": custom_message,
-                "endCallReason": end_call_reason,
-            },
+            "messages": [{"event": "start", "type": "text", "text": custom_message}]
+            if message_type == "custom" and custom_message
+            else [],
+            "config": {"endCallReason": end_call_reason},
         }
 
 
@@ -1557,6 +1556,33 @@ class TestEndByIntentMark:
         if expect_mark:
             # Written before the terminal frame is queued, not after.
             assert at_terminal_frame and at_terminal_frame[-1] is True
+
+    @pytest.mark.asyncio
+    async def test_the_mark_is_written_before_teardown_waits_on_anything(self):
+        """`opening.close()` has no time cap: the mark must not sit behind it."""
+        from api.services.workflow.run_ending import RunEnding
+
+        manager = RunEnding(_FakeRedis())
+        engine = PipecatEngine(workflow=None, call_context_vars={}, workflow_run_id=1)
+        closing = asyncio.Event()
+
+        async def blocked_close():
+            closing.set()
+            await asyncio.Event().wait()
+
+        engine.opening.close = blocked_close
+        with patch(
+            "api.services.workflow.pipecat_engine.get_run_ending",
+            new_callable=AsyncMock,
+            return_value=manager,
+        ):
+            ending = asyncio.create_task(engine._end_call(EndTaskReason.END_CALL.value))
+            try:
+                await asyncio.wait_for(closing.wait(), 2)
+                assert await manager.is_marked(1) is True
+            finally:
+                ending.cancel()
+                await asyncio.gather(ending, return_exceptions=True)
 
     @pytest.mark.asyncio
     async def test_only_listed_reasons_are_marked_and_unknown_ones_are_not(

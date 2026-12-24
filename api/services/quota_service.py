@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from fastapi import HTTPException
 from loguru import logger
 
 from api.constants import DEPLOYMENT_MODE
@@ -33,6 +34,9 @@ from api.services.configuration.cascade import (
 )
 from api.services.configuration.client_urls import flux_tuned_url_refusal
 from api.services.configuration.registry import ServiceProviders
+from api.services.configuration.run_model_configuration import (
+    resolve_run_model_configuration,
+)
 from api.services.managed_model_services import (
     MPS_CORRELATION_ID_CONTEXT_KEY,
     get_dograh_service_api_key,
@@ -82,6 +86,7 @@ class QuotaCheckResult:
     error_message: str = ""
     error_code: str = ""
     refusal: MaskedSecretUnmatched | None = None
+    status_code: int = 402
 
 
 def _log_mps_exception(
@@ -657,16 +662,26 @@ async def _effective_config_or_refusal(
     *,
     organization_id: int,
     workflow_id: int,
+    workflow_run: Any | None,
     workflow_configurations: dict | None,
     checked_sections: Collection[str] | None,
 ) -> tuple[Any, QuotaCheckResult | None]:
-    """The configuration the run freezes, or the refusal that stops the run before it exists."""
+    """The models the run executes, or the refusal that stops it before it starts.
+
+    *workflow_run* is None before the run exists (campaign start). *workflow_configurations* is the run's frozen
+    document, or the one it will freeze."""
     try:
-        user_config = await get_effective_ai_model_configuration_for_workflow(
-            organization_id=organization_id,
-            workflow_configurations=workflow_configurations,
-            checked_sections=checked_sections,
-        )
+        if workflow_run is not None:
+            # Pins the call-scoped setup the run will execute, so the key
+            # authorized here is the key the pipeline uses.
+            user_config = await resolve_run_model_configuration(
+                organization_id=organization_id, workflow_run=workflow_run
+            )
+        else:
+            user_config = await get_effective_ai_model_configuration_for_workflow(
+                organization_id=organization_id,
+                workflow_configurations=workflow_configurations,
+            )
     except MaskedSecretUnmatched as exc:
         return None, _refused_start(
             workflow_id, exc.code, exc.where, exc.reason, exc.hint, refusal=exc
@@ -848,6 +863,7 @@ async def authorize_workflow_run_start(
 
         # The run executes the configuration frozen on it, so the MPS
         # correlation must be minted for the service key in that snapshot.
+        workflow_run = None
         if workflow_run_id is not None:
             # As with the owner lookup, a DB read failure falls through to the
             # outer fail-closed handler; only a genuinely missing/mismatched run
@@ -907,6 +923,7 @@ async def authorize_workflow_run_start(
         user_config, refusal = await _effective_config_or_refusal(
             organization_id=organization_id,
             workflow_id=workflow_id,
+            workflow_run=workflow_run,
             workflow_configurations=workflow_configurations,
             checked_sections=checked_sections,
         )
@@ -929,6 +946,17 @@ async def authorize_workflow_run_start(
             user_config=user_config,
         )
 
+    except HTTPException as exc:
+        return QuotaCheckResult(
+            has_quota=False,
+            error_code="invalid_model_configuration",
+            error_message=(
+                exc.detail
+                if isinstance(exc.detail, str)
+                else "Invalid run model configuration."
+            ),
+            status_code=exc.status_code,
+        )
     except Exception as e:
         log_failure(
             classify_exception(e, source=ErrorSource.PLATFORM),

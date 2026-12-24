@@ -11,6 +11,8 @@ from api.services.quota_service import QuotaCheckResult
 
 # RFC 6455 §5.5: a close frame carries 125 bytes, two of them the status code.
 _CLOSE_REASON_BYTES = 123
+# The quota service's code for models that do not resolve or validate; it carries the status it was refused with.
+_INVALID_MODEL_CONFIGURATION = "invalid_model_configuration"
 # A named refusal is read by its code; its text (reason, where and hint) does not fit in a close reason.
 _NAMED_REFUSAL_CODES = frozenset({MASKED_SECRET_UNMATCHED, *KNOB_REFUSAL_STATUS})
 
@@ -22,17 +24,21 @@ def is_configuration_refusal(result: QuotaCheckResult) -> bool:
 
 
 def start_refusal_error(result: QuotaCheckResult) -> Exception:
-    """What an HTTP route raises for a refused start: the configuration refusal itself, else a 402."""
+    """What an HTTP route raises for a refused start: the configuration refusal itself, else the
+    result's own status (402 unless the quota service set another)."""
     if is_configuration_refusal(result):
         return result.refusal
-    return HTTPException(status_code=402, detail=result.error_message)
+    return HTTPException(
+        status_code=getattr(result, "status_code", 402), detail=result.error_message
+    )
 
 
 def public_start_refusal_error(result: QuotaCheckResult) -> HTTPException:
-    """A refused configuration answers 422 with its bare code: the caller is a public API client, not the owner."""
-    if is_configuration_refusal(result):
+    """A refused configuration answers with its bare code: the caller is a public API client, not the owner."""
+    invalid_models = result.error_code == _INVALID_MODEL_CONFIGURATION
+    if invalid_models or is_configuration_refusal(result):
         return HTTPException(
-            status_code=422,
+            status_code=result.status_code if invalid_models else 422,
             detail={
                 "code": result.error_code,
                 "reason": "the agent's model configuration cannot start a call",

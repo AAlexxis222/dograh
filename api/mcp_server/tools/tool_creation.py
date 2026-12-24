@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import ValidationError as PydanticValidationError
 
 from api.errors.masked_secret import MaskedSecretUnmatched
-from api.mcp_server.auth import authenticate_mcp_request
+from api.mcp_server.auth import authenticate_mcp_request, builder_mcp_operation
 from api.mcp_server.tracing import traced_tool
 from api.schemas.tool import CreateToolRequest
 from api.services.tool_management import ToolManagementError, create_tool_for_user
@@ -49,6 +49,8 @@ async def create_tool(request: CreateToolRequest) -> dict[str, Any]:
       URL of that origin, or ask the user to create another credential in the
       UI for this one. With a null `allowed_origin` no URL is allowed: ask the
       user to save it again in the UI.
+    - `recording_not_found` — a message's recording_id is not in this
+      organization; ask the user to upload/select a recording in the UI.
     - `destination_not_found` — a `transfer_agent` tool's `workflow_id` is
       not an agent in this organization; confirm the id with `list_workflows`.
     - `masked_secret_unmatched`: a header holds a masked value (`****1234`);
@@ -66,7 +68,13 @@ async def create_tool(request: CreateToolRequest) -> dict[str, Any]:
         return _error_result("validation_error", str(e))
 
     try:
-        tool = await create_tool_for_user(parsed_request, user, source="mcp")
+        operation = builder_mcp_operation.get()
+        tool = await create_tool_for_user(
+            parsed_request,
+            user,
+            source="mcp",
+            **({"operation_id": operation} if operation else {}),
+        )
     except ToolManagementError as e:
         return _error_result(e.error_code, e.message)
     except MaskedSecretUnmatched as e:

@@ -12,9 +12,6 @@ from sqlalchemy import text
 
 from api.db.models import OrganizationModel, UserModel
 from api.enums import CallType, WorkflowRunMode
-from api.services.configuration.ai_model_configuration import (
-    get_effective_ai_model_configuration_for_workflow,
-)
 from api.services.configuration.cascade import run_config_with_credentials
 from api.services.configuration.credential_refs import (
     REDACTED,
@@ -261,11 +258,10 @@ async def test_a_new_run_stores_references_and_every_reader_resolves_them(
     ):
         resolved = run_config_with_credentials(loaded)
         assert resolved["voicemail_detection"]["api_key"] == f"{CANARY}-vm"
-        # ai_model_configuration.py:85-106 compiles the frozen v2 override with its key.
-        effective = await get_effective_ai_model_configuration_for_workflow(
-            organization_id=org.id, workflow_configurations=resolved
+        # No code reads the retired v2 override any more; the rows that keep it still resolve it.
+        assert resolved["model_configuration_v2_override"] == _v2_override(
+            f"{CANARY}-v2"
         )
-        assert effective.llm.api_key == f"{CANARY}-v2"
 
 
 async def test_the_store_refuses_a_credential_value_in_a_run_row(db_session, org_user):

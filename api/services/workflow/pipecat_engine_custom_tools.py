@@ -12,7 +12,7 @@ import uuid
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from loguru import logger
-from pipecat.adapters.schemas.function_schema import FunctionSchema
+from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.frames.frames import FunctionCallResultProperties
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.utils.enums import EndTaskReason
@@ -29,6 +29,11 @@ from api.services.telephony.transfer_event_protocol import (
     TransferContext,
     TransferEvent,
     TransferEventType,
+)
+from api.services.workflow.tool_messages import (
+    first_start_message,
+    speech_source,
+    tool_messages,
 )
 from api.services.workflow.tools.calculator import get_calculator_tools, safe_calculator
 from api.services.workflow.tools.custom_tool import (
@@ -176,112 +181,33 @@ class CustomToolManager:
         self._engine = engine
         self._agent = agent or engine.active_agent
 
-    async def _play_config_message(
-        self, config: dict, *, append_to_context: bool = False
+    async def _play_tool_message(
+        self, definition: dict, *, append_to_context: bool = False
     ) -> SpeechPlayback | None:
-        """Queue configured text or audio, returning its playback operation."""
-        message_type = config.get("messageType", "none")
-        if message_type == "audio" and config.get("audioRecordingId"):
-            return await self._engine.queue_speech(
-                recording_pk=int(config["audioRecordingId"]),
-                append_to_context=append_to_context,
-            )
-        if message_type == "custom" and config.get("customMessage"):
-            return await self._engine.queue_speech(
-                config["customMessage"], append_to_context=append_to_context
-            )
-        return None
+        """Control tools retain their playback policy using the shared format."""
+        message = first_start_message(definition)
+        if message is None:
+            return None
+        return await self._engine.queue_speech(
+            **speech_source(message), append_to_context=append_to_context
+        )
 
     async def get_organization_id(self) -> Optional[int]:
         """Get the organization ID from the engine (shared cache)."""
         return await self._engine._get_organization_id()
 
     async def get_tool_schemas(
-        self,
-        tool_uuids: list[str],
-        mcp_tool_filters: Optional[dict[str, list[str]]] = None,
+        self, tool_uuids: list[str], mcp_tool_filters=None
     ) -> list[FunctionSchema]:
-        """Fetch custom tools and convert them to function schemas.
-
-        Args:
-            tool_uuids: List of tool UUIDs to fetch
-            mcp_tool_filters: Optional per-node filter mapping tool_uuid → list of
-                raw MCP tool names to expose. None (default) exposes all tools.
-                Empty dict or entry with [] suppresses all tools for that uuid.
-
-        Returns:
-            List of FunctionSchema objects for LLM
-        """
         organization_id = await self.get_organization_id()
         if not organization_id:
-            logger.warning("Cannot fetch custom tools: organization_id not available")
             return []
-
-        try:
-            tools = await db_client.get_tools_by_uuids(tool_uuids, organization_id)
-
-            schemas: list[FunctionSchema] = []
-            for tool in tools:
-                if tool.category == ToolCategory.CALCULATOR.value:
-                    # Built-in calculator: return pre-defined schemas
-                    for tool_def in get_calculator_tools():
-                        func = tool_def["function"]
-                        schemas.append(
-                            get_function_schema(
-                                func["name"],
-                                func["description"],
-                                properties=func["parameters"]["properties"],
-                                required=func["parameters"]["required"],
-                            )
-                        )
-                    continue
-
-                if tool.category == ToolCategory.MCP.value:
-                    session = self._agent.mcp_sessions.get(tool.tool_uuid)
-                    if session is None or not session.available:
-                        logger.warning(
-                            f"MCP tool '{tool.name}' ({tool.tool_uuid}) "
-                            f"unavailable; skipping"
-                        )
-                        continue
-                    allowed = (
-                        None
-                        if mcp_tool_filters is None
-                        else set(mcp_tool_filters.get(tool.tool_uuid, []))
-                    )
-                    schemas.extend(session.function_schemas(allowed))
-                    continue
-
-                try:
-                    # register_handlers skips a tool it cannot register; announcing
-                    # it would let the LLM call a function that has no handler.
-                    handler_timeout_secs(tool)
-                    raw_schema = tool_to_function_schema(tool)
-                except Exception as e:
-                    logger.error(f"Skipping tool '{tool.name}' ({tool.tool_uuid}): {e}")
-                    continue
-                function_name = raw_schema["function"]["name"]
-
-                # Convert to FunctionSchema object for compatibility with update_llm_context
-                func_schema = get_function_schema(
-                    function_name,
-                    raw_schema["function"]["description"],
-                    properties=raw_schema["function"]["parameters"].get(
-                        "properties", {}
-                    ),
-                    required=raw_schema["function"]["parameters"].get("required", []),
-                )
-                schemas.append(func_schema)
-
-            logger.debug(
-                f"Loaded {len(schemas)} custom tools for node: "
-                f"{[s.name for s in schemas]}"
-            )
-            return schemas
-
-        except Exception as e:
-            logger.error(f"Failed to fetch custom tools: {e}")
-            return []
+        return await load_tool_schemas(
+            organization_id,
+            tool_uuids,
+            mcp_sessions=self._agent.mcp_sessions,
+            mcp_tool_filters=mcp_tool_filters,
+        )
 
     async def register_handlers(
         self,
@@ -336,6 +262,8 @@ class CustomToolManager:
                                 self._agent.bind_tool(
                                     self._engine,
                                     self._create_mcp_handler(session, fs.name),
+                                    timeout_secs=session.call_timeout_secs,
+                                    messages=tool_messages(tool.definition),
                                 ),
                                 timeout_secs=session.call_timeout_secs,
                             )
@@ -361,7 +289,15 @@ class CustomToolManager:
                     }
                     self._agent.llm.register_function(
                         function_name,
-                        self._agent.bind_tool(self._engine, handler),
+                        self._agent.bind_tool(
+                            self._engine,
+                            handler,
+                            is_node_transition=is_node_transition,
+                            timeout_secs=timeout_secs,
+                            messages=tool_messages(tool.definition)
+                            if not is_node_transition
+                            else None,
+                        ),
                         timeout_secs=timeout_secs,
                         is_node_transition=is_node_transition,
                     )
@@ -447,25 +383,6 @@ class CustomToolManager:
             )
 
             try:
-                # Queue custom message before executing the API call
-                # Queue custom message (text or audio) before executing the API call
-                config = tool.definition.get("config", {}) if tool.definition else {}
-                custom_msg_type = config.get("customMessageType", "text")
-                custom_message = config.get("customMessage", "")
-                if custom_msg_type == "audio":
-                    recording_pk = config.get("customMessageRecordingId")
-                    if recording_pk and self._engine._fetch_recording_audio:
-                        logger.info(
-                            f"Playing audio message before HTTP tool: pk={recording_pk}"
-                        )
-                        await self._engine.queue_speech(
-                            recording_pk=int(recording_pk), mute_user=True
-                        )
-                elif custom_message:
-                    await self._engine.queue_text_message(
-                        custom_message, mute_user=True
-                    )
-
                 result = await execute_http_tool(
                     tool=tool,
                     arguments=function_call_params.arguments,
@@ -559,7 +476,7 @@ class CustomToolManager:
                     properties=properties,
                 )
 
-                speech = await self._play_config_message(config)
+                speech = await self._play_tool_message(tool.definition)
                 if speech is not None and speech.outcome not in (
                     PlaybackOutcome.FAILED,
                     PlaybackOutcome.SKIPPED,
@@ -631,11 +548,18 @@ class CustomToolManager:
                 )
                 return
 
-            announcement = config.get("message")
+            message = first_start_message(tool.definition)
+            announcement = message.text if message and message.type == "text" else None
             announcement = (
                 engine._format_prompt(str(announcement)) if announcement else None
             )
 
+            greeting_mode = config.get("greeting_mode", "start_greeting")
+            introduction = (
+                config.get("introduction")
+                if greeting_mode == "introduce_and_continue"
+                else None
+            )
             request = TransferRequest(
                 destination_workflow_id=workflow_id,
                 # The tool's own name is what the caller-facing recovery
@@ -643,7 +567,11 @@ class CustomToolManager:
                 destination_label=tool.name,
                 origin_visit_id=self._agent.visit_id,
                 announcement=announcement,
-                play_greeting=config.get("play_greeting", True),
+                greeting_mode=greeting_mode,
+                # Formatted like the announcement so template variables apply.
+                introduction=(
+                    engine._format_prompt(str(introduction)) if introduction else None
+                ),
             )
 
             if not engine.transfer_coordinator.accept(request):
@@ -818,7 +746,7 @@ class CustomToolManager:
                 if resolved_transfer.message:
                     speech = await self._engine.queue_speech(resolved_transfer.message)
                 else:
-                    speech = await self._play_config_message(config)
+                    speech = await self._play_tool_message(tool.definition)
 
                 if external_pbx_call:
                     transfer_disposition = (
@@ -1196,3 +1124,75 @@ class CustomToolManager:
             # Unknown action, treat as generic success
             logger.warning(f"Unknown transfer action: {action}, treating as success")
             await function_call_params.result_callback(result)
+
+
+async def load_tool_schemas(
+    organization_id: int,
+    tool_uuids: list[str],
+    *,
+    mcp_sessions=None,
+    mcp_tool_filters=None,
+) -> list[FunctionSchema]:
+    """Load organization-scoped tool declarations for runtime, preview and prewarm."""
+    try:
+        tools = await db_client.get_tools_by_uuids(tool_uuids, organization_id)
+
+        schemas: list[FunctionSchema] = []
+        for tool in tools:
+            if tool.category == ToolCategory.CALCULATOR.value:
+                # Built-in calculator: return pre-defined schemas
+                for tool_def in get_calculator_tools():
+                    func = tool_def["function"]
+                    schemas.append(
+                        get_function_schema(
+                            func["name"],
+                            func["description"],
+                            properties=func["parameters"]["properties"],
+                            required=func["parameters"]["required"],
+                        )
+                    )
+                continue
+
+            if tool.category == ToolCategory.MCP.value:
+                session = (mcp_sessions or {}).get(tool.tool_uuid)
+                if session is None or not session.available:
+                    logger.warning(
+                        f"MCP tool '{tool.name}' ({tool.tool_uuid}) "
+                        f"unavailable; skipping"
+                    )
+                    continue
+                allowed = (
+                    None
+                    if mcp_tool_filters is None
+                    else set(mcp_tool_filters.get(tool.tool_uuid, []))
+                )
+                schemas.extend(session.function_schemas(allowed))
+                continue
+
+            try:
+                # register_handlers skips a tool it cannot register; announcing
+                # it would let the LLM call a function that has no handler.
+                handler_timeout_secs(tool)
+                raw_schema = tool_to_function_schema(tool)
+            except Exception as e:
+                logger.error(f"Skipping tool '{tool.name}' ({tool.tool_uuid}): {e}")
+                continue
+            function_name = raw_schema["function"]["name"]
+
+            # Convert to FunctionSchema object for compatibility with update_llm_context
+            func_schema = get_function_schema(
+                function_name,
+                raw_schema["function"]["description"],
+                properties=raw_schema["function"]["parameters"].get("properties", {}),
+                required=raw_schema["function"]["parameters"].get("required", []),
+            )
+            schemas.append(func_schema)
+
+        logger.debug(
+            f"Loaded {len(schemas)} custom tools for node: {[s.name for s in schemas]}"
+        )
+        return schemas
+
+    except Exception as e:
+        logger.error(f"Failed to fetch custom tools: {e}")
+        return []

@@ -1,10 +1,12 @@
 import type {
     AmbientNoiseConfigurationDefaults,
     CallDispositionOption as GeneratedCallDispositionOption,
-    OrganizationAiModelConfigurationV2,
+    ModelConfigurationOverride,
+    PromptVariablesConfiguration,
     WorkflowConfigurationDefaults as GeneratedWorkflowConfigurationDefaults,
-    WorkflowEffectiveConfigurationResponse,
 } from "@/client/types.gen";
+
+export type WorkflowConfigurationDefaults = GeneratedWorkflowConfigurationDefaults;
 
 export type AmbientNoiseConfiguration = Omit<
     AmbientNoiseConfigurationDefaults,
@@ -19,13 +21,13 @@ export type AmbientNoiseConfiguration = Omit<
 
 export type TurnStopStrategy = NonNullable<GeneratedWorkflowConfigurationDefaults["turn_stop_strategy"]>;
 export type TurnStartStrategy = NonNullable<GeneratedWorkflowConfigurationDefaults["turn_start_strategy"]>;
-export const DEFAULT_TURN_START_STRATEGY: TurnStartStrategy = 'default';
-export const DEFAULT_TURN_START_MIN_WORDS = 3; // fork default (Alexis), not upstream #832's 2
+export const DEFAULT_TURN_START_STRATEGY: TurnStartStrategy = 'min_words';
+export const DEFAULT_TURN_START_MIN_WORDS = 2;
 
 // "provisional_vad" was retired. Definitions saved before then still carry it,
-// so map it onto the option the backend now resolves such a value to ("default",
-// VOZ-BUG-18), rather than handing the select a value it has no entry for.
-export function coerceTurnStartStrategy(value: string): TurnStartStrategy {
+// so map it onto the option the backend now resolves such a value to, rather
+// than handing the select a value it has no entry for.
+function coerceTurnStartStrategy(value: string): TurnStartStrategy {
     return TURN_START_STRATEGY_OPTIONS.some(o => o.value === value)
         ? (value as TurnStartStrategy)
         : DEFAULT_TURN_START_STRATEGY;
@@ -96,36 +98,6 @@ export const DEFAULT_TRANSCRIPT_CONFIGURATION: TranscriptConfiguration = {
     include_end_timestamps: false,
 };
 
-export interface ModelOverrides {
-    llm?: {
-        provider?: string;
-        model?: string;
-        api_key?: string;
-        [key: string]: unknown;
-    };
-    tts?: {
-        provider?: string;
-        model?: string;
-        voice?: string;
-        api_key?: string;
-        [key: string]: unknown;
-    };
-    stt?: {
-        provider?: string;
-        model?: string;
-        api_key?: string;
-        [key: string]: unknown;
-    };
-    realtime?: {
-        provider?: string;
-        model?: string;
-        voice?: string;
-        api_key?: string;
-        [key: string]: unknown;
-    };
-    is_realtime?: boolean;
-}
-
 type WorkflowConfigurationBase = Omit<
     GeneratedWorkflowConfigurationDefaults,
     | "ambient_noise_configuration"
@@ -142,10 +114,7 @@ type WorkflowConfigurationBase = Omit<
     | "text_chat_inactivity_timeout_seconds"
     | "external_pbx_field_mappings"
     | "external_pbx_lead_headers"
-    | "voicemail_detection"
-    | "transcript_configuration"
-    | "model_overrides"
-    | "model_configuration_v2_override"
+    | "prompt_variables"
 >;
 
 export type WorkflowConfigurations = WorkflowConfigurationBase & {
@@ -161,37 +130,106 @@ export type WorkflowConfigurations = WorkflowConfigurationBase & {
     transcript_configuration: TranscriptConfiguration;
     context_compaction_enabled: boolean;  // Summarize context on node transitions to remove stale tool calls
     tts_cache_enabled: boolean;
+    prompt_variables?: PromptVariablesConfiguration;
     call_dispositions: CallDispositionOption[];  // Allowed terminal business outcomes
     text_chat_inactivity_timeout_seconds?: number;  // End inactive text chats after this many seconds
     external_pbx_field_mappings: ExternalPBXFieldMapping[];
     external_pbx_lead_headers: string[];  // Extra lead fields to capture from the inbound INVITE
-    model_overrides?: ModelOverrides;  // Per-workflow model configuration overrides
-    model_configuration_v2_override?: OrganizationAiModelConfigurationV2;  // Full v2 model configuration override
+    model_configuration_override?: ModelConfigurationOverride | null;  // Catalog binding; absent means inherit the organization default
     [key: string]: unknown;  // Allow additional properties for future configurations
 };
 
-export type SparseWorkflowConfigurations = Record<string, unknown>;
+const FALLBACK_WORKFLOW_CONFIGURATIONS: WorkflowConfigurations = {
+    ambient_noise_configuration: {
+        enabled: false,
+        volume: 0.3
+    },
+    max_call_duration: 300,
+    max_user_idle_timeout: 10,  // 10 seconds
+    smart_turn_stop_secs: 2,  // 2 seconds
+    turn_start_strategy: DEFAULT_TURN_START_STRATEGY,
+    turn_start_min_words: DEFAULT_TURN_START_MIN_WORDS,
+    turn_stop_strategy: 'transcription',  // Default to transcription-based detection
+    dictionary: '',
+    transcript_configuration: DEFAULT_TRANSCRIPT_CONFIGURATION,
+    context_compaction_enabled: false,
+    tts_cache_enabled: false,
+    call_dispositions: [],
+    external_pbx_field_mappings: [],
+    external_pbx_lead_headers: [],
+};
 
-export interface WorkflowConfigurationState {
-    effective: WorkflowConfigurations;        // materialised, what runs
-    own: SparseWorkflowConfigurations;        // exactly what the workflow stores (masked secrets)
-    base: WorkflowConfigurations;             // schema <- organization: what an absent leaf inherits
-    warnings: string[];
-}
-
-/**
- * The API resolves schema <- organization <- workflow (cascade.py) and returns
- * the three layers; the UI never merges. `effective` and `base` are
- * materialised documents, so the cast mirrors the one the editor already made
- * on `WorkflowResponse.workflow_configurations`.
- */
 export function resolveWorkflowConfigurations(
-    response: WorkflowEffectiveConfigurationResponse,
-): WorkflowConfigurationState {
+    configurations?: Partial<WorkflowConfigurations> | null,
+    defaults?: WorkflowConfigurationDefaults | null,
+): WorkflowConfigurations {
     return {
-        effective: response.effective as WorkflowConfigurations,
-        own: response.own ?? {},
-        base: response.base as WorkflowConfigurations,
-        warnings: response.warnings ?? [],
+        ...FALLBACK_WORKFLOW_CONFIGURATIONS,
+        ...defaults,
+        ...configurations,
+        ambient_noise_configuration: {
+            ...FALLBACK_WORKFLOW_CONFIGURATIONS.ambient_noise_configuration,
+            ...defaults?.ambient_noise_configuration,
+            ...configurations?.ambient_noise_configuration,
+        },
+        max_call_duration:
+            configurations?.max_call_duration
+            ?? defaults?.max_call_duration
+            ?? FALLBACK_WORKFLOW_CONFIGURATIONS.max_call_duration,
+        max_user_idle_timeout:
+            configurations?.max_user_idle_timeout
+            ?? defaults?.max_user_idle_timeout
+            ?? FALLBACK_WORKFLOW_CONFIGURATIONS.max_user_idle_timeout,
+        smart_turn_stop_secs:
+            configurations?.smart_turn_stop_secs
+            ?? defaults?.smart_turn_stop_secs
+            ?? FALLBACK_WORKFLOW_CONFIGURATIONS.smart_turn_stop_secs,
+        turn_start_strategy: coerceTurnStartStrategy(
+            configurations?.turn_start_strategy
+            ?? defaults?.turn_start_strategy
+            ?? FALLBACK_WORKFLOW_CONFIGURATIONS.turn_start_strategy,
+        ),
+        turn_start_min_words:
+            configurations?.turn_start_min_words
+            ?? defaults?.turn_start_min_words
+            ?? FALLBACK_WORKFLOW_CONFIGURATIONS.turn_start_min_words,
+        turn_stop_strategy:
+            configurations?.turn_stop_strategy
+            ?? defaults?.turn_stop_strategy
+            ?? FALLBACK_WORKFLOW_CONFIGURATIONS.turn_stop_strategy,
+        dictionary:
+            configurations?.dictionary
+            ?? defaults?.dictionary
+            ?? FALLBACK_WORKFLOW_CONFIGURATIONS.dictionary,
+        context_compaction_enabled:
+            configurations?.context_compaction_enabled
+            ?? defaults?.context_compaction_enabled
+            ?? FALLBACK_WORKFLOW_CONFIGURATIONS.context_compaction_enabled,
+        tts_cache_enabled:
+            configurations?.tts_cache_enabled
+            ?? defaults?.tts_cache_enabled
+            ?? FALLBACK_WORKFLOW_CONFIGURATIONS.tts_cache_enabled,
+        call_dispositions:
+            configurations?.call_dispositions
+            ?? defaults?.call_dispositions
+            ?? FALLBACK_WORKFLOW_CONFIGURATIONS.call_dispositions,
+        text_chat_inactivity_timeout_seconds:
+            configurations?.text_chat_inactivity_timeout_seconds
+            ?? defaults?.text_chat_inactivity_timeout_seconds,
+        external_pbx_field_mappings:
+            configurations?.external_pbx_field_mappings
+            ?? defaults?.external_pbx_field_mappings
+            ?? FALLBACK_WORKFLOW_CONFIGURATIONS.external_pbx_field_mappings,
+        external_pbx_lead_headers:
+            configurations?.external_pbx_lead_headers
+            // Cast until `npm run generate-client` runs against a backend
+            // carrying this field; the generated defaults type predates it.
+            ?? (defaults?.external_pbx_lead_headers as string[] | undefined)
+            ?? FALLBACK_WORKFLOW_CONFIGURATIONS.external_pbx_lead_headers,
+        transcript_configuration: {
+            ...DEFAULT_TRANSCRIPT_CONFIGURATION,
+            ...(defaults?.transcript_configuration as Partial<TranscriptConfiguration> | undefined),
+            ...(configurations?.transcript_configuration as Partial<TranscriptConfiguration> | undefined),
+        },
     };
 }

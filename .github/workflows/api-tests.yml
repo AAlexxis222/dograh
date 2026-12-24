@@ -6,6 +6,7 @@ on:
     branches: [main, feat/foundations-base]
     paths:
       - "api/**"
+      - "pipecat" # Gitlink-only upgrades must run the worker contract checks.
       - "pipecat/**"
       # A submodule bump changes only the gitlink `pipecat` (and maybe .gitmodules), which "pipecat/**" does not match.
       - "pipecat"

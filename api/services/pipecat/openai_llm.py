@@ -27,6 +27,7 @@ from api.services.pipecat.openai_efforts import (
     wire_params,
 )
 from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
+from api.services.pipecat.openai_spoken_tool_calls import OpenAISpokenToolCallMixin
 from api.services.pipecat.service_tuning import (
     EMPTY_PLAN,
     TuningPlan,
@@ -34,7 +35,7 @@ from api.services.pipecat.service_tuning import (
     warn_dropped,
 )
 from pipecat.services.openai.base_llm import OpenAILLMSettings
-from pipecat.services.openai.llm import OpenAILLMService
+from pipecat.services.openai.llm import OpenAILLMService as BaseOpenAILLMService
 from pipecat.services.openai.responses.llm import OpenAIResponsesReasoningConfig
 
 # Wires that speak chat/completions to OpenAI's own models through an
@@ -52,6 +53,11 @@ _API_LABELS = {"chat_completions": "chat/completions", "responses": "the Respons
 # Declared on ``OpenAILLMSettings`` but never read by the Responses service
 # (responses/llm.py:378-390 sends only temperature, top_p and the cap).
 _RESPONSES_UNREAD = frozenset({"frequency_penalty", "presence_penalty", "seed"})
+
+
+# Defined here and not in the factory, which imports this module.
+class OpenAILLMService(OpenAISpokenToolCallMixin, BaseOpenAILLMService):
+    """OpenAI streaming service with spoken-tool recovery."""
 
 
 def _api(plan: TuningPlan) -> str:
@@ -171,31 +177,40 @@ def _translate(plan: TuningPlan, model: str, api: str, wire: dict) -> TuningPlan
     return replace(plan, settings=settings)
 
 
-def _chat_base(model: str) -> dict[str, Any]:
-    """Base settings for a chat/completions wire that defaults temperature:
-    today's ``temperature: 0.1`` where the matrix lets it travel; a reasoning
-    model rejects the field with any effort but ``none``, so the default
-    would start the run and fail every turn (§1.2)."""
+def _chat_base(model: str, temperature: float | None) -> dict[str, Any]:
+    """Base settings for a chat/completions wire: the configured temperature
+    where the matrix lets one travel; a reasoning model rejects the field with
+    any effort but ``none``, so it would start the run and fail every turn
+    (§1.2)."""
     wire = wire_params(model=model, requested_effort=None, api="chat_completions")
-    return {"model": model, **_temperature_of(wire)}
+    return {"model": model, **_temperature_of(wire, temperature)}
 
 
-def _temperature_of(wire: Mapping[str, Any]) -> dict[str, Any]:
-    return {"temperature": wire["temperature"]} if "temperature" in wire else {}
+def _temperature_of(
+    wire: Mapping[str, Any], temperature: float | None
+) -> dict[str, Any]:
+    """The matrix says whether a temperature travels, the configuration which
+    one; ``None`` leaves the field out."""
+    if temperature is None or "temperature" not in wire:
+        return {}
+    return {"temperature": temperature}
 
 
 @http_refusals
-def openai_chat_inputs(model: str, plan: TuningPlan) -> tuple[TuningPlan, dict]:
+def openai_chat_inputs(
+    model: str, plan: TuningPlan, temperature: float | None = None
+) -> tuple[TuningPlan, dict]:
     """The translated plan and the base settings for an OpenAI-model wire
     that builds its own chat/completions service (``OPENAI_CHAT_WIRES``)."""
     api = _api(plan)
     plan = _translate(plan, model, api, _wire(model, api, plan.options))
-    return plan, _chat_base(model)
+    return plan, _chat_base(model, temperature)
 
 
-def _responses_llm(api_key, model: str, wire: dict, plan: TuningPlan, kwargs: dict):
+def _responses_llm(
+    api_key, model: str, wire: dict, plan: TuningPlan, base: dict, kwargs: dict
+):
     """The Responses service with every matrix knob declared (VOZ-BUG-03)."""
-    base: dict[str, Any] = {"model": model, **_temperature_of(wire)}
     if "reasoning" in wire:
         base["reasoning"] = OpenAIResponsesReasoningConfig(**wire["reasoning"])
     settings = build_settings(DograhOpenAIResponsesLLMService.Settings, base, plan)
@@ -206,13 +221,21 @@ def _responses_llm(api_key, model: str, wire: dict, plan: TuningPlan, kwargs: di
 
 @http_refusals
 def build_openai_llm(
-    provider: str, model: str, api_key, plan: TuningPlan, kwargs: dict
+    provider: str,
+    model: str,
+    api_key,
+    plan: TuningPlan,
+    kwargs: dict,
+    *,
+    temperature: float | None,
 ):
     """The OpenAI/Atlas Cloud LLM, every impact knob declared from the effort
     matrix (spec §5.4, VOZ-AC-B1-47). The api and the matrix params are
     resolved once and shared by the plan translation and the build.
     ``extra`` is REGISTRY_OWNED, so the matrix keys are only ever reachable
-    through ``options``, never through ``from_mapping``'s overflow."""
+    through ``options``, never through ``from_mapping``'s overflow.
+    ``kwargs`` go to the constructor of either service; ``temperature`` is the
+    configured one, already within the provider's limits."""
     api = _api(plan)
     options = plan.options
     if not reasons(model):
@@ -227,8 +250,9 @@ def build_openai_llm(
         options = {k: v for k, v in options.items() if k not in dropped}
     wire = _wire(model, api, options)
     plan = _translate(plan, model, api, wire)
+    base = {"model": model, **_temperature_of(wire, temperature)}
     if api == "responses":
-        return _responses_llm(api_key, model, wire, plan, kwargs)
+        return _responses_llm(api_key, model, wire, plan, base, kwargs)
     # The service_tuning row reaches the LLM that carries the workflow's
     # tools; tool-less builds (voicemail classifier, extraction, QA) get no
     # row unless their scope opts in, so they are not refused here. Only
@@ -236,8 +260,6 @@ def build_openai_llm(
     # other wires (Atlas Cloud included) keep today's per-turn behaviour.
     if provider == ServiceProviders.OPENAI.value and plan != EMPTY_PLAN:
         refuse_tools_by_chat(model, wire.get("reasoning_effort"))
-    settings = build_settings(
-        OpenAILLMSettings, {"model": model, **_temperature_of(wire)}, plan
-    )
+    settings = build_settings(OpenAILLMSettings, base, plan)
     settings.extra.update({k: v for k, v in wire.items() if k != "temperature"})
     return OpenAILLMService(api_key=api_key, settings=settings, **kwargs)

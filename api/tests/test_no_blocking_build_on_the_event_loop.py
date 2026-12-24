@@ -27,7 +27,17 @@ _SEED = frozenset(
     }
 )
 # The calls that may receive a member as an argument: they run it off the loop, or resolve its hosts off the loop.
-_RUNNERS = frozenset({"build_resolving_service_hosts", "to_thread", "run_in_executor"})
+_RUNNERS = frozenset(
+    {
+        "build_resolving_service_hosts",
+        "to_thread",
+        "run_in_executor",
+        "run_in_threadpool",
+    }
+)
+# (receiver, method) calls that share a member's name and are another class's method: a call-event sink's own async
+# ``validate_connection`` is not the configuration validator's.
+_OTHER_RECEIVERS = frozenset({("sink", "validate_connection")})
 _NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
@@ -37,6 +47,13 @@ def _name(node: ast.AST) -> str | None:
     if isinstance(node, ast.Attribute):
         return node.attr
     return None
+
+
+def _is_other_receiver(func: ast.AST) -> bool:
+    return (
+        isinstance(func, ast.Attribute)
+        and (_name(func.value), func.attr) in _OTHER_RECEIVERS
+    )
 
 
 def _own_nodes(function):
@@ -94,6 +111,8 @@ def _violations(functions, members):
             continue
         for node in _own_nodes(function):
             if not isinstance(node, ast.Call):
+                continue
+            if _is_other_receiver(node.func):
                 continue
             called = _name(node.func)
             if called in members:

@@ -215,7 +215,8 @@ web:
   # headroom for the initial delay + SIGTERM handling) or the kubelet SIGKILLs
   # mid-drain. Rendered: the ceiling plus the drain margin.
   drainMaxWaitSeconds: 1260
-  # Seconds kept after the drain window for SIGTERM handling / uvicorn shutdown.
+  # Seconds kept after the drain window for text-chat finalization, SIGTERM
+  # handling and uvicorn shutdown.
   # Only the render guard in templates/web-deployment.yaml reads it.
   sigtermHeadroomSeconds: 60
 

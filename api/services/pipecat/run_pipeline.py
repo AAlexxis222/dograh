@@ -11,7 +11,10 @@ from api.db import db_client
 from api.enums import WorkflowRunMode
 from api.errors.failure import mark_failure_reported, url_origin
 from api.errors.masked_secret import MaskedSecretUnmatched
-from api.schemas.answer_supervisor import resolve_answer_supervisor_config
+from api.schemas.answer_supervisor import (
+    resolve_answer_supervisor_config,
+    resolve_listening_window_ms,
+)
 from api.schemas.turn_configuration import (
     DEFAULT_HYBRID_HOLD_MS,
     DEFAULT_HYBRID_WAIT_MS,
@@ -24,6 +27,7 @@ from api.schemas.workflow_configurations import (
     DEFAULT_SMART_TURN_STOP_SECS,
     DEFAULT_TURN_START_MIN_WORDS,
     DEFAULT_TURN_START_STRATEGY,
+    PromptVariablesConfiguration,
     WorkflowConfigurationDefaults,
 )
 from api.services.call_concurrency import call_concurrency
@@ -47,6 +51,7 @@ from api.services.pipecat.agent_runtime_factory import (
 )
 from api.services.pipecat.audio_config import AudioConfig, create_audio_config
 from api.services.pipecat.audio_mixer import scope_ambient_noise_to_org
+from api.services.pipecat.call_opening import OpeningInputGate
 from api.services.pipecat.event_handlers import (
     register_audio_data_handler,
     register_event_handlers,
@@ -59,7 +64,7 @@ from api.services.pipecat.pipeline_builder import (
     create_pipeline_task,
 )
 from api.services.pipecat.pipeline_metrics_aggregator import PipelineMetricsAggregator
-from api.services.pipecat.pre_call_fetch import execute_pre_call_fetch
+from api.services.pipecat.pre_call_fetch import execute_pre_call_fetch_result
 from api.services.pipecat.processors.answer_supervisor import AnswerSupervisor
 from api.services.pipecat.realtime_feedback_events import (
     build_node_transition_event,
@@ -72,13 +77,12 @@ from api.services.pipecat.recording_audio_cache import (
     create_recording_audio_fetcher,
     warm_recording_cache,
 )
-from api.services.pipecat.recording_router_processor import RecordingRouterProcessor
 from api.services.pipecat.service_factory import (
     create_llm_service,
     create_llm_service_from_provider,
     create_realtime_llm_service,
     create_stt_service,
-    create_tts_service,
+    get_llm_runtime_configuration,
     stt_uses_external_turns,
 )
 from api.services.pipecat.service_tuning import (
@@ -123,7 +127,6 @@ from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.turns.user_mute import (
     CallbackUserMuteStrategy,
     FunctionCallUserMuteStrategy,
-    MuteUntilFirstBotCompleteUserMuteStrategy,
 )
 from pipecat.turns.user_start import (
     ExternalUserTurnStartStrategy,
@@ -169,6 +172,8 @@ def _create_answer_supervisor(
     )
     if config is None:
         return None
+    if not config.enabled:
+        return AnswerSupervisor(config, context=context)
     # Private inference uses its own service and fixed subtype instructions.
     if voicemail_config.get("use_workflow_llm", True):
         classifier_llm = create_llm_service(
@@ -194,13 +199,23 @@ def _create_answer_supervisor(
     return AnswerSupervisor(config, context=context, classify=classifier.classify)
 
 
+def _create_opening_input_gate(start_node, audio_buffer):
+    # The downstream aggregator cannot detect speech while this gate retains
+    # realtime audio. Cascade calls keep aggregation live behind an inference gate.
+    window_ms = resolve_listening_window_ms(start_node)
+    return OpeningInputGate(
+        capture_audio=audio_buffer.capture_opening_audio,
+        vad=SileroVADAnalyzer(params=VADParams(stop_secs=0.2))
+        if window_ms > 0
+        else None,
+    )
+
+
 def _create_user_mute_strategies(engine, answer_supervisor):
     strategies = [
         FunctionCallUserMuteStrategy(),
         CallbackUserMuteStrategy(should_mute_callback=engine.should_mute_user),
     ]
-    if answer_supervisor is None and getattr(engine, "_is_realtime", False):
-        strategies.insert(0, MuteUntilFirstBotCompleteUserMuteStrategy())
     return strategies
 
 
@@ -404,26 +419,36 @@ def _create_realtime_user_turn_config(provider: str, model: str | None = None):
 
 
 async def _resolve_run_model_configuration(
-    workflow_run_id: int, organization_id: int | None, run_configs: dict
+    workflow_run_id: int,
+    organization_id: int | None,
+    run_configs: dict,
+    workflow_run,
 ):
-    """The run's model overrides resolved onto the live organization configuration.
+    """The model setup pinned on the run, with the current credentials of its connections.
 
-    The run-start check resolved them already; an organization edit since then can make this resolve refuse a moved
-    destination (VOZ-AC-B0-31). The run then ends by name before any service is built, and the refusal propagates
-    as before. Its text names the code, reason and field, never a value or a URL."""
+    The run-start check resolved it already; a catalog edit since then can make this resolve refuse a moved
+    destination, a deleted connection or an invalid snapshot (VOZ-AC-B0-31). The run then ends by name before any
+    service is built, and the refusal propagates as before. Its text names the code and the reason, never a value or
+    a URL. Any other failure (the database) propagates without marking the run."""
     # Imported here so tests can patch it on its source module.
-    from api.services.configuration.ai_model_configuration import (
-        get_effective_ai_model_configuration_for_workflow,
+    from api.services.configuration.run_model_configuration import (
+        get_effective_ai_model_configuration_for_run,
     )
 
     try:
-        return await get_effective_ai_model_configuration_for_workflow(
+        return await get_effective_ai_model_configuration_for_run(
             organization_id=organization_id,
             workflow_configurations=run_configs,
+            workflow_run=workflow_run,
         )
     except MaskedSecretUnmatched as e:
         await mark_workflow_run_failed(
             workflow_run_id, f"{e.code}: {e.reason} ({e.where})"
+        )
+        raise
+    except HTTPException as e:
+        await mark_workflow_run_failed(
+            workflow_run_id, f"invalid_model_configuration: {e.detail}"
         )
         raise
 
@@ -515,6 +540,19 @@ async def _run_pipeline_telephony_impl(
     if workflow_run.workflow_id != workflow_id:
         raise HTTPException(status_code=400, detail="workflow_run_workflow_mismatch")
 
+    # Marked here, once the stream has started, rather than when the socket
+    # connects: some carriers open the socket while the callee is still
+    # ringing, and the status callback reads 'initialized' as "the pipeline
+    # never started" when deciding whether an unanswered call needs its
+    # post-call integrations. A lost claim still runs the pipeline: a stream
+    # only starts on answer, so a terminal run here is an answered call whose
+    # hangup callback won the race, and pipeline finalization is what records
+    # its outcome and fires its webhooks.
+    if await db_client.mark_workflow_run_running(workflow_run_id, organization_id):
+        logger.info(
+            f"[run {workflow_run_id}] Set workflow run state to 'running' for {provider_name} provider"
+        )
+
     telephony_configuration_id = None
     if workflow_run.initial_context:
         telephony_configuration_id = workflow_run.initial_context.get(
@@ -533,7 +571,7 @@ async def _run_pipeline_telephony_impl(
         run_configs.get("ambient_noise_configuration"), workflow.organization_id
     )
     user_config = await _resolve_run_model_configuration(
-        workflow_run_id, workflow.organization_id, run_configs
+        workflow_run_id, workflow.organization_id, run_configs, workflow_run
     )
     is_realtime = bool(user_config.is_realtime and user_config.realtime is not None)
 
@@ -647,7 +685,10 @@ async def _run_pipeline_smallwebrtc_impl(
         workflow.organization_id if workflow else None,
     )
     user_config = await _resolve_run_model_configuration(
-        workflow_run_id, workflow.organization_id if workflow else None, run_configs
+        workflow_run_id,
+        workflow.organization_id if workflow else None,
+        run_configs,
+        workflow_run,
     )
     is_realtime = bool(user_config.is_realtime and user_config.realtime is not None)
 
@@ -753,13 +794,12 @@ async def _run_pipeline_impl(
     if workflow_run.is_completed:
         raise HTTPException(status_code=400, detail="Workflow run already completed")
 
-    merged_call_context_vars = dict(workflow_run.initial_context or {})
-    # If there is some extra call_context_vars, fold them in. Persistence
-    # happens once below, after runtime_configuration is also resolved.
-    if call_context_vars:
-        merged_call_context_vars = merge_external_initial_context(
-            merged_call_context_vars, call_context_vars
-        )
+    # The start request's variables win over what the run was created with;
+    # the pre-call fetch, applied once the caller is connected, wins over both.
+    merged_call_context_vars = {
+        **(workflow_run.initial_context or {}),
+        **merge_external_initial_context({}, call_context_vars),
+    }
 
     # Use the actual run ID even if persisted context contains a stale value.
     merged_call_context_vars["workflow_run_id"] = workflow_run_id
@@ -812,7 +852,7 @@ async def _run_pipeline_impl(
     # when the caller already resolved it).
     if resolved_user_config is None:
         user_config = await _resolve_run_model_configuration(
-            workflow_run_id, workflow.organization_id, run_configs
+            workflow_run_id, workflow.organization_id, run_configs, workflow_run
         )
     else:
         user_config = resolved_user_config
@@ -828,136 +868,9 @@ async def _run_pipeline_impl(
         call_dispositions
     )
 
-    from api.services.managed_model_services import (
-        MPS_CORRELATION_ID_CONTEXT_KEY,
-        ensure_mps_correlation_id,
-    )
-
-    mps_correlation_id = await ensure_mps_correlation_id(
-        ai_model_config=user_config,
-        workflow_run_id=workflow_run_id,
-        initial_context=merged_call_context_vars,
-    )
-    if mps_correlation_id:
-        merged_call_context_vars[MPS_CORRELATION_ID_CONTEXT_KEY] = mps_correlation_id
-
-    # Detect realtime mode (speech-to-speech services like OpenAI Realtime, Gemini Live)
-    is_realtime = user_config.is_realtime and user_config.realtime is not None
-
-    # Create services based on user configuration
-    service_tuning = run_configs.get("service_tuning")
-    if is_realtime:
-        llm = await build_resolving_service_hosts(
-            create_realtime_llm_service,
-            user_config,
-            audio_config,
-            tuning=service_tuning,
-        )
-        stt = None
-        tts = None
-        # Realtime services don't implement run_inference, so create a
-        # separate text LLM for variable extraction and other out-of-band
-        # inference calls.
-        inference_llm = await build_resolving_service_hosts(
-            create_llm_service,
-            user_config,
-            correlation_id=mps_correlation_id,
-            tuning=service_tuning,
-            role="inference",
-        )
-    else:
-        stt = await build_resolving_service_hosts(
-            create_stt_service,
-            user_config,
-            audio_config,
-            keyterms=keyterms,
-            correlation_id=mps_correlation_id,
-            tuning=service_tuning,
-        )
-        tts = await build_resolving_service_hosts(
-            create_tts_service,
-            user_config,
-            audio_config,
-            correlation_id=mps_correlation_id,
-            organization_id=workflow.organization_id,
-            tts_cache_enabled=run_configs.get("tts_cache_enabled") is True,
-            tuning=service_tuning,
-        )
-        llm = await build_resolving_service_hosts(
-            create_llm_service,
-            user_config,
-            correlation_id=mps_correlation_id,
-            tuning=service_tuning,
-        )
-        inference_llm = None
-
-    # Variable and disposition extraction may share this out-of-band LLM. A
-    # shared conversation LLM cannot carry an extraction usage_context without
-    # also tagging normal conversation or context-summarization requests.
-    #
-    # Sharing is only safe when the instance on offer was tuned exactly as
-    # extraction would be: otherwise the shared instance either leaks its knobs
-    # into extraction or denies extraction the ones scope.extraction granted.
-    # The instance on offer is the realtime path's inference LLM (the realtime
-    # service itself reads the separate "realtime" kind) or the conversation LLM.
-    shared_role = "inference" if is_realtime else "conversation"
-    shares_existing_llm = llm_tuning_applies(
-        service_tuning, shared_role
-    ) == llm_tuning_applies(service_tuning, "extraction")
-    if (
-        needs_extraction_llm
-        and user_config.llm.provider == ServiceProviders.DOGRAH.value
-    ):
-        variable_extraction_llm = await build_resolving_service_hosts(
-            create_llm_service,
-            user_config,
-            correlation_id=mps_correlation_id,
-            usage_context="variable_extraction",
-            tuning=service_tuning,
-            role="extraction",
-        )
-    elif needs_extraction_llm and not shares_existing_llm:
-        variable_extraction_llm = await build_resolving_service_hosts(
-            create_llm_service,
-            user_config,
-            correlation_id=mps_correlation_id,
-            tuning=service_tuning,
-            role="extraction",
-        )
-    else:
-        variable_extraction_llm = inference_llm or llm
-
-    # Stamp the providers/models actually resolved for this run onto
-    # initial_context so they're available for post-call analytics
-    # (model_overrides may have shifted them away from the org-level
-    # user_config).
-    if is_realtime:
-        # llm_* refers to the side-channel text LLM (variable extraction,
-        # voicemail detection); realtime_* is the speech-to-speech service.
-        runtime_configuration = {
-            "realtime_provider": user_config.realtime.provider,
-            "realtime_model": user_config.realtime.model,
-            "llm_provider": user_config.llm.provider,
-            "llm_model": user_config.llm.model,
-        }
-    else:
-        runtime_configuration = {
-            "stt_provider": user_config.stt.provider,
-            "stt_model": user_config.stt.model,
-            "tts_provider": user_config.tts.provider,
-            "tts_model": user_config.tts.model,
-            "llm_provider": user_config.llm.provider,
-            "llm_model": user_config.llm.model,
-        }
-    merged_call_context_vars = {
-        **merged_call_context_vars,
-        "runtime_configuration": runtime_configuration,
-    }
-    await db_client.update_workflow_run(
-        workflow_run_id, initial_context=merged_call_context_vars
-    )
-
-    # Pre-call fetch: fire early so it runs concurrently with remaining setup
+    # Pre-call fetch: started before anything else is built so it overlaps the
+    # rest of setup. The caller hears a ringer if it is still pending once the
+    # pipeline is up, and the first agent is built from its result.
     pre_call_fetch_task = None
     start_node = workflow_graph.nodes.get(workflow_graph.start_node_id)
     call_direction = getattr(workflow_run, "call_type", None)
@@ -975,14 +888,98 @@ async def _run_pipeline_impl(
             f"firing request to {url_origin(start_node.pre_call_fetch_url)}"
         )
         pre_call_fetch_task = asyncio.create_task(
-            execute_pre_call_fetch(
+            execute_pre_call_fetch_result(
                 url=start_node.pre_call_fetch_url,
                 credential_uuid=start_node.pre_call_fetch_credential_uuid,
                 call_context_vars=merged_call_context_vars,
                 workflow_id=workflow_id,
+                workflow_run_id=workflow_run_id,
                 organization_id=workflow.organization_id,
             )
         )
+
+    from api.services.managed_model_services import (
+        MPS_CORRELATION_ID_CONTEXT_KEY,
+        ensure_mps_correlation_id,
+    )
+
+    mps_correlation_id = await ensure_mps_correlation_id(
+        ai_model_config=user_config,
+        workflow_run_id=workflow_run_id,
+        initial_context=merged_call_context_vars,
+    )
+    if mps_correlation_id:
+        merged_call_context_vars[MPS_CORRELATION_ID_CONTEXT_KEY] = mps_correlation_id
+
+    # Detect realtime mode (speech-to-speech services like OpenAI Realtime, Gemini Live)
+    is_realtime = user_config.is_realtime and user_config.realtime is not None
+
+    # Only call-scoped services are built here. A cascade call's first agent
+    # (its LLM and TTS) is a visit-scoped stage, built once the pre-call fetch
+    # has settled in `PipecatEngine.finalize_initial_agent`, so the fetch can
+    # still choose those models. A realtime call's one service is call-owned.
+    service_tuning = run_configs.get("service_tuning")
+    if is_realtime:
+        llm = await build_resolving_service_hosts(
+            create_realtime_llm_service,
+            user_config,
+            audio_config,
+            tuning=service_tuning,
+        )
+        stt = None
+        # Realtime services don't implement run_inference, so create a
+        # separate text LLM for variable extraction and other out-of-band
+        # inference calls.
+        inference_llm = await build_resolving_service_hosts(
+            create_llm_service,
+            user_config,
+            correlation_id=mps_correlation_id,
+            tuning=service_tuning,
+            role="inference",
+        )
+        # Extraction gets its own client where it is billed separately from the
+        # conversation, or where the inference LLM was not tuned exactly as
+        # extraction would be: a shared instance would either leak its knobs
+        # into extraction or deny it the ones scope.extraction granted.
+        billed_separately = user_config.llm.provider == ServiceProviders.DOGRAH.value
+        shares_inference_llm = llm_tuning_applies(
+            service_tuning, "inference"
+        ) == llm_tuning_applies(service_tuning, "extraction")
+        if needs_extraction_llm and (billed_separately or not shares_inference_llm):
+            variable_extraction_llm = await build_resolving_service_hosts(
+                create_llm_service,
+                user_config,
+                correlation_id=mps_correlation_id,
+                usage_context="variable_extraction" if billed_separately else None,
+                tuning=service_tuning,
+                role="extraction",
+            )
+        else:
+            variable_extraction_llm = inference_llm
+        # llm_* refers to the side-channel text LLM (variable extraction,
+        # voicemail detection); realtime_* is the speech-to-speech service.
+        runtime_configuration = {
+            "realtime_provider": user_config.realtime.provider,
+            "realtime_model": user_config.realtime.model,
+            **get_llm_runtime_configuration(user_config),
+        }
+    else:
+        stt = await build_resolving_service_hosts(
+            create_stt_service,
+            user_config,
+            audio_config,
+            keyterms=keyterms,
+            correlation_id=mps_correlation_id,
+            tuning=service_tuning,
+        )
+        llm = None
+        inference_llm = None
+        variable_extraction_llm = None
+        runtime_configuration = None
+
+    await db_client.update_workflow_run(
+        workflow_run_id, initial_context=merged_call_context_vars
+    )
 
     # Create in-memory logs buffer early so it can be used by engine callbacks
     in_memory_logs_buffer = InMemoryLogsBuffer(workflow_run_id)
@@ -1073,7 +1070,12 @@ async def _run_pipeline_impl(
         has_recordings=has_recordings,
         is_realtime=is_realtime,
         context_compaction_enabled=context_compaction_enabled,
+        prompt_variables=PromptVariablesConfiguration.model_validate(
+            run_configs.get("prompt_variables") or {}
+        ),
         call_dispositions=call_dispositions,
+        # Voice calls hand final extraction to the completion worker after hangup.
+        defer_final_extraction=True,
     )
 
     # Create pipeline components
@@ -1113,6 +1115,8 @@ async def _run_pipeline_impl(
         tuning=service_tuning,
     )
     user_mute_strategies = _create_user_mute_strategies(engine, answer_supervisor)
+    if answer_supervisor is None:
+        engine.opening.input_gate = _create_opening_input_gate(start_node, audio_buffer)
     user_vad_analyzer = SileroVADAnalyzer(params=VADParams(stop_secs=0.2))
 
     # Configure turn strategies based on STT provider, model, and workflow configuration
@@ -1232,8 +1236,6 @@ async def _run_pipeline_impl(
             answer_supervisor, user_context_aggregator, max_user_idle_timeout
         )
 
-    recording_router = None
-
     # Create recording audio fetcher (used by recording router, audio greetings,
     # and audio transition speech)
     fetch_audio = create_recording_audio_fetcher(
@@ -1246,18 +1248,11 @@ async def _run_pipeline_impl(
         logger.info(
             f"Disabling voicemail detection for realtime workflow run {workflow_run_id}"
         )
-    # Recording router is only meaningful in non-realtime mode (it routes between
-    # pre-recorded audio playback and dynamic TTS; realtime LLMs produce audio
-    # directly). It starts as a passthrough; node preparation enables it using
-    # the same formatted-prompt check that adds recording mode instructions.
-    if not is_realtime and has_recordings:
-        recording_router = RecordingRouterProcessor(
-            audio_sample_rate=audio_config.pipeline_sample_rate,
-            fetch_recording_audio=fetch_audio,
-        )
+    # Recorded openings use the same cache in both pipeline shapes.
+    if has_recordings:
         # Warm the recording cache in the background so audio is ready
         # before the first playback request.
-        asyncio.create_task(
+        engine.opening.prepare(
             warm_recording_cache(
                 organization_id=workflow.organization_id,
                 pipeline_sample_rate=audio_config.pipeline_sample_rate,
@@ -1281,6 +1276,7 @@ async def _run_pipeline_impl(
             ),
             pipeline_metrics_aggregator,
             termination_funnel,
+            opening_input=engine.opening.input_gate,
         )
     else:
         pipeline = build_pipeline(
@@ -1298,6 +1294,8 @@ async def _run_pipeline_impl(
                     allow_inference=lambda: engine.agent_can_generate(
                         engine.active_agent
                     ),
+                    generation_ready=lambda: engine.generation_ready,
+                    wait_for_generation=engine.wait_for_generation_ready,
                     name=f"{call_worker_name}::AgentBridge",
                 )
             ],
@@ -1305,6 +1303,7 @@ async def _run_pipeline_impl(
             termination_funnel,
             answer_supervisor=answer_supervisor,
             turn_signal_absorber=turn_signal_absorber,
+            opening_input=engine.opening.input_gate,
         )
 
     # Create pipeline task with audio configuration
@@ -1351,12 +1350,16 @@ async def _run_pipeline_impl(
         ws_sender=ws_sender,
         logs_buffer=in_memory_logs_buffer,
         selected_visit=lambda: engine.selected_visit_id,
-        call_event_recorder=call_events_session.recorder
-        if call_events_session
-        else None,
+        call_event_recorder=(
+            call_events_session.recorder if call_events_session else None
+        ),
     )
     task.add_observer(feedback_observer)
-    engine.greeting.log_generated_speech = feedback_observer.log_speech
+    engine.greeting.log_speech = feedback_observer.log_greeting
+    engine.greeting.log_background_speech = (
+        feedback_observer.log_background_greeting_speech
+    )
+    engine.greeting.get_log_context = feedback_observer.speech_log_context
 
     if not is_realtime:
 
@@ -1381,23 +1384,35 @@ async def _run_pipeline_impl(
             on_agent_error=engine.handle_agent_error,
             use_draft=bool(workflow_run.extra.get("use_draft")),
             observers=[feedback_observer],
+            run_configurations=run_configs,
+            run_model_configuration=user_config,
+            stt=stt,
         )
         engine.set_agent_factory(agent_factory)
-        # The agent this call starts on. Its services were resolved above from
-        # the run's own pinned definition; a later visit resolves its own the
-        # same way. The worker is attached once the call pipeline is running,
-        # in `PipecatEngine.start_initial_agent`.
+        # The agent this call starts on. Its services are populated by the
+        # factory once the pre-call fetch has settled, and its worker is
+        # attached once the call pipeline is running, both in the call-start
+        # sequence that `register_event_handlers` runs.
         agent = engine.active_agent
         agent.workflow_id = workflow_id
         agent.definition_id = run_definition.id
         agent.workflow_name = workflow.name
-        agent.tts = tts
-        agent.recording_router = recording_router
-        agent.user_config = user_config
-        agent.runtime_configuration = runtime_configuration
         agent.service_tuning = service_tuning
         agent.is_child = True
         agent.worker = None
+    else:
+        # The realtime agent is call-owned: its one service is already in the
+        # pipeline, so only its identity and what it runs are recorded here.
+        agent = engine.active_agent
+        agent.workflow_id = workflow_id
+        agent.definition_id = run_definition.id
+        agent.workflow_name = workflow.name
+        agent.user_config = user_config
+        agent.runtime_configuration = runtime_configuration
+
+    engine.active_agent.model_configuration_snapshot = dict(
+        workflow_run.model_configuration_snapshot or {}
+    )
 
     # Initialize the engine to set the initial context with
     # System Prompt and Tools
@@ -1454,6 +1469,9 @@ async def _run_pipeline_impl(
         termination_funnel=termination_funnel,
         audio_config=audio_config,
         pre_call_fetch_task=pre_call_fetch_task,
+        workflow_run=workflow_run,
+        organization_id=workflow.organization_id,
+        run_model_configuration=user_config,
         answer_supervisor=answer_supervisor,
         user_provider_id=user_provider_id,
         integration_runtime_sessions=integration_runtime_sessions,

@@ -43,6 +43,11 @@ READ_PATTERN = re.compile(
     r"|get_definition_configurations_with_owner\("
 )
 
+# VOZ-SYNC-R1: the models of a call come from the catalog, and the binding to it is read from the stored
+# definition. The functions that take that binding may read the document; every other function of the same file
+# (``AgentRuntimeFactory.populate`` among them) stays guarded.
+MODEL_BINDING_READER = "get_workflow_model_override"
+
 # The live cascade (organization defaults read now) is resolved only where a run's document is
 # being built: everything else reads the run's frozen copy.
 LIVE_CASCADE_CALLERS = {
@@ -76,17 +81,60 @@ def _python_files(*, exclude_stored_document_surfaces: bool):
         yield path, relative
 
 
+def _callee_name(call: ast.Call) -> str | None:
+    if isinstance(call.func, ast.Attribute):
+        return call.func.attr
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    return None
+
+
+def _model_binding_reader_lines(source: str) -> set[int]:
+    """The lines of every function that calls ``MODEL_BINDING_READER``."""
+    lines: set[int] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+            isinstance(child, ast.Call) and _callee_name(child) == MODEL_BINDING_READER
+            for child in ast.walk(node)
+        ):
+            lines.update(range(node.lineno, node.end_lineno + 1))
+    return lines
+
+
+def _stored_document_reads(source: str) -> list[tuple[int, str]]:
+    reads = [
+        (number, line.strip())
+        for number, line in enumerate(source.splitlines(), 1)
+        if READ_PATTERN.search(line) and not line.lstrip().startswith("#")
+    ]
+    if not reads:
+        return []
+    exempt = _model_binding_reader_lines(source)
+    return [(number, line) for number, line in reads if number not in exempt]
+
+
 def test_runtime_reads_workflow_configuration_only_through_the_cascade():
     violations = [
-        f"{relative}:{number}: {line.strip()}"
+        f"{relative}:{number}: {line}"
         for path, relative in _python_files(exclude_stored_document_surfaces=True)
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-        if READ_PATTERN.search(line) and not line.lstrip().startswith("#")
+        for number, line in _stored_document_reads(path.read_text(encoding="utf-8"))
     ]
     assert violations == [], (
         "read the run's frozen configuration (run_config_with_credentials / "
         f"get_workflow_run_config_without_credentials) instead: {violations}"
     )
+
+
+def test_the_model_binding_exemption_covers_a_function_not_its_file():
+    source = (
+        "def binding(definition):\n"
+        "    return get_workflow_model_override(definition.workflow_configurations)\n"
+        "def populate(definition):\n"
+        "    return definition.workflow_configurations\n"
+    )
+    assert _stored_document_reads(source) == [
+        (4, "return definition.workflow_configurations")
+    ]
 
 
 def test_every_run_creator_freezes_the_effective_configuration():
@@ -96,13 +144,7 @@ def test_every_run_creator_freezes_the_effective_configuration():
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
-            if isinstance(node.func, ast.Attribute):
-                callee_name = node.func.attr
-            elif isinstance(node.func, ast.Name):
-                callee_name = node.func.id
-            else:
-                continue
-            if callee_name != "create_workflow_run":
+            if _callee_name(node) != "create_workflow_run":
                 continue
             if not any(kw.arg == "effective_configurations" for kw in node.keywords):
                 missing.append(f"{relative}:{node.lineno}")

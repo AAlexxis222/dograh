@@ -3,10 +3,10 @@
 from typing import Any
 
 from api.db.models import WorkflowRunModel
-from api.services.configuration.ai_model_configuration import (
-    get_effective_ai_model_configuration_for_workflow,
-)
 from api.services.configuration.cascade import run_config_with_credentials
+from api.services.configuration.run_model_configuration import (
+    get_effective_ai_model_configuration_for_run,
+)
 from api.services.managed_model_services import get_mps_correlation_id
 from api.services.pipecat.service_factory import (
     create_llm_service_from_provider,
@@ -59,11 +59,10 @@ async def create_qa_llm_service(
 
     workflow_configurations = run_config_with_credentials(workflow_run)
 
-    # QA builds only the LLM: a moved STT, TTS or realtime destination is not its to refuse.
-    user_configuration = await get_effective_ai_model_configuration_for_workflow(
+    user_configuration = await get_effective_ai_model_configuration_for_run(
         organization_id=workflow_run.workflow.organization_id,
         workflow_configurations=workflow_configurations,
-        checked_sections=("llm",),
+        workflow_run=workflow_run,
     )
     if user_configuration.llm is None:
         return None

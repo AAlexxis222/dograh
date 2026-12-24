@@ -3,12 +3,11 @@
 import pytest
 
 from api.errors.masked_secret import SecretDestinationChanged
-from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.masking import (
     mask_key,
     mask_workflow_configurations,
 )
-from api.services.configuration.merge import merge_workflow_configuration_secrets
+from api.services.configuration.workflow_secrets import restore_workflow_secrets
 from api.tests.support.secret_destination import _workflow_client, _workflow_route
 
 
@@ -51,24 +50,19 @@ def test_restores_stored_voicemail_api_key(incoming_key):
     elif incoming_key == "ABSENT":
         del incoming["voicemail_detection"]["api_key"]
 
-    merged = merge_workflow_configuration_secrets(
-        incoming, existing, global_config=EffectiveAIModelConfiguration()
-    )
+    restore_workflow_secrets(incoming, existing)
 
-    assert merged["voicemail_detection"]["api_key"] == "sk-real-voicemail-key"
-    assert merged["voicemail_detection"]["enabled"] is False
-    assert incoming["voicemail_detection"].get("api_key") != "sk-real-voicemail-key"
+    assert incoming["voicemail_detection"]["api_key"] == "sk-real-voicemail-key"
+    assert incoming["voicemail_detection"]["enabled"] is False
 
 
 def test_new_voicemail_api_key_replaces_stored_one():
     existing = {"voicemail_detection": {"api_key": "sk-old-voicemail-key"}}
     incoming = {"voicemail_detection": {"api_key": "sk-new-voicemail-key"}}
 
-    merged = merge_workflow_configuration_secrets(
-        incoming, existing, global_config=EffectiveAIModelConfiguration()
-    )
+    restore_workflow_secrets(incoming, existing)
 
-    assert merged["voicemail_detection"]["api_key"] == "sk-new-voicemail-key"
+    assert incoming["voicemail_detection"]["api_key"] == "sk-new-voicemail-key"
 
 
 def test_masked_voicemail_key_is_restored_only_for_the_same_provider():
@@ -76,22 +70,16 @@ def test_masked_voicemail_key_is_restored_only_for_the_same_provider():
         "voicemail_detection": {"provider": "openai", "api_key": "sk-openai-key"}
     }
     same = mask_workflow_configurations(existing)
-    assert (
-        merge_workflow_configuration_secrets(
-            same, existing, global_config=EffectiveAIModelConfiguration()
-        )["voicemail_detection"]["api_key"]
-        == "sk-openai-key"
-    )
+    restore_workflow_secrets(same, existing)
+    assert same["voicemail_detection"]["api_key"] == "sk-openai-key"
 
     # Switching provider while still sending the masked placeholder must
     # not carry the OpenAI key over to Groq.
     switched = mask_workflow_configurations(existing)
     switched["voicemail_detection"]["provider"] = "groq"
-    merged = merge_workflow_configuration_secrets(
-        switched, existing, global_config=EffectiveAIModelConfiguration()
-    )
-    assert "api_key" not in merged["voicemail_detection"]
-    assert merged["voicemail_detection"]["provider"] == "groq"
+    restore_workflow_secrets(switched, existing)
+    assert "api_key" not in switched["voicemail_detection"]
+    assert switched["voicemail_detection"]["provider"] == "groq"
 
 
 @pytest.mark.parametrize("bad_key", [123, ["sk-a", 5], {"nested": True}])
@@ -100,10 +88,8 @@ def test_non_string_voicemail_key_is_neither_masked_nor_merged(bad_key):
     assert mask_workflow_configurations(stored) == stored
 
     existing = {"voicemail_detection": {"api_key": "sk-real-voicemail-key"}}
-    merged = merge_workflow_configuration_secrets(
-        stored, existing, global_config=EffectiveAIModelConfiguration()
-    )
-    assert merged["voicemail_detection"]["api_key"] == bad_key
+    restore_workflow_secrets(stored, existing)
+    assert stored["voicemail_detection"]["api_key"] == bad_key
 
 
 _URL = "wss://proxy.example/listen/first"
@@ -191,44 +177,41 @@ def test_a_voicemail_mask_that_matches_nothing_stored_is_refused(stored):
 def test_a_voicemail_key_left_out_with_nothing_stored_stays_left_out(stored, key):
     configurations = _voicemail(provider="openai", **key)
 
-    merged = merge_workflow_configuration_secrets(
-        configurations, stored, global_config=None
-    )
+    response, saved = _save(stored, configurations)
 
-    assert merged == configurations
+    assert response.status_code == 200, response.text
+    assert saved == configurations
 
 
 def test_a_changed_provider_drops_a_voicemail_mask_that_matches_nothing_stored():
     stored = _voicemail(provider="openai", api_key="second-voicemail-key")
-    other_mask = mask_key("voicemail-key-first")
-
-    merged = merge_workflow_configuration_secrets(
-        _voicemail(provider="groq", api_key=other_mask), stored, global_config=None
+    configurations = _voicemail(
+        provider="groq", api_key=mask_key("voicemail-key-first")
     )
 
-    assert merged == _voicemail(provider="groq")
+    restore_workflow_secrets(configurations, stored)
+
+    assert configurations == _voicemail(provider="groq")
 
 
 def test_the_previous_longer_voicemail_mask_is_restored():
     stored = _voicemail(provider="openai", api_key="voicemail-key-first")
     longer_mask = "*" * (len("voicemail-key-first") - 4) + "irst"
 
-    merged = merge_workflow_configuration_secrets(
-        _voicemail(provider="openai", api_key=longer_mask), stored, global_config=None
-    )
+    configurations = _voicemail(provider="openai", api_key=longer_mask)
 
-    assert merged == stored
+    restore_workflow_secrets(configurations, stored)
+
+    assert configurations == stored
 
 
 def test_an_empty_voicemail_key_replaces_the_stored_one():
     stored = _voicemail(provider="openai", api_key="voicemail-key-first")
     configurations = _voicemail(provider="openai", api_key="")
 
-    merged = merge_workflow_configuration_secrets(
-        configurations, stored, global_config=None
-    )
+    restore_workflow_secrets(configurations, stored)
 
-    assert merged == configurations
+    assert configurations == _voicemail(provider="openai", api_key="")
 
 
 def test_a_save_without_the_voicemail_section_deletes_it_with_its_key():
@@ -324,7 +307,7 @@ def test_an_unknown_provider_is_reported_before_a_voicemail_mask_that_matches_no
     )
 
     with pytest.raises(SecretDestinationChanged):
-        merge_workflow_configuration_secrets(configurations, stored, global_config=None)
+        restore_workflow_secrets(configurations, stored)
 
 
 @pytest.mark.parametrize("no_model", [{}, {"model": None}], ids=["absent", "null"])
@@ -357,3 +340,29 @@ def test_the_stored_voicemail_model_never_replaces_what_the_save_names(named):
     assert saved == _voicemail(
         **{"provider": "groq", "api_key": "voicemail-key-first", **named}
     )
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [{"model_configuration_uuid": "5f0c1f6e-3a53-4a55-9c1c-0f5f2f1f7a10"}, {}],
+    ids=["bound", "empty"],
+)
+def test_a_workflow_bound_to_the_model_catalog_is_read_with_its_secrets_masked(binding):
+    """Leaving the retired model keys out of the response does not skip the mask of the rest."""
+    stored = {
+        **_voicemail(provider="openai", api_key="voicemail-key-first"),
+        **_flux_ctor({"url": _URL}),
+        "model_configuration_override": binding,
+        "model_overrides": {"llm": {"api_key": "retired-llm-key"}},
+        "model_configuration_v2_override": {"mode": "dograh"},
+    }
+
+    with _workflow_route(stored):
+        response = _workflow_client().get("/workflow/fetch/33")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["workflow_configurations"] == {
+        **_voicemail(provider="openai", api_key=mask_key("voicemail-key-first")),
+        **_flux_ctor({"url": mask_key(_URL)}),
+        "model_configuration_override": binding,
+    }

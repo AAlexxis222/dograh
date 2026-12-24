@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 """Utilities for masking API keys before they are sent to the client.
 
 The rules are simple:
@@ -10,6 +8,8 @@ The rules are simple:
    the already-stored key, we treat them as *unchanged* and keep the real value
    in storage.
 """
+
+from __future__ import annotations
 
 import copy
 from collections import defaultdict, deque
@@ -40,12 +40,8 @@ MASK_CHAR = "*"
 MASK_WIDTH = 4  # mask characters before the visible tail, whatever the key's length
 MASK_MARKER = "***"  # substring that indicates a masked key
 SERVICE_SECRET_FIELDS = SECRET_LEAF_NAMES
-# The ``model_overrides`` sections merge.py restores real secrets into: a section outside this list (e.g.
-# "embeddings") is never unmasked on merge, so it must never be masked either. The rule holds for ``model_overrides``
-# only: ``model_configuration_v2_override`` is masked too and neither merge.py nor workflow_secrets.py restores it, so a
-# masked value sent back on that section would be stored as the mask string. What stops that today is the explicit
-# masked-value check in ai_model_configuration.py, not the merger. Unifying the two descriptions of the secret
-# set is a tracked follow-up.
+# The ``model_overrides`` sections that carry secrets. A workflow save drops the retired model keys (``model_overrides``
+# and ``model_configuration_v2_override``) instead of restoring them, so a masked value sent back there is never stored.
 MODEL_OVERRIDE_FIELDS = MODEL_OVERRIDE_SECTIONS
 VOICEMAIL_DETECTION_KEY = "voicemail_detection"
 
@@ -56,26 +52,6 @@ def contains_masked_key(value: str | list[str] | None) -> bool:
         return False
     keys = value if isinstance(value, list) else [value]
     return any(MASK_MARKER in k for k in keys)
-
-
-def check_for_masked_keys(config: "EffectiveAIModelConfiguration") -> None:
-    """Raise ValueError if any service in *config* still has a masked secret."""
-    for field in ("llm", "tts", "stt", "embeddings", "realtime"):
-        service = getattr(config, field, None)
-        if service is None:
-            continue
-        for secret_field in SERVICE_SECRET_FIELDS:
-            if not hasattr(service, secret_field):
-                continue
-            if secret_field == "api_key" and hasattr(service, "get_all_api_keys"):
-                secret_value = service.get_all_api_keys()
-            else:
-                secret_value = getattr(service, secret_field, None)
-            if contains_masked_key(secret_value):
-                raise ValueError(
-                    f"The {field} {secret_field} appears to be masked. "
-                    "Please provide the actual value, not the masked value."
-                )
 
 
 def mask_key(real_key: str, visible: int = VISIBLE_CHARS) -> str:
@@ -156,36 +132,6 @@ def refuse_moved_secrets(
             )
 
 
-def resolve_masked_api_keys(
-    incoming: str | list[str], existing: str | list[str]
-) -> str | list[str]:
-    """Resolve masked API keys against existing real keys.
-
-    For each incoming key, if it matches the mask of an existing key, the real
-    key is restored.  New (unmasked) keys are kept as-is.  This handles adds,
-    removes, reorders, and partial replacements correctly.
-    """
-    if isinstance(incoming, str) and isinstance(existing, str):
-        return existing if is_mask_of(incoming, existing) else incoming
-
-    existing_list = existing if isinstance(existing, list) else [existing]
-    incoming_list = incoming if isinstance(incoming, list) else [incoming]
-
-    resolved: list[str] = []
-    used: set[int] = set()
-    for key in incoming_list:
-        matched = False
-        for i, real in enumerate(existing_list):
-            if i not in used and is_mask_of(key, real):
-                resolved.append(real)
-                used.add(i)
-                matched = True
-                break
-        if not matched:
-            resolved.append(key)
-    return resolved
-
-
 # ---------------------------------------------------------------------------
 # High-level helpers for EffectiveAIModelConfiguration objects
 # ---------------------------------------------------------------------------
@@ -210,6 +156,20 @@ def mask_user_config(config: EffectiveAIModelConfiguration) -> Dict[str, Any]:
 
     return {
         "llm": _mask_service(config.llm),
+        "llm_fallback": (
+            {
+                "version": config.llm_fallback.version,
+                "rules": [
+                    {
+                        "condition": rule.condition.model_dump(mode="json"),
+                        "target": _mask_service(rule.target),
+                    }
+                    for rule in config.llm_fallback.rules
+                ],
+            }
+            if config.llm_fallback is not None
+            else None
+        ),
         "tts": _mask_service(config.tts),
         "stt": _mask_service(config.stt),
         "embeddings": _mask_service(config.embeddings),
@@ -222,8 +182,15 @@ def mask_user_config(config: EffectiveAIModelConfiguration) -> Dict[str, Any]:
 
 def mask_workflow_configurations(config: Optional[Dict]) -> Optional[Dict]:
     """Mask every secret the registry declares (model overrides, v2 override,
-    voicemail detection) for API responses."""
-    return mask_secrets(config)
+    voicemail detection) for API responses. Once the catalog binding is there, the
+    retired model keys are left out."""
+    masked = mask_secrets(config)
+    if masked and masked.get("model_configuration_override") is not None:
+        # Retired values remain in storage for audit. Do not make clients edit,
+        # validate, or round-trip them after the catalog binding is authoritative.
+        masked.pop("model_overrides", None)
+        masked.pop("model_configuration_v2_override", None)
+    return masked
 
 
 # ---------------------------------------------------------------------------

@@ -1,8 +1,10 @@
 """Building an :class:`AgentRuntime` for one visit to one workflow.
 
-Call setup creates the first runtime and attaches its child worker here.
-Transfers build later runtimes under the hold ringer, using the destination's
-pinned definition and model configuration. Both use the same generation stage.
+The call's first visit is populated here once the pre-call fetch has settled,
+under the ringer, from the run's frozen configuration and the models the fetch
+may have patched. Transfers build later runtimes the same way, under the hold
+ringer, from the destination's resolved configuration. Both use the same
+generation stage.
 
 Everything call-scoped -- transport, recording, recognition, the shared
 context, the call timer -- stays on the call pipeline and is never rebuilt.
@@ -18,7 +20,10 @@ from typing import Any, Callable
 from loguru import logger
 
 from api.db import db_client
+from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
+from api.schemas.workflow_configurations import PromptVariablesConfiguration
 from api.services.configuration.cascade import load_effective_workflow_configurations
+from api.services.configuration.model_connections import ResolvedModelConfiguration
 from api.services.configuration.registry import ServiceProviders
 from api.services.pipecat.agent_generation_processor import (
     AgentGenerationProcessor,
@@ -32,6 +37,8 @@ from api.services.pipecat.recording_router_processor import RecordingRouterProce
 from api.services.pipecat.service_factory import (
     create_llm_service,
     create_tts_service,
+    get_llm_runtime_configuration,
+    get_stt_settings_update,
 )
 from api.services.pipecat.service_tuning import llm_tuning_applies
 from api.services.security.egress_guard import build_resolving_service_hosts
@@ -41,6 +48,7 @@ from api.services.workflow.run_creation import definition_to_run
 from api.services.workflow.workflow_graph import WorkflowGraph
 from pipecat.observers.base_observer import BaseObserver
 from pipecat.pipeline.worker import PipelineWorker
+from pipecat.services.stt_service import STTService
 
 
 class AgentBuildError(Exception):
@@ -81,7 +89,11 @@ class AgentRuntimeFactory:
         on_agent_error: Callable[[AgentRuntime, Any], Any] | None = None,
         use_draft: bool = False,
         observers: list[BaseObserver] | None = None,
+        run_configurations: dict[str, Any] | None = None,
+        run_model_configuration: EffectiveAIModelConfiguration | None = None,
+        stt: STTService | None = None,
     ):
+        self._stt = stt
         self._on_agent_error = on_agent_error
         self._use_draft = use_draft
         self._organization_id = organization_id
@@ -93,11 +105,43 @@ class AgentRuntimeFactory:
         self._has_recordings = has_recordings
         self._mps_correlation_id = mps_correlation_id
         self._observers = observers
+        # The run's frozen configuration and the call-scoped models it was
+        # authorized with. The first visit is populated from these; a
+        # transfer destination resolves its own but must keep the same
+        # Dograh service key.
+        self.run_configurations = run_configurations
+        self._run_model_configuration = run_model_configuration
 
     @property
     def organization_id(self) -> int:
         """The organization every agent in this call must belong to."""
         return self._organization_id
+
+    async def retune_stt_for(self, runtime: AgentRuntime) -> bool:
+        """Apply a committed destination's supported settings to the call STT."""
+        stt = self._stt
+        if stt is None or self._run_model_configuration is None:
+            return False
+        if runtime.user_config is None or runtime.user_config.stt is None:
+            return False
+
+        delta = get_stt_settings_update(
+            stt,
+            self._run_model_configuration.stt,
+            runtime.user_config.stt,
+            tuning=runtime.service_tuning,
+        )
+        if delta is None:
+            return False
+        # The service owns live configuration and any required stream restart.
+        # In particular, Flux language hints use Configure without reconnecting.
+        changed = await stt._update_settings(delta)
+        if changed:
+            logger.info(
+                f"[transfer] STT settings updated for {runtime.visit_id}: "
+                f"{sorted(changed)}"
+            )
+        return bool(changed)
 
     async def resolve_destination(self, workflow_id: int) -> tuple[Any, Any]:
         """Look up a destination workflow and pin the definition to run.
@@ -128,6 +172,151 @@ class AgentRuntimeFactory:
             )
         return workflow, definition
 
+    async def _resolve_destination_configuration(
+        self, definition, run_configs: dict[str, Any]
+    ) -> ResolvedModelConfiguration:
+        """Resolve a destination's models within this call's authorization.
+
+        The definition names its models in the catalog; everything else about
+        the destination comes from ``run_configs``, its resolved cascade.
+        """
+        from fastapi import HTTPException
+
+        from api.services.configuration.model_connections import (
+            resolve_model_configuration,
+        )
+        from api.services.configuration.run_model_configuration import (
+            get_workflow_model_override,
+            validate_workflow_model_compatibility,
+        )
+        from api.services.managed_model_services import get_dograh_service_api_key
+
+        run_key = (
+            get_dograh_service_api_key(self._run_model_configuration)
+            if self._run_model_configuration is not None
+            else None
+        )
+        try:
+            resolved = await resolve_model_configuration(
+                self._organization_id,
+                workflow_override=get_workflow_model_override(
+                    definition.workflow_configurations or {}
+                ),
+                preferred_dograh_key=run_key,
+            )
+            user_config = resolved.effective
+            if get_dograh_service_api_key(user_config) and not run_key:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Transfer cannot introduce an unauthorized Dograh service key.",
+                )
+            await validate_workflow_model_compatibility(
+                self._organization_id, user_config, definition, run_configs
+            )
+        except (HTTPException, ValueError) as exc:
+            raise AgentBuildError(
+                "destination_model_configuration_invalid",
+                "The destination model configuration is incompatible with this call's authorization.",
+            ) from exc
+        return resolved
+
+    async def populate(
+        self,
+        runtime: AgentRuntime,
+        *,
+        user_config: EffectiveAIModelConfiguration,
+        run_configs: dict[str, Any],
+    ) -> None:
+        """Give ``runtime`` the services one visit owns.
+
+        Creates the client objects only; their connections open when the
+        visit's worker starts.
+
+        Args:
+            run_configs: The configuration this visit runs with: the call's
+                frozen document for its first visit, the destination's resolved
+                cascade for a transfer. Never a definition's stored document,
+                which lacks the organization layer and can still be edited.
+        """
+        service_tuning = run_configs.get("service_tuning")
+        # Each build goes through the wrapper on its own: it runs its builder
+        # again after resolving a host, and a second run of the whole method
+        # would create the services built before that host twice.
+        llm = await build_resolving_service_hosts(
+            create_llm_service,
+            user_config,
+            correlation_id=self._mps_correlation_id,
+            tuning=service_tuning,
+        )
+        tts = await build_resolving_service_hosts(
+            create_tts_service,
+            user_config,
+            self._audio_config,
+            correlation_id=self._mps_correlation_id,
+            organization_id=self._organization_id,
+            tts_cache_enabled=run_configs.get("tts_cache_enabled") is True,
+            tuning=service_tuning,
+        )
+        # The conversation LLM also serves out-of-band inference. Extraction
+        # gets its own client only where it is billed separately, or where the
+        # conversation LLM was not tuned exactly as extraction would be, so a
+        # visit does not quietly double its provider connections.
+        needs_extraction_llm = runtime.workflow.uses_variable_extraction() or bool(
+            (run_configs.get("call_dispositions") or [])
+        )
+        billed_separately = user_config.llm.provider == ServiceProviders.DOGRAH.value
+        shares_conversation_llm = llm_tuning_applies(
+            service_tuning, "conversation"
+        ) == llm_tuning_applies(service_tuning, "extraction")
+        if needs_extraction_llm and (billed_separately or not shares_conversation_llm):
+            variable_extraction_llm = await build_resolving_service_hosts(
+                create_llm_service,
+                user_config,
+                correlation_id=self._mps_correlation_id,
+                usage_context="variable_extraction" if billed_separately else None,
+                tuning=service_tuning,
+                role="extraction",
+            )
+        else:
+            variable_extraction_llm = llm
+
+        recording_router = None
+        if self._has_recordings and self._fetch_recording_audio is not None:
+            # Starts disabled until node preparation determines whether the
+            # node's formatted prompt uses recording response mode.
+            recording_router = RecordingRouterProcessor(
+                audio_sample_rate=(
+                    self._audio_config.pipeline_sample_rate
+                    if self._audio_config
+                    else 16000
+                ),
+                fetch_recording_audio=self._fetch_recording_audio,
+            )
+
+        # Recognition stays on the shared call pipeline for every visit.
+        call_config = self._run_model_configuration or user_config
+        runtime.prompt_variables = (
+            PromptVariablesConfiguration()
+            if runtime.is_realtime
+            else PromptVariablesConfiguration.model_validate(
+                run_configs.get("prompt_variables") or {}
+            )
+        )
+        runtime.llm = llm
+        runtime.inference_llm = llm
+        runtime.variable_extraction_llm = variable_extraction_llm
+        runtime.tts = tts
+        runtime.recording_router = recording_router
+        runtime.user_config = user_config
+        runtime.service_tuning = service_tuning
+        runtime.runtime_configuration = {
+            "stt_provider": call_config.stt.provider,
+            "stt_model": call_config.stt.model,
+            "tts_provider": user_config.tts.provider,
+            "tts_model": user_config.tts.model,
+            **get_llm_runtime_configuration(user_config),
+        }
+
     async def build(
         self,
         *,
@@ -155,15 +344,10 @@ class AgentRuntimeFactory:
                 definition_id=definition.id,
             )
         ).effective
-
-        from api.services.configuration.ai_model_configuration import (
-            get_effective_ai_model_configuration_for_workflow,
+        resolved = await self._resolve_destination_configuration(
+            definition, run_configs
         )
-
-        user_config = await get_effective_ai_model_configuration_for_workflow(
-            organization_id=self._organization_id,
-            workflow_configurations=run_configs,
-        )
+        user_config = resolved.effective
 
         if user_config.is_realtime and user_config.realtime is not None:
             # A realtime destination is a different pipeline shape, not a
@@ -179,95 +363,20 @@ class AgentRuntimeFactory:
             ReactFlowDTO.model_validate(definition.workflow_json),
             skip_instance_constraints_for={"trigger"},
         )
-
-        service_tuning = run_configs.get("service_tuning")
-        llm = await build_resolving_service_hosts(
-            create_llm_service,
-            user_config,
-            correlation_id=self._mps_correlation_id,
-            tuning=service_tuning,
-        )
-        tts = await build_resolving_service_hosts(
-            create_tts_service,
-            user_config,
-            self._audio_config,
-            correlation_id=self._mps_correlation_id,
-            organization_id=self._organization_id,
-            tts_cache_enabled=run_configs.get("tts_cache_enabled") is True,
-            tuning=service_tuning,
-        )
-        # Same client policy as the run setup: the conversation LLM also
-        # serves out-of-band inference, and extraction gets a separate client
-        # only where the run would have created one, so a handoff does not
-        # quietly double this agent's provider connections. Sharing is only
-        # safe when the conversation LLM was tuned exactly as extraction would be.
-        needs_extraction_llm = workflow_graph.uses_variable_extraction() or bool(
-            (run_configs.get("call_dispositions") or [])
-        )
-        shares_existing_llm = llm_tuning_applies(
-            service_tuning, "conversation"
-        ) == llm_tuning_applies(service_tuning, "extraction")
-        inference_llm = llm
-        if (
-            needs_extraction_llm
-            and user_config.llm.provider == ServiceProviders.DOGRAH.value
-        ):
-            variable_extraction_llm = await build_resolving_service_hosts(
-                create_llm_service,
-                user_config,
-                correlation_id=self._mps_correlation_id,
-                usage_context="variable_extraction",
-                tuning=service_tuning,
-                role="extraction",
-            )
-        elif needs_extraction_llm and not shares_existing_llm:
-            variable_extraction_llm = await build_resolving_service_hosts(
-                create_llm_service,
-                user_config,
-                correlation_id=self._mps_correlation_id,
-                tuning=service_tuning,
-                role="extraction",
-            )
-        else:
-            variable_extraction_llm = llm
-
-        recording_router = None
-        if self._has_recordings and self._fetch_recording_audio is not None:
-            # Starts disabled until destination node preparation determines
-            # whether its formatted prompt uses recording response mode.
-            recording_router = RecordingRouterProcessor(
-                audio_sample_rate=(
-                    self._audio_config.pipeline_sample_rate
-                    if self._audio_config
-                    else 16000
-                ),
-                fetch_recording_audio=self._fetch_recording_audio,
-            )
-
         runtime = AgentRuntime(
             visit_id=visit_id,
             workflow_id=workflow_id,
             definition_id=definition.id,
             workflow_name=workflow.name,
             workflow=workflow_graph,
-            llm=llm,
-            inference_llm=inference_llm,
-            variable_extraction_llm=variable_extraction_llm,
-            tts=tts,
-            recording_router=recording_router,
-            user_config=user_config,
-            service_tuning=service_tuning,
-            runtime_configuration={
-                "stt_provider": user_config.stt.provider,
-                "stt_model": user_config.stt.model,
-                "tts_provider": user_config.tts.provider,
-                "tts_model": user_config.tts.model,
-                "llm_provider": user_config.llm.provider,
-                "llm_model": user_config.llm.model,
-            },
+            llm=None,
+            inference_llm=None,
+            variable_extraction_llm=None,
             is_child=True,
             entered_at=None,
+            model_configuration_snapshot=resolved.snapshot,
         )
+        await self.populate(runtime, user_config=user_config, run_configs=run_configs)
         try:
             await self.attach(runtime)
         except BaseException:

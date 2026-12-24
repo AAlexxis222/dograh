@@ -1090,6 +1090,7 @@ async def test_websocket_service_connects_to_the_checked_address(enforced, monke
     [
         ("stt.deepgram/flux-ctor-url", "wss://flux.example.com/v2/listen"),
         ("tts.deepgram/base_url", "wss://api.eu.deepgram.com/v1/speak"),
+        ("tts.deepgram/flux", "wss://api.eu.deepgram.com/v2/speak"),
         ("stt.elevenlabs", "wss://api.elevenlabs.io/v1/speech-to-text/realtime"),
         ("stt.openai/realtime", "wss://stt.example.com/v1/realtime"),
     ],
@@ -1106,6 +1107,20 @@ async def test_websocket_services_connect_to_the_checked_address(
     assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
     assert connect.call_args.kwargs.get("proxy", "unset") is None
     assert connect.call_args.args == (uri,)
+
+
+async def test_murf_opens_its_socket_on_the_checked_address(enforced, monkeypatch):
+    # Driven through Murf's own connect: the pin only reaches a socket opened by the
+    # inherited connector.
+    connect = AsyncMock(return_value=MagicMock(send=AsyncMock()))
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
+    build, args, kwargs = FACTORY_CASES["tts.murf/default"]
+    murf = await build_resolving_service_hosts(build, *args, **kwargs)
+    await murf._connect_websocket()
+    (uri,) = connect.call_args.args
+    assert uri.startswith("wss://global.api.murf.ai/v1/speech/stream-input?")
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP
+    assert connect.call_args.kwargs.get("proxy", "unset") is None
 
 
 async def test_pinned_websocket_refuses_another_host(enforced, monkeypatch):
@@ -1280,23 +1295,33 @@ async def _assert_session_pinned(session, host):
         await session.close()
 
 
-async def test_minimax_tts_session_is_pinned(enforced):
+_MINIMAX_SOCKET = "wss://api.minimax.io/ws/v1/t2a_v2_bidi"
+
+
+async def test_minimax_tts_session_is_pinned(enforced, monkeypatch):
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
     build, args, kwargs = FACTORY_CASES["tts.minimax/default"]
     service = await build_resolving_service_hosts(build, *args, **kwargs)
-    await _assert_session_pinned(service._session, "api.minimax.io")
+    await service._websocket_connect(_MINIMAX_SOCKET)
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP
+    assert connect.call_args.kwargs.get("proxy", "unset") is None
+    with pytest.raises(egress_guard.ToolUrlBlocked):
+        await service._websocket_connect("wss://other.example.com/x")
+    assert connect.await_count == 1
 
 
 async def test_minimax_tts_session_is_todays_plain_session_with_the_guard_off(
     monkeypatch,
 ):
     monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
     build, args, kwargs = FACTORY_CASES["tts.minimax/default"]
     service = build(*args, **kwargs)
-    try:
-        # no redirect refusal: nothing changes with the guard off
-        assert service._session._middlewares == ()
-    finally:
-        await service._session.close()
+    await service._websocket_connect(_MINIMAX_SOCKET)
+    # no forced host or proxy: nothing changes with the guard off
+    assert not {"host", "proxy"} & connect.call_args.kwargs.keys()
 
 
 async def test_huggingface_stt_session_is_pinned(enforced):
@@ -1333,15 +1358,17 @@ async def test_huggingface_stt_session_resolves_a_checked_host_that_ends_in_a_do
 
 
 async def test_minimax_tts_session_resolves_a_checked_host_that_ends_in_a_dot(
-    enforced,
+    enforced, monkeypatch
 ):
     # review r1 f6c5369effc4
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
     build, args, kwargs = _case_with_base_url(
         "tts.minimax/default", "https://api.minimax.io./v1"
     )
     service = await build_resolving_service_hosts(build, *args, **kwargs)
-    # red before the fix: OSError from the resolver
-    await _assert_session_pinned(service._session, "api.minimax.io.")
+    await service._websocket_connect("wss://api.minimax.io./ws/v1/t2a_v2_bidi")
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP
 
 
 @pytest.mark.parametrize(
