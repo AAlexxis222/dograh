@@ -281,3 +281,26 @@ def test_a_voicemail_key_stored_without_provider_is_not_given_to_a_named_one(
     assert error["code"] == "masked_secret_unmatched"
     assert error["where"] == "workflow_configurations:voicemail_detection.api_key"
     assert "without a provider" in error["reason"]
+
+
+@_NO_PROVIDER
+@_KEPT_KEY
+def test_a_voicemail_key_kept_without_naming_a_provider_keeps_its_own(
+    no_provider, kept_key
+):
+    stored = _voicemail(provider="groq", api_key="voicemail-key-first")
+
+    response, saved = _save(stored, _voicemail(**no_provider, **kept_key))
+
+    assert response.status_code == 200, response.text
+    assert saved == stored
+
+
+@_NO_PROVIDER
+def test_a_voicemail_section_with_no_provider_on_either_side_is_kept(no_provider):
+    stored = _voicemail(api_key="voicemail-key-first", **no_provider)
+
+    response, saved = _save(stored, mask_workflow_configurations(stored))
+
+    assert response.status_code == 200, response.text
+    assert saved == stored

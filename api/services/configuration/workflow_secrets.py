@@ -45,8 +45,10 @@ def _merge_voicemail_secret(merged: dict, existing_config: dict) -> None:
     stored one"; any other value is stored as sent (the block is
     ``extra="allow"``, so nothing upstream typed it).
 
-    A save that names a provider other than the stored one loses the key. A mask
-    that is not the mask of the stored key is refused (``MaskedSecretUnmatched``).
+    A save that names a provider other than the stored one loses the key, and a
+    save that names none gets the stored provider back with it, so the key never
+    runs under another vendor. A mask that is not the mask of the stored key is
+    refused (``MaskedSecretUnmatched``).
     """
     incoming = merged.get(VOICEMAIL_DETECTION_KEY)
     if not isinstance(incoming, dict):
@@ -63,10 +65,12 @@ def _merge_voicemail_secret(merged: dict, existing_config: dict) -> None:
             raise MaskedSecretUnmatched(_VOICEMAIL_KEY_WHERE)
         return
 
-    provider = incoming.get("provider")
-    if provider is not None and provider != existing.get("provider"):
+    provider, existing_provider = incoming.get("provider"), existing.get("provider")
+    if provider is not None and provider != existing_provider:
         incoming.pop("api_key", None)
         return
     if is_mask and not is_mask_of(incoming_key, existing_key):
         raise MaskedSecretUnmatched(_VOICEMAIL_KEY_WHERE)
     incoming["api_key"] = existing_key
+    if existing_provider is not None:
+        incoming["provider"] = existing_provider
