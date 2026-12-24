@@ -128,3 +128,55 @@ def test_a_tuned_url_left_out_of_the_save_is_removed(ctor):
 
     assert response.status_code == 200, response.text
     assert saved == configurations
+
+
+def _voicemail(**fields):
+    return {"voicemail_detection": {"enabled": True, **fields}}
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        _flux_ctor({"url": _OTHER_URL}),
+        _flux_ctor({"tag": ["a"]}),
+        {"max_call_duration": 300},
+        {},
+        None,
+    ],
+    ids=["changed", "removed", "no-tuning", "empty-document", "no-document"],
+)
+def test_a_url_mask_that_matches_nothing_stored_is_refused(stored):
+    response, saved = _save(
+        stored, mask_workflow_configurations(_flux_ctor({"url": _URL}))
+    )
+
+    assert response.status_code == 422, response.text
+    assert saved is None
+    error = response.json()["error"]
+    assert error["code"] == "masked_secret_unmatched"
+    assert (
+        error["where"] == "workflow_configurations:service_tuning.stt.deepgram.ctor.url"
+    )
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        _voicemail(provider="openai", api_key="second-voicemail-key"),
+        _voicemail(provider="openai"),
+        {"max_call_duration": 300},
+        {},
+        None,
+    ],
+    ids=["changed", "removed", "no-section", "empty-document", "no-document"],
+)
+def test_a_voicemail_mask_that_matches_nothing_stored_is_refused(stored):
+    read_before = _voicemail(provider="openai", api_key="voicemail-key-first")
+
+    response, saved = _save(stored, mask_workflow_configurations(read_before))
+
+    assert response.status_code == 422, response.text
+    assert saved is None
+    error = response.json()["error"]
+    assert error["code"] == "masked_secret_unmatched"
+    assert error["where"] == "workflow_configurations:voicemail_detection.api_key"
