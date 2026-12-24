@@ -2,6 +2,7 @@
 
 import pytest
 
+from api.errors.masked_secret import SecretDestinationChanged
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.masking import (
     mask_key,
@@ -304,3 +305,23 @@ def test_a_voicemail_section_with_no_provider_on_either_side_is_kept(no_provider
 
     assert response.status_code == 200, response.text
     assert saved == stored
+
+
+def test_a_voicemail_key_typed_with_its_provider_is_stored():
+    stored = _voicemail(api_key="voicemail-key-first")
+    configurations = _voicemail(provider="openai", api_key="second-voicemail-key")
+
+    response, saved = _save(stored, configurations)
+
+    assert response.status_code == 200, response.text
+    assert saved == configurations
+
+
+def test_an_unknown_provider_is_reported_before_a_voicemail_mask_that_matches_nothing():
+    stored = _voicemail(api_key="second-voicemail-key")
+    configurations = _voicemail(
+        provider="openai", api_key=mask_key("voicemail-key-first")
+    )
+
+    with pytest.raises(SecretDestinationChanged):
+        merge_workflow_configuration_secrets(configurations, stored, global_config=None)

@@ -246,6 +246,9 @@ URL, is a `422` `masked_secret_unmatched` and nothing is saved: read the configu
 send the full value. The same holds for the mask of the voicemail classifier's own key,
 `voicemail_detection.api_key`.
 
+The voicemail key stays with the provider it was saved with. A key stored without a provider has to
+be typed again when a provider is chosen: until then the save is a `422` `masked_secret_unmatched`.
+
 ## Knobs this build does not serve
 
 A knob this build cannot honour is a named `422`, not a value that is stored and reaches nothing.

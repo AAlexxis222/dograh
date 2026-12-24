@@ -1,7 +1,7 @@
 """What a save does with the stored secrets of a workflow configuration when it sends
 them back masked or leaves them out. ``model_overrides`` is restored in merge.py."""
 
-from api.errors.masked_secret import MaskedSecretUnmatched
+from api.errors.masked_secret import MaskedSecretUnmatched, SecretDestinationChanged
 from api.services.configuration.masking import (
     VOICEMAIL_DETECTION_KEY,
     contains_masked_key,
@@ -26,6 +26,10 @@ _MASK_MERGED_PATHS = tuple(
 )
 
 _VOICEMAIL_KEY_WHERE = f"{_WHERE}:{VOICEMAIL_DETECTION_KEY}.api_key"
+_KEY_WITHOUT_PROVIDER = (
+    "the stored key was saved without a provider, so it cannot be kept for the one "
+    "this save names"
+)
 
 
 def restore_workflow_secrets(merged: dict, existing_config: dict) -> None:
@@ -45,10 +49,11 @@ def _merge_voicemail_secret(merged: dict, existing_config: dict) -> None:
     stored one"; any other value is stored as sent (the block is
     ``extra="allow"``, so nothing upstream typed it).
 
-    A save that names a provider other than the stored one loses the key, and a
-    save that names none gets the stored provider back with it, so the key never
-    runs under another vendor. A mask that is not the mask of the stored key is
-    refused (``MaskedSecretUnmatched``).
+    The stored key only ever stays with the provider it was stored with. A save
+    that names another one loses the key, a save that names none gets the stored
+    provider back with it, and a key stored without a provider is refused
+    (``SecretDestinationChanged``) to a save that names one. A mask that is not
+    the mask of the stored key is refused (``MaskedSecretUnmatched``).
     """
     incoming = merged.get(VOICEMAIL_DETECTION_KEY)
     if not isinstance(incoming, dict):
@@ -66,6 +71,10 @@ def _merge_voicemail_secret(merged: dict, existing_config: dict) -> None:
         return
 
     provider, existing_provider = incoming.get("provider"), existing.get("provider")
+    if provider is not None and existing_provider is None:
+        raise SecretDestinationChanged(
+            _VOICEMAIL_KEY_WHERE, reason=_KEY_WITHOUT_PROVIDER
+        )
     if provider is not None and provider != existing_provider:
         incoming.pop("api_key", None)
         return
