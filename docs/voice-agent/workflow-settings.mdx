@@ -44,9 +44,9 @@ Some keys are rejected with `422` at the organization level:
 - **Secrets** — API keys and other credentials live on the workflow, behind their own gate.
 - **External PBX** — `external_pbx_field_mappings` and `external_pbx_lead_headers` are
   guarded by the workflow save policy, which an organization layer would bypass.
-- **AI model sections** — `model_overrides` and `model_configuration_v2_override` already
-  have their own organization level (model configurations), so a second one would be
-  ambiguous.
+- **AI model sections** — `model_overrides`, `model_configuration_v2_override` and
+  `model_configuration_override` are not set through this document; the organization's
+  models live in its model configurations.
 
 A document over 65,536 bytes of JSON is refused with `422` too. Each of these refusals carries
 a readable string in `detail` and an `error` object with `code`, `where` (the refused keys, as
