@@ -195,7 +195,14 @@ def test_committed_files_carry_the_rendered_default_values():
     for key, value in out["helm"]["web"].items():
         assert helm_web[key] == value, key
     helm_readme = (ROOT / "deploy/helm/dograh/README.md").read_text(encoding="utf-8")
-    assert f"{d.grace}s" in helm_readme and f"{d.drain_max}s" in helm_readme
+    # Every place the README states a rendered number next to its key, not only the first one.
+    for key, places in (
+        ("terminationGracePeriodSeconds", 2),
+        ("preStopSleepSeconds", 1),
+        ("drainMaxWaitSeconds", 1),
+    ):
+        stated = re.findall(key + r"\D{0,12}(\d+)", helm_readme)
+        assert stated == [str(out["helm"]["web"][key])] * places, key
 
     assert (
         _script_default("rolling_update.sh", "DRAIN_TIMEOUT")
