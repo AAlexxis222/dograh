@@ -2,10 +2,12 @@
        drainMaxWaitSeconds; if their sum reaches terminationGracePeriodSeconds the
        kubelet SIGKILLs mid-drain and cuts live calls. Fail the render instead of
        shipping that. web.sigtermHeadroomSeconds covers SIGTERM handling / uvicorn
-       shutdown. */}}
-{{- $drainBudget := add (int .Values.web.preStopSleepSeconds) (int .Values.web.drainMaxWaitSeconds) (int .Values.web.sigtermHeadroomSeconds) }}
+       shutdown; it is required because a missing value would count as 0 and
+       weaken this guard. */}}
+{{- $headroom := int (required "web.sigtermHeadroomSeconds is not set (null, or values reused from a release older than this key): render the web values again with python -m scripts.xpand.render_durations and pass them" .Values.web.sigtermHeadroomSeconds) }}
+{{- $drainBudget := add (int .Values.web.preStopSleepSeconds) (int .Values.web.drainMaxWaitSeconds) $headroom }}
 {{- if gt $drainBudget (int .Values.web.terminationGracePeriodSeconds) }}
-{{- fail (printf "web.preStopSleepSeconds (%d) + web.drainMaxWaitSeconds (%d) + %ds headroom = %ds exceeds web.terminationGracePeriodSeconds (%d); raise the grace period or lower the drain window" (int .Values.web.preStopSleepSeconds) (int .Values.web.drainMaxWaitSeconds) (int .Values.web.sigtermHeadroomSeconds) $drainBudget (int .Values.web.terminationGracePeriodSeconds)) }}
+{{- fail (printf "web.preStopSleepSeconds (%d) + web.drainMaxWaitSeconds (%d) + %ds headroom = %ds exceeds web.terminationGracePeriodSeconds (%d); raise the grace period or lower the drain window" (int .Values.web.preStopSleepSeconds) (int .Values.web.drainMaxWaitSeconds) $headroom $drainBudget (int .Values.web.terminationGracePeriodSeconds)) }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
