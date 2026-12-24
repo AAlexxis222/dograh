@@ -65,6 +65,9 @@ from api.services.configuration.credential_refs import (
     CredentialValueRefused,
 )
 from api.services.configuration.masking import MaskedSecretUnmatched
+from api.services.organization_workflow_configuration_defaults import (
+    OrganizationWorkflowConfigurationRejected,
+)
 from api.services.pipecat.tracing_config import (
     handle_langfuse_sync,
     load_all_org_langfuse_credentials,
@@ -195,35 +198,15 @@ async def handle_workflow_definition_not_visible(
     )
 
 
-@app.exception_handler(RegionError)
-async def handle_twilio_region_error(
-    _request: Request,
-    exc: RegionError,
-) -> JSONResponse:
-    """A Twilio region cannot be used as configured: answer a named 422.
+def _named_error(status_code: int, exc: Any) -> JSONResponse:
+    """VOZ-AC-B0-28 body. ``exc`` carries ``code``/``where``/``reason``/``hint``
+    (one NamedError base: VOZ-FU-B028-base).
 
     ``detail`` stays a readable string, as in every other handler here (the UI
     renders it as text); the stable code, reason, hint and where travel in
     ``error`` so a caller can act on them.
     """
 
-    return JSONResponse(
-        status_code=422,
-        content={
-            "detail": f"{exc.code}: {exc.reason}. {exc.hint}",
-            "error": {
-                "code": exc.code,
-                "reason": exc.reason,
-                "hint": exc.hint,
-                "where": exc.where,
-            },
-        },
-    )
-
-
-def _named_error(status_code: int, exc: Any) -> JSONResponse:
-    """VOZ-AC-B0-28 body, the shape of the region handler above. ``exc`` carries
-    ``code``/``where``/``reason``/``hint`` (one NamedError base: VOZ-FU-B028-base)."""
     return JSONResponse(
         status_code=status_code,
         content={
@@ -238,11 +221,28 @@ def _named_error(status_code: int, exc: Any) -> JSONResponse:
     )
 
 
+@app.exception_handler(RegionError)
+async def handle_twilio_region_error(
+    _request: Request,
+    exc: RegionError,
+) -> JSONResponse:
+    """A Twilio region cannot be used as configured: answer a named 422."""
+    return _named_error(422, exc)
+
+
 @app.exception_handler(MaskedSecretUnmatched)
 async def handle_masked_secret_unmatched(
     _request: Request, exc: MaskedSecretUnmatched
 ) -> JSONResponse:
     """A masked secret sent back with nothing stored behind it: never stored."""
+    return _named_error(422, exc)
+
+
+@app.exception_handler(OrganizationWorkflowConfigurationRejected)
+async def handle_organization_workflow_configuration_rejected(
+    _request: Request, exc: OrganizationWorkflowConfigurationRejected
+) -> JSONResponse:
+    """A document the organization workflow defaults may not hold: never stored."""
     return _named_error(422, exc)
 
 

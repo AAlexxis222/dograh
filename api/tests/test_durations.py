@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_default_ceiling_derivations():
     d = Durations.from_cell(ceiling_s=1200)
-    assert (d.slot_ttl, d.drain_max, d.grace) == (1260, 1260, 1305)
+    assert (d.slot_ttl, d.drain_max, d.grace) == (1260, 1260, 1335)
     # VOZ-AC-B3-66: heartbeat_renew_s <= slot_ttl / 3, default 300.
     assert d.heartbeat_renew_s == 300
     assert Durations.from_cell(ceiling_s=600).heartbeat_renew_s == 660 // 3
@@ -81,7 +81,7 @@ def test_non_positive_ceiling_is_a_named_error(ceiling):
 
 def test_from_env_defaults_to_1200_and_reads_the_cell_knob():
     assert Durations.from_env({}).ceiling == 1200
-    assert Durations.from_env({CEILING_ENV: "7200"}).grace == 15 + 7260 + 30
+    assert Durations.from_env({CEILING_ENV: "7200"}).grace == 15 + 7260 + 60
 
 
 def test_from_env_rejects_a_non_integer_ceiling():
@@ -99,10 +99,12 @@ def test_deployed_values_below_the_derived_ones_are_a_named_error():
     ]:
         with pytest.raises(DurationsError) as e:
             d.check_deployed({name: str(derived - 1)})
-        assert (
-            e.value.code == "durations_incoherent"
-            and name in e.value.reason
-            and e.value.hint
+        assert e.value.code == "durations_incoherent" and name in e.value.reason
+        # A margin of durations.py moves the derived values as the ceiling does, so the hint blames neither alone.
+        assert e.value.hint == (
+            "the cell env was rendered with other durations (the ceiling or a margin changed): "
+            "re-render the cell env from the ceiling: python -m scripts.xpand.render_durations, "
+            "then a drained restart"
         )
         d.check_deployed({name: str(derived)})  # equal is coherent
     d.check_deployed({})  # unset = not checked
@@ -193,11 +195,21 @@ def test_committed_files_carry_the_rendered_default_values():
     for key, value in out["helm"]["web"].items():
         assert helm_web[key] == value, key
     helm_readme = (ROOT / "deploy/helm/dograh/README.md").read_text(encoding="utf-8")
-    assert f"{d.grace}s" in helm_readme and f"{d.drain_max}s" in helm_readme
+    # Every place the README states a rendered number next to its key, not only the first one.
+    for key, places in (
+        ("terminationGracePeriodSeconds", 2),
+        ("preStopSleepSeconds", 1),
+        ("drainMaxWaitSeconds", 1),
+    ):
+        stated = re.findall(key + r"\D{0,12}(\d+)", helm_readme)
+        assert stated == [str(out["helm"]["web"][key])] * places, key
 
     assert (
         _script_default("rolling_update.sh", "DRAIN_TIMEOUT")
         == out["env"]["DRAIN_TIMEOUT"]
+    )
+    assert _script_default("rolling_update.sh", "STOP_TIMEOUT") == str(
+        d.sigterm_headroom_s
     )
     assert (
         _script_default("drain_web.sh", "DRAIN_MAX_WAIT")
@@ -322,7 +334,7 @@ def test_deployed_initial_delay_that_overruns_the_grace_is_a_named_error():
     env = {
         **_rendered_env(d),
         "DRAIN_INITIAL_DELAY": "600",
-    }  # 600 + 1260 + 30 > 1305: SIGKILL mid-drain
+    }  # 600 + 1260 + 60 > 1335: SIGKILL mid-drain
     with pytest.raises(DurationsError) as e:
         d.check_deployed(env)
     assert (
@@ -330,7 +342,7 @@ def test_deployed_initial_delay_that_overruns_the_grace_is_a_named_error():
         and "DRAIN_INITIAL_DELAY" in e.value.reason
         and e.value.hint
     )
-    # The SIGTERM headroom counts: 40 + 1260 fits the grace of 1305, 40 + 1260 + 30 does not.
+    # The SIGTERM headroom counts: 40 + 1260 fits the grace of 1335, 40 + 1260 + 60 does not.
     with pytest.raises(DurationsError):
         d.check_deployed({**_rendered_env(d), "DRAIN_INITIAL_DELAY": "40"})
     d.check_deployed({"DRAIN_INITIAL_DELAY": "600"})  # not all three set: not checked

@@ -240,6 +240,17 @@ organization level, where secrets do not belong. Deepgram is the provider that h
 takes effect only on a Flux model. In hosted deployments it also goes through the same egress check
 as every other runtime URL, so it cannot be pointed at an internal address.
 
+A save that leaves `url` out removes the stored one, and the run goes back to the constructor
+default. A mask that matches nothing stored, for example one read before someone else changed the
+URL, is a `422` `masked_secret_unmatched` and nothing is saved: read the configuration again, or
+send the full value. The same holds for the mask of the voicemail classifier's own key,
+`voicemail_detection.api_key`.
+
+The voicemail key stays with the provider it was saved with: a save that keeps the key and names no
+provider keeps the stored provider too, and the stored model unless it sends one. A key stored without
+a provider has to be typed again when a provider is chosen: until then the save is a `422`
+`masked_secret_unmatched`.
+
 ## Knobs this build does not serve
 
 A knob this build cannot honour is a named `422`, not a value that is stored and reaches nothing.

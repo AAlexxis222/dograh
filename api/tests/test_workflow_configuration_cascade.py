@@ -26,6 +26,10 @@ from api.services.configuration.default_configurations import (
     EffectiveDefaultConfigurationsResponse,
     build_default_configurations_response,
 )
+from api.services.organization_workflow_configuration_defaults import (
+    OrganizationWorkflowConfigurationRejected,
+    validate_organization_workflow_configuration_document,
+)
 
 # A minimal, valid effective AI-model configuration. Inlined rather than
 # imported from the pipeline integration helpers: this module is a fast unit
@@ -183,6 +187,14 @@ def test_passthrough_model_sections_replace_whole_and_lowest_layer_wins():
     assert _resolve(org, {}).effective["model_overrides"] == org["model_overrides"]
 
 
+def test_passthrough_model_link_replaces_whole_and_is_never_deep_merged():
+    org = {"model_configuration_override": {"llm": {"provider": "openai"}}}
+    wf = {"model_configuration_override": {"tts": {"provider": "deepgram"}}}
+    key = "model_configuration_override"
+    assert _resolve(org, wf).effective[key] == wf[key]
+    assert _resolve({}, wf).effective[key] == wf[key]
+
+
 def test_numeric_bound_is_clamped_in_effective_with_warning():
     resolved = _resolve({}, {"max_call_duration": 5000})
     assert resolved.effective["max_call_duration"] == MAX_CALL_DURATION_SECONDS
@@ -229,8 +241,20 @@ def test_organization_forbidden_keys_are_the_pbx_and_ai_model_sections():
         "external_pbx_lead_headers",
         "model_overrides",
         "model_configuration_v2_override",
+        "model_configuration_override",
     }
     assert PASSTHROUGH_KEYS <= ORGANIZATION_FORBIDDEN_KEYS
+
+
+@pytest.mark.parametrize("key", sorted(ORGANIZATION_FORBIDDEN_KEYS))
+def test_organization_document_with_a_forbidden_key_is_a_named_refusal(key):
+    with pytest.raises(OrganizationWorkflowConfigurationRejected) as refused:
+        validate_organization_workflow_configuration_document({key: {}})
+    error = refused.value
+    assert error.code == "organization_key_forbidden"
+    assert error.where == key
+    assert error.reason == f"keys not allowed at organization level: {key}"
+    assert error.hint
 
 
 def test_invalid_fallback_catalog_resolves_to_an_empty_one_with_two_warnings():

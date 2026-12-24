@@ -44,9 +44,23 @@ Some keys are rejected with `422` at the organization level:
 - **Secrets** — API keys and other credentials live on the workflow, behind their own gate.
 - **External PBX** — `external_pbx_field_mappings` and `external_pbx_lead_headers` are
   guarded by the workflow save policy, which an organization layer would bypass.
-- **AI model sections** — `model_overrides` and `model_configuration_v2_override` already
-  have their own organization level (model configurations), so a second one would be
-  ambiguous.
+- **AI model sections** — `model_overrides`, `model_configuration_v2_override` and
+  `model_configuration_override` are not set through this document; the organization's
+  models live in its model configurations.
+
+A document over 65,536 bytes of JSON is refused with `422` too. Each of these refusals carries
+a readable string in `detail` and an `error` object with `code`, `where` (the refused keys, as
+dotted paths), `reason` and `hint`:
+
+| `error.code` | Refused because |
+| --- | --- |
+| `organization_key_forbidden` | It carries an external PBX key or an AI model section |
+| `organization_secret_key_forbidden` | It carries, at any depth, a key named like a credential |
+| `organization_secret_path_forbidden` | It carries a setting that can hold a credential under another name, such as `service_tuning.stt.deepgram.ctor.url` |
+| `organization_document_too_large` | It is over the size limit; `where` is `document` |
+
+A value of the wrong type or out of range also gets `422`, with a list of validation errors in
+`detail` and no `error` object.
 
 Custom disposition codes set in the organization base are added to the catalog returned by
 `GET /api/v1/organizations/disposition-codes`, alongside the system codes and the codes

@@ -2077,6 +2077,29 @@ class TestCustomToolManagerUnit:
         if http_registered:
             assert registered["lookup"]["timeout_secs"] == 5.0
 
+    def test_registration_guard_needs_no_tool_manager(self):
+        from api.services.workflow.pipecat_engine_custom_tools import (
+            handler_timeout_secs,
+        )
+
+        def tool(category, **config):
+            return MockToolModel(
+                tool_uuid=f"{category}-uuid",
+                name=category,
+                description=category,
+                category=category,
+                definition={"schema_version": 1, "type": category, "config": config},
+            )
+
+        valid = tool("http_api", timeout_ms=2000)
+        invalid = tool("http_api", timeout_ms=0)
+        end_call = tool("end_call")
+
+        assert handler_timeout_secs(valid) == 2.0
+        with pytest.raises(ValueError):
+            handler_timeout_secs(invalid)
+        assert handler_timeout_secs(end_call) is None
+
     @pytest.mark.asyncio
     async def test_transfer_call_renders_destination_from_initial_context(self):
         """Transfer call tools resolve destination templates before provider calls."""

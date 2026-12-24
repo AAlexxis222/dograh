@@ -1330,8 +1330,9 @@ async def update_workflow(
         )
         if workflow_configurations and existing_workflow:
             # Responses mask secrets, and clients send the whole document back,
-            # so masked (or omitted) secrets must be restored from what is
-            # stored before anything below validates or persists them.
+            # so masked secrets must be restored from what is stored, or refused,
+            # before anything below validates or persists them. An omitted
+            # voicemail key is kept; any other omitted secret is not.
             workflow_configurations = merge_workflow_configuration_secrets(
                 workflow_configurations,
                 existing_configs,

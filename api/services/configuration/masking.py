@@ -42,9 +42,10 @@ MASK_MARKER = "***"  # substring that indicates a masked key
 SERVICE_SECRET_FIELDS = SECRET_LEAF_NAMES
 # The ``model_overrides`` sections merge.py restores real secrets into: a section outside this list (e.g.
 # "embeddings") is never unmasked on merge, so it must never be masked either. The rule holds for ``model_overrides``
-# only: ``model_configuration_v2_override`` is masked too and merge.py does not restore it, so a masked value sent back
-# on that section would be stored as the mask string. What stops that today is the explicit masked-value check in
-# ai_model_configuration.py, not the merger. Unifying the two descriptions of the secret set is a tracked follow-up.
+# only: ``model_configuration_v2_override`` is masked too and neither merge.py nor workflow_secrets.py restores it, so a
+# masked value sent back on that section would be stored as the mask string. What stops that today is the explicit
+# masked-value check in ai_model_configuration.py, not the merger. Unifying the two descriptions of the secret
+# set is a tracked follow-up.
 MODEL_OVERRIDE_FIELDS = MODEL_OVERRIDE_SECTIONS
 VOICEMAIL_DETECTION_KEY = "voicemail_detection"
 
@@ -226,7 +227,7 @@ def mask_workflow_configurations(config: Optional[Dict]) -> Optional[Dict]:
 
 
 # ---------------------------------------------------------------------------
-# Registry-driven mask / merge-back (workflow graphs, tool definitions)
+# Registry-driven mask / merge-back (workflow graphs, tool definitions, workflow configurations)
 # ---------------------------------------------------------------------------
 
 # How a list item keeps its identity between a read and a save, by the list's field name: a node by its id, a custom

@@ -124,7 +124,7 @@ class Durations:
     slot_margin_s: int = 60
     drain_margin_s: int = 60
     pre_stop_delay_s: int = 15
-    sigterm_headroom_s: int = 30
+    sigterm_headroom_s: int = 60
     # admission.pending_ttl_s: an admitted slot no worker has claimed yet expires after this (VOZ-AC-B3-22 lease).
     pending_ttl_s: int = 30
     # A worker whose claim failed retries after base, 2x base, ... up to claim_retry_cap_s.
@@ -265,8 +265,8 @@ class Durations:
                 raise DurationsError(
                     "durations_incoherent",
                     f"{name}={found[name]}s is below the {expected}s derived from {CEILING_ENV}={self.ceiling}",
-                    "the ceiling was changed without re-rendering the cell env: "
-                    "python -m scripts.xpand.render_durations, then a drained restart",
+                    "the cell env was rendered with other durations (the ceiling or a margin changed): "
+                    f"{_RERENDER_HINT}, then a drained restart",
                 )
         budget = (DRAIN_INITIAL_DELAY_ENV, DRAIN_MAX_WAIT_ENV, STOP_GRACE_ENV)
         if all(name in found for name in budget):

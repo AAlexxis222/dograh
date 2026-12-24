@@ -258,13 +258,14 @@ def test_call_role_drains_and_is_the_oom_victim(cfg):
 
 
 def _compose_seconds(duration):
-    """Compose renders 1305s as 21m45s."""
+    """Compose renders 1335s as 22m15s."""
     hours, minutes, seconds = (int(part or 0) for part in re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", duration).groups())
     return hours * 3600 + minutes * 60 + seconds
 
 
 def test_stop_grace_is_rendered_from_the_cell_env(cfg):
-    # VOZ-AC-B5-72: call waits for its longest call plus the drain; the other roles hold nothing and stop in 60 s.
+    # VOZ-AC-B5-72: call waits for the pre-stop delay, the drain window and the SIGTERM headroom; the other roles hold
+    # nothing and stop in 60 s.
     assert _compose_seconds(cfg["call"]["stop_grace_period"]) == _DURATIONS.grace
     for role in CELL_ROLES - {"call"}:
         assert _compose_seconds(cfg[role]["stop_grace_period"]) == ROLE_STOP_GRACE_S, role

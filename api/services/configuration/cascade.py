@@ -5,7 +5,7 @@ definition pinned by the run. Resolved once when the run is created and frozen
 on the run row; nothing at runtime resolves again.
 
 Merge semantics: dicts key by key, scalars replace, lists replace
-unless a rule declared *by path* opts into append-unique; the two AI-model
+unless a rule declared *by path* opts into append-unique; the AI-model
 sections pass through untouched because they have their own cascade.
 Validation is two-regime: the PUT keeps raising 422 through the schema; here
 stored documents are clamped with a warning, never rejected.
@@ -47,7 +47,15 @@ if TYPE_CHECKING:
 # Owned by api/services/configuration/ai_model_configuration.py: replaced
 # whole by the lowest layer that carries them, never deep-merged.
 PASSTHROUGH_KEYS: frozenset[str] = frozenset(
-    {"model_overrides", "model_configuration_v2_override"}
+    {
+        "model_overrides",
+        "model_configuration_v2_override",
+        # Upstream's link from a workflow to a model configuration of its catalog.
+        # Nothing in this tree reads it until the upstream merge brings its owner.
+        # Listed already so the organization layer refuses it and no two layers'
+        # links are ever deep-merged.
+        "model_configuration_override",
+    }
 )
 # Guarded by apply_external_pbx_mapping_policy (workflow PUT only); an org
 # layer would bypass that gate. The AI-model sections already have their
