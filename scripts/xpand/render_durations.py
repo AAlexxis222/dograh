@@ -20,6 +20,7 @@ def render(d: Durations) -> dict:
                 "terminationGracePeriodSeconds": d.grace,
                 "preStopSleepSeconds": d.pre_stop_delay_s,
                 "drainMaxWaitSeconds": d.drain_max,
+                "sigtermHeadroomSeconds": d.sigterm_headroom_s,
             }
         },
         "env": {name: str(value) for name, value in d.deployed_env().items()},
