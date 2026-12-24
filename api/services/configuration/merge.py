@@ -185,10 +185,14 @@ def merge_workflow_configuration_secrets(
     itself, any other one takes what it leaves out from the organization.
     ``None`` means the save read none (it carries no override section) and is
     compared as an organization without sections.
+
+    ``restore_workflow_secrets`` handles every other registered secret and refuses
+    a mask that matches nothing stored, also when nothing at all is stored.
     """
-    if not incoming_config or not existing_config:
+    if not incoming_config:
         return incoming_config
 
+    existing_config = existing_config or {}
     merged = copy.deepcopy(incoming_config)
     restore_workflow_secrets(merged, existing_config)
 

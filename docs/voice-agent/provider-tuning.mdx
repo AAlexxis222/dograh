@@ -241,7 +241,10 @@ takes effect only on a Flux model. In hosted deployments it also goes through th
 as every other runtime URL, so it cannot be pointed at an internal address.
 
 A save that leaves `url` out removes the stored one, and the run goes back to the constructor
-default.
+default. A mask that matches nothing stored, for example one read before someone else changed the
+URL, is a `422` `masked_secret_unmatched` and nothing is saved: read the configuration again, or
+send the full value. The same holds for the mask of the voicemail classifier's own key,
+`voicemail_detection.api_key`.
 
 ## Knobs this build does not serve
 
