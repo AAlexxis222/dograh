@@ -100,3 +100,31 @@ def test_non_string_voicemail_key_is_neither_masked_nor_merged(bad_key):
         stored, existing, global_config=EffectiveAIModelConfiguration()
     )
     assert merged["voicemail_detection"]["api_key"] == bad_key
+
+
+_URL = "wss://proxy.example/listen/first"
+_OTHER_URL = "wss://proxy.example/listen/second"
+
+
+def _save(stored, configurations):
+    """PUT *configurations* over the *stored* document: the response, and the document it stored (None when refused)."""
+    with _workflow_route(stored) as db:
+        response = _workflow_client().put(
+            "/workflow/33", json={"workflow_configurations": configurations}
+        )
+    call = db.update_workflow.await_args
+    return response, call.kwargs["workflow_configurations"] if call else None
+
+
+def _flux_ctor(ctor):
+    return {"service_tuning": {"stt": {"deepgram": {"ctor": ctor}}}}
+
+
+@pytest.mark.parametrize("ctor", [{"tag": ["a"]}, {}], ids=["tag-kept", "empty"])
+def test_a_tuned_url_left_out_of_the_save_is_removed(ctor):
+    configurations = _flux_ctor(ctor)
+
+    response, saved = _save(_flux_ctor({"url": _URL, "tag": ["a"]}), configurations)
+
+    assert response.status_code == 200, response.text
+    assert saved == configurations
