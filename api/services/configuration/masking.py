@@ -227,7 +227,7 @@ def mask_workflow_configurations(config: Optional[Dict]) -> Optional[Dict]:
 
 
 # ---------------------------------------------------------------------------
-# Registry-driven mask / merge-back (workflow graphs, tool definitions)
+# Registry-driven mask / merge-back (workflow graphs, tool definitions, workflow configurations)
 # ---------------------------------------------------------------------------
 
 # How a list item keeps its identity between a read and a save, by the list's field name: a node by its id, a custom

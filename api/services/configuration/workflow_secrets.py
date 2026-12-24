@@ -1,20 +1,35 @@
-"""Restore the stored secrets of a workflow configuration when a save sends them
-back masked or leaves them out. ``model_overrides`` is restored in merge.py."""
-
-from typing import Any
+"""What a save does with the stored secrets of a workflow configuration when it sends
+them back masked or leaves them out. ``model_overrides`` is restored in merge.py."""
 
 from api.services.configuration.masking import (
     VOICEMAIL_DETECTION_KEY,
     contains_masked_key,
-    is_mask_of,
+    merge_masked_paths,
 )
-from api.services.configuration.secrets_registry import find_secret_paths
+from api.services.configuration.secrets_registry import SECRET_PATHS
+
+_WHERE = "workflow_configurations"
+
+# Root keys whose registered secrets are not restored by merge_masked_paths:
+# voicemail_detection has its own merge below, model_overrides goes through
+# MODEL_OVERRIDE_FIELDS in merge.py, and model_configuration_v2_override through
+# an explicit masked-value check in ai_model_configuration.py (see the comment
+# above MODEL_OVERRIDE_FIELDS in masking.py for why that one is deliberately
+# not restored here).
+_SECRET_ROOTS_MERGED_ELSEWHERE = frozenset(
+    {VOICEMAIL_DETECTION_KEY, "model_overrides", "model_configuration_v2_override"}
+)
+_MASK_MERGED_PATHS = tuple(
+    path for path in SECRET_PATHS if path[0] not in _SECRET_ROOTS_MERGED_ELSEWHERE
+)
 
 
 def restore_workflow_secrets(merged: dict, existing_config: dict) -> None:
-    """Restore in place the voicemail key and the other registered secret leaves."""
+    """Restore in place the voicemail key and the other registered secret leaves
+    (e.g. ``service_tuning.*.*.ctor.url``) *merged* sends masked. Of those other
+    leaves, one left out is removed and a mask that matches nothing stored is refused."""
     _merge_voicemail_secret(merged, existing_config)
-    _merge_registered_secret_leaves(merged, existing_config)
+    merge_masked_paths(merged, existing_config, _MASK_MERGED_PATHS, where=_WHERE)
 
 
 def _merge_voicemail_secret(merged: dict, existing_config: dict) -> None:
@@ -46,45 +61,3 @@ def _merge_voicemail_secret(merged: dict, existing_config: dict) -> None:
         incoming.pop("api_key", None)
         return
     incoming["api_key"] = existing_key
-
-
-# Root keys whose registered secrets are restored by their own dedicated
-# merge above (voicemail_detection) or by an explicit masked-value check
-# elsewhere (model_overrides via MODEL_OVERRIDE_FIELDS in merge.py;
-# model_configuration_v2_override in ai_model_configuration.py — see the
-# comment above MODEL_OVERRIDE_FIELDS in masking.py for why that one is
-# deliberately not restored here).
-_SECRET_ROOTS_MERGED_ELSEWHERE = frozenset(
-    {VOICEMAIL_DETECTION_KEY, "model_overrides", "model_configuration_v2_override"}
-)
-
-
-def _merge_registered_secret_leaves(merged: dict, existing_config: dict) -> None:
-    """Restore any other registered secret leaf (e.g. ``service_tuning.*.*.ctor.url``)
-    when the incoming value is missing or the mask of the stored one."""
-    for path in find_secret_paths(existing_config):
-        if path[0] in _SECRET_ROOTS_MERGED_ELSEWHERE:
-            continue
-        existing_node: Any = existing_config
-        incoming_node: Any = merged
-        for part in path[:-1]:
-            if not isinstance(existing_node, dict) or part not in existing_node:
-                existing_node = None
-                break
-            existing_node = existing_node[part]
-            if not isinstance(incoming_node, dict):
-                incoming_node = None
-                continue
-            incoming_node = incoming_node.get(part)
-        if not isinstance(existing_node, dict) or not isinstance(incoming_node, dict):
-            continue
-        leaf = path[-1]
-        existing_value = existing_node.get(leaf)
-        if not isinstance(existing_value, str) or not existing_value:
-            continue
-        incoming_value = incoming_node.get(leaf)
-        if incoming_value is None or (
-            isinstance(incoming_value, str)
-            and is_mask_of(incoming_value, existing_value)
-        ):
-            incoming_node[leaf] = existing_value

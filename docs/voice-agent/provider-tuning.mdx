@@ -240,6 +240,9 @@ organization level, where secrets do not belong. Deepgram is the provider that h
 takes effect only on a Flux model. In hosted deployments it also goes through the same egress check
 as every other runtime URL, so it cannot be pointed at an internal address.
 
+A save that leaves `url` out removes the stored one, and the run goes back to the constructor
+default.
+
 ## Knobs this build does not serve
 
 A knob this build cannot honour is a named `422`, not a value that is stored and reaches nothing.
