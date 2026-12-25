@@ -150,6 +150,44 @@ async def test_embedding_check_uses_documents_from_pinned_definition(
     assert run_state.model_configuration_snapshot is None
 
 
+def _voicemail(api_key):
+    return {
+        "voicemail_detection": {
+            "enabled": True,
+            "use_workflow_llm": False,
+            "provider": "dograh",
+            "api_key": api_key,
+        }
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("frozen_key", "stored_key", "accepted"),
+    [("run-key", "unrelated-key", True), ("unrelated-key", "run-key", False)],
+    ids=["frozen_document_matches", "only_the_definition_matches"],
+)
+async def test_the_voicemail_key_is_checked_on_the_frozen_document(
+    catalog, run_state, frozen_key, stored_key, accepted
+):
+    """The call detects voicemail with the document frozen on the run; the definition's stored
+    one lacks the organization layer and can still be edited."""
+    catalog(connection(keys="run-key"), default=True)
+    run_state.effective_configurations = _voicemail(frozen_key)
+    run_state.definition.workflow_configurations.update(_voicemail(stored_key))
+    if accepted:
+        await service.resolve_run_model_configuration(
+            organization_id=1, workflow_run=run_state
+        )
+        return
+    with pytest.raises(HTTPException, match="Voicemail detection must use") as error:
+        await service.resolve_run_model_configuration(
+            organization_id=1, workflow_run=run_state
+        )
+    assert "unrelated-key" not in str(error.value)
+    assert run_state.model_configuration_snapshot is None
+
+
 @pytest.mark.asyncio
 async def test_pre_call_overrides_patch_visit_services_within_the_run_key(
     catalog, run_state, failures
