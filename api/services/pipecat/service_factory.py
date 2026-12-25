@@ -1393,6 +1393,71 @@ def _dialogue_plan(plan, model: str):
     )
 
 
+def _warn_dropped_flux_tts(plan) -> None:
+    """The ``tts.deepgram`` row describes Aura, so every knob of it is dropped
+    with a trace. The ``tts._all`` ctor ones do apply (silence).
+    """
+    for section, names in (
+        ("settings", plan.settings),
+        ("ctor", _tts_provider_ctor(plan)),
+    ):
+        _warn_dropped(
+            section, "tts.deepgram", "flux", names, "Flux TTS takes no tuning"
+        )
+
+
+def _elevenlabs_tts_ctor(plan) -> dict:
+    """The constructor arguments of ElevenLabs TTS that a run can tune."""
+    ctor = {"reconnect_on_error": plan.ctor.get("reconnect_on_error", False)}
+    if "auto_mode" in plan.ctor:
+        ctor["auto_mode"] = plan.ctor["auto_mode"]
+    if "enable_ssml_parsing" in plan.ctor:
+        ctor["enable_ssml_parsing"] = plan.ctor["enable_ssml_parsing"]
+    return ctor
+
+
+def _cartesia_tts_settings(
+    config, language: str, generation_config: GenerationConfig | None, plan
+) -> CartesiaTTSSettings:
+    settings_kwargs = {
+        "voice": config.voice,
+        "model": config.model,
+        "language": language,
+    }
+    if generation_config:
+        settings_kwargs["generation_config"] = generation_config
+    return build_settings(
+        CartesiaTTSSettings,
+        settings_kwargs,
+        # _build_msg calls .model_dump() on it (cartesia/tts.py:515-517),
+        # so the tuning document's plain object has to become the model.
+        coerce_settings(plan, {"generation_config": GenerationConfig.model_validate}),
+    )
+
+
+def _camb_tts_settings(config, voice_id: int, plan) -> CambTTSSettings:
+    # The same values the deprecated ``voice_id=`` / ``model=`` kwargs
+    # carried, as a settings delta (#10): the constructor applied a given
+    # model only, so a missing one stays the constructor's default here
+    # too rather than becoming an explicit None.
+    settings_kwargs: dict = {"voice": voice_id}
+    if config.model is not None:
+        settings_kwargs["model"] = config.model
+    return build_settings(CambTTSSettings, settings_kwargs, plan)
+
+
+def _xai_tts_settings(
+    config, voice: str, language: Language | str, plan
+) -> XAIWebsocketTTSSettings:
+    settings_kwargs = {"voice": voice, "language": language}
+    # B12: the configured speed used to stop here — the branch built the
+    # settings without it, so xAI always spoke at 1.0.
+    speed = getattr(config, "speed", None)
+    if speed and speed != 1.0:
+        settings_kwargs["speed"] = speed
+    return build_settings(XAIWebsocketTTSSettings, settings_kwargs, plan)
+
+
 @_report_service_factory_failures(ErrorSource.TTS, config_section="tts")
 def create_tts_service(
     user_config,
@@ -1440,20 +1505,12 @@ def create_tts_service(
         "push_silence_after_stop": "silence_time_s" in common.ctor,
         "silence_time_s": common.ctor.get("silence_time_s", 1.0),
     }
+    plan = tuning_for(tuning, "tts", user_config.tts.provider)
     if is_deepgram:
         voice = user_config.tts.voice
         speed = getattr(user_config.tts, "speed", None)
-        plan = tuning_for(tuning, "tts", ServiceProviders.DEEPGRAM.value)
         if getattr(user_config.tts, "model", None) == "flux":
-            # The ``tts.deepgram`` row describes Aura, so every knob of it is
-            # dropped with a trace. The ``tts._all`` ctor ones do apply (silence).
-            for section, names in (
-                ("settings", plan.settings),
-                ("ctor", _tts_provider_ctor(plan)),
-            ):
-                _warn_dropped(
-                    section, "tts.deepgram", "flux", names, "Flux TTS takes no tuning"
-                )
+            _warn_dropped_flux_tts(plan)
             return pin_websocket(
                 DeepgramFluxTTSService(
                     api_key=user_config.tts.api_key,
@@ -1490,7 +1547,6 @@ def create_tts_service(
         target = optional_runtime_service_url(base_url, "base_url")
         if base_url:
             kwargs["base_url"] = base_url
-        plan = tuning_for(tuning, "tts", ServiceProviders.OPENAI.value)
         settings = build_settings(
             OpenAITTSSettings,
             {"model": user_config.tts.model, "voice": user_config.tts.voice},
@@ -1525,7 +1581,6 @@ def create_tts_service(
         if speed is not None and speed != 1.0:
             settings_kwargs["speaking_rate"] = speed
 
-        plan = tuning_for(tuning, "tts", ServiceProviders.GOOGLE.value)
         return GoogleTTSService(
             credentials=credentials,
             location=location,
@@ -1544,7 +1599,6 @@ def create_tts_service(
         # scheme-less base_url contract.
         elevenlabs_url = elevenlabs_websocket_url(user_config.tts.base_url)
         target = validate_runtime_service_url(elevenlabs_url, "base_url")
-        plan = tuning_for(tuning, "tts", ServiceProviders.ELEVENLABS.value)
         base_settings = {
             "voice": voice_id,
             "model": user_config.tts.model,
@@ -1559,11 +1613,6 @@ def create_tts_service(
             settings_cls = ElevenLabsTTSSettings
             base_settings["speed"] = user_config.tts.speed
             base_settings["similarity_boost"] = 0.75
-        ctor = {"reconnect_on_error": plan.ctor.get("reconnect_on_error", False)}
-        if "auto_mode" in plan.ctor:
-            ctor["auto_mode"] = plan.ctor["auto_mode"]
-        if "enable_ssml_parsing" in plan.ctor:
-            ctor["enable_ssml_parsing"] = plan.ctor["enable_ssml_parsing"]
         return pin_websocket(
             tts_service_cls(
                 api_key=user_config.tts.api_key,
@@ -1571,7 +1620,7 @@ def create_tts_service(
                 settings=build_settings(settings_cls, base_settings, plan),
                 skip_text_types=["recording_router", "recording"],
                 **silence,
-                **ctor,
+                **_elevenlabs_tts_ctor(plan),
             ),
             target,
         )
@@ -1587,24 +1636,10 @@ def create_tts_service(
             GenerationConfig(**gen_config_kwargs) if gen_config_kwargs else None
         )
         language = getattr(user_config.tts, "language", None) or "en"
-        settings_kwargs = {
-            "voice": user_config.tts.voice,
-            "model": user_config.tts.model,
-            "language": language,
-        }
-        if generation_config:
-            settings_kwargs["generation_config"] = generation_config
-        plan = tuning_for(tuning, "tts", ServiceProviders.CARTESIA.value)
         return CartesiaTTSService(
             api_key=user_config.tts.api_key,
-            settings=build_settings(
-                CartesiaTTSSettings,
-                settings_kwargs,
-                # _build_msg calls .model_dump() on it (cartesia/tts.py:515-517),
-                # so the tuning document's plain object has to become the model.
-                coerce_settings(
-                    plan, {"generation_config": GenerationConfig.model_validate}
-                ),
+            settings=_cartesia_tts_settings(
+                user_config.tts, language, generation_config, plan
             ),
             skip_text_types=["recording_router", "recording"],
             **silence,
@@ -1616,7 +1651,6 @@ def create_tts_service(
         speed = getattr(user_config.tts, "speed", None)
         language = getattr(user_config.tts, "language", None) or "en-US"
         delivery_mode = getattr(user_config.tts, "delivery_mode", None) or "BALANCED"
-        plan = tuning_for(tuning, "tts", ServiceProviders.INWORLD.value)
         return InworldTTSService(
             api_key=user_config.tts.api_key,
             settings=build_settings(
@@ -1636,7 +1670,6 @@ def create_tts_service(
     elif user_config.tts.provider == ServiceProviders.DOGRAH.value:
         # Convert HTTP URL to WebSocket URL for TTS
         base_url = MPS_API_URL.replace("http://", "ws://").replace("https://", "wss://")
-        plan = tuning_for(tuning, "tts", ServiceProviders.DOGRAH.value)
         return DograhTTSService(
             base_url=base_url,
             api_key=user_config.tts.api_key,
@@ -1656,17 +1689,9 @@ def create_tts_service(
     elif user_config.tts.provider == ServiceProviders.CAMB.value:
         voice_id = int(getattr(user_config.tts, "voice", None) or "147320")
         language = getattr(user_config.tts, "language", None) or "en-us"
-        plan = tuning_for(tuning, "tts", ServiceProviders.CAMB.value)
-        # The same values the deprecated ``voice_id=`` / ``model=`` kwargs
-        # carried, as a settings delta (#10): the constructor applied a given
-        # model only, so a missing one stays the constructor's default here
-        # too rather than becoming an explicit None.
-        settings_kwargs: dict = {"voice": voice_id}
-        if user_config.tts.model is not None:
-            settings_kwargs["model"] = user_config.tts.model
         tts = CambTTSService(
             api_key=user_config.tts.api_key,
-            settings=build_settings(CambTTSSettings, settings_kwargs, plan),
+            settings=_camb_tts_settings(user_config.tts, voice_id, plan),
             skip_text_types=["recording_router", "recording"],
             **_tts_provider_ctor(plan),
         )
@@ -1675,7 +1700,6 @@ def create_tts_service(
         return tts
     elif user_config.tts.provider == ServiceProviders.SPEACHES.value:
         target = validate_runtime_service_url(user_config.tts.base_url, "base_url")
-        plan = tuning_for(tuning, "tts", ServiceProviders.SPEACHES.value)
         return pin_openai_client(
             SpeachesTTSService(
                 base_url=user_config.tts.base_url,
@@ -1712,7 +1736,6 @@ def create_tts_service(
         }
         if speed and speed != 1.0:
             settings_kwargs["speedAlpha"] = speed
-        plan = tuning_for(tuning, "tts", ServiceProviders.RIME.value)
         return RimeTTSService(
             api_key=user_config.tts.api_key,
             settings=build_settings(RimeTTSSettings, settings_kwargs, plan),
@@ -1755,7 +1778,6 @@ def create_tts_service(
         }
         if speed and speed != 1.0:
             settings_kwargs["pace"] = speed
-        plan = tuning_for(tuning, "tts", ServiceProviders.SARVAM.value)
         return SarvamTTSService(
             api_key=user_config.tts.api_key,
             settings=build_settings(SarvamTTSSettings, settings_kwargs, plan),
@@ -1782,7 +1804,6 @@ def create_tts_service(
             base_url = f"{base_url}/t2a_v2"
         target = validate_runtime_service_url(base_url, "base_url")
 
-        plan = tuning_for(tuning, "tts", ServiceProviders.MINIMAX.value)
         # One bidirectional WebSocket session serves the whole call: synthesis stops
         # when the caller interrupts, and word timestamps keep the spoken part of an
         # interrupted reply in the transcript. It is served from the same host as
@@ -1835,7 +1856,6 @@ def create_tts_service(
         }
         if rate:
             settings_kwargs["rate"] = rate
-        plan = tuning_for(tuning, "tts", ServiceProviders.AZURE_SPEECH.value)
         return AzureTTSService(
             api_key=user_config.tts.api_key,
             region=region,
@@ -1858,7 +1878,6 @@ def create_tts_service(
         }
         if speed and speed != 1.0:
             settings_kwargs["speed"] = speed
-        plan = tuning_for(tuning, "tts", ServiceProviders.SMALLEST.value)
         return SmallestTTSService(
             api_key=user_config.tts.api_key,
             settings=build_settings(SmallestTTSSettings, settings_kwargs, plan),
@@ -1875,16 +1894,9 @@ def create_tts_service(
                 pipecat_language = Language(language_code)
             except ValueError:
                 pipecat_language = Language.EN
-        settings_kwargs = {"voice": voice, "language": pipecat_language}
-        # B12: the configured speed used to stop here — the branch built the
-        # settings without it, so xAI always spoke at 1.0.
-        speed = getattr(user_config.tts, "speed", None)
-        if speed and speed != 1.0:
-            settings_kwargs["speed"] = speed
-        plan = tuning_for(tuning, "tts", ServiceProviders.XAI.value)
         return XAITTSService(
             api_key=user_config.tts.api_key,
-            settings=build_settings(XAIWebsocketTTSSettings, settings_kwargs, plan),
+            settings=_xai_tts_settings(user_config.tts, voice, pipecat_language, plan),
             skip_text_types=["recording_router", "recording"],
             **silence,
         )
@@ -2002,6 +2014,40 @@ _LLM_KEY_REQUIRED = frozenset(
 )
 
 
+def _require_llm_api_key(provider: str, api_key: str | None) -> None:
+    """Refuse a provider that cannot be built without a key and has none."""
+    if provider in _LLM_KEY_REQUIRED and not api_key:
+        # A configuration carries the enum member, whose f-string is not its value.
+        name = ServiceProviders(provider).value
+        raise HTTPException(
+            status_code=400,
+            detail=KnobRefusal(
+                code="api_key_missing",
+                where=f"llm.{name}.api_key",
+                reason=f"the {name} LLM has no API key",
+                hint=f"set the API key of the {name} connection this agent uses",
+            ).as_detail(),
+        )
+
+
+def _google_llm_settings(settings_class, base: dict[str, Any], plan):
+    settings = build_settings(settings_class, base, plan)
+    # Pipecat owns tools; the SDK must return calls without executing them.
+    settings.extra["automatic_function_calling"] = {"disable": True}
+    return settings
+
+
+def _openrouter_llm_settings(
+    base: dict[str, Any], plan, provider_order: list[str] | None
+) -> OpenRouterLLMSettings:
+    settings = build_settings(OpenRouterLLMSettings, base, plan)
+    if provider_order:
+        # OpenRouter's provider preferences are a request-body field the
+        # OpenAI client does not know, so they travel in extra_body.
+        settings.extra["extra_body"] = {"provider": {"order": provider_order}}
+    return settings
+
+
 @_report_service_factory_failures(ErrorSource.LLM, provider_argument=0)
 def create_llm_service_from_provider(
     provider: str,
@@ -2053,18 +2099,7 @@ def create_llm_service_from_provider(
     config_cls = REGISTRY[ServiceType.LLM].get(provider)
     if config_cls is None:
         raise HTTPException(status_code=400, detail=f"Invalid LLM provider {provider}")
-    if provider in _LLM_KEY_REQUIRED and not api_key:
-        # A configuration carries the enum member, whose f-string is not its value.
-        name = ServiceProviders(provider).value
-        raise HTTPException(
-            status_code=400,
-            detail=KnobRefusal(
-                code="api_key_missing",
-                where=f"llm.{name}.api_key",
-                reason=f"the {name} LLM has no API key",
-                hint=f"set the API key of the {name} connection this agent uses",
-            ).as_detail(),
-        )
+    _require_llm_api_key(provider, api_key)
     if isinstance(temperature, NotGiven):
         temperature = config_cls.model_fields["temperature"].default
     try:
@@ -2121,16 +2156,11 @@ def create_llm_service_from_provider(
         target = optional_runtime_service_url(base_url, "base_url")
         if base_url:
             kwargs["base_url"] = base_url
-        settings = build_settings(OpenRouterLLMSettings, chat_base, plan)
-        if provider_order:
-            # OpenRouter's provider preferences are a request-body field the
-            # OpenAI client does not know, so they travel in extra_body.
-            settings.extra["extra_body"] = {"provider": {"order": provider_order}}
         return pin_openai_client(
             OpenRouterLLMService(
                 enable_direct_mode=enable_direct_mode,
                 api_key=api_key,
-                settings=settings,
+                settings=_openrouter_llm_settings(chat_base, plan, provider_order),
                 **kwargs,
             ),
             target,
@@ -2146,12 +2176,6 @@ def create_llm_service_from_provider(
             DograhGoogleVertexLLMService if is_vertex else DograhGoogleLLMService
         )
         settings_class = GoogleVertexLLMSettings if is_vertex else GoogleLLMSettings
-        settings = build_settings(
-            settings_class, {"model": model, **sampling_settings}, plan
-        )
-        # Pipecat owns tools; the SDK must return calls without executing them.
-        settings.extra["automatic_function_calling"] = {"disable": True}
-
         connection: dict[str, Any] = (
             {
                 "credentials": credentials,
@@ -2165,7 +2189,9 @@ def create_llm_service_from_provider(
         service_options: dict[str, Any] = {
             **connection,
             "enable_direct_mode": enable_direct_mode,
-            "settings": settings,
+            "settings": _google_llm_settings(
+                settings_class, {"model": model, **sampling_settings}, plan
+            ),
         }
         service = service_class(**service_options)
         # Gemini's opaque signatures may not transfer between platforms,
