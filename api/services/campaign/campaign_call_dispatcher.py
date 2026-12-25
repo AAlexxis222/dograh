@@ -202,6 +202,24 @@ class CampaignCallDispatcher:
                 f"queued_run_ids={queued_run_ids}; error={revert_error}"
             )
 
+    @staticmethod
+    def _signed_answer_url(
+        backend_endpoint: str,
+        webhook_endpoint: str,
+        workflow_id: int,
+        workflow_run_id: int,
+        organization_id: int,
+    ) -> str:
+        from api.services.telephony import ws_auth
+
+        return ws_auth.build_answer_url(
+            backend_endpoint,
+            webhook_endpoint,
+            workflow_id,
+            workflow_run_id,
+            organization_id,
+        )
+
     async def dispatch_call(
         self,
         queued_run: QueuedRunModel,
@@ -209,8 +227,6 @@ class CampaignCallDispatcher:
         concurrency_slot: CallConcurrencySlot,
     ) -> WorkflowRunModel:
         """Own the acquired slot until a provider accepts (or may have accepted) a call."""
-        from api.services.telephony import ws_auth
-
         workflow_run = None
         attempted = False
         accepted = False
@@ -288,7 +304,7 @@ class CampaignCallDispatcher:
                 raise ValueError(quota.error_message or "Quota exceeded")
 
             backend_endpoint, _ = await get_backend_endpoints()
-            webhook_url = ws_auth.build_answer_url(
+            webhook_url = self._signed_answer_url(
                 backend_endpoint,
                 provider.WEBHOOK_ENDPOINT,
                 workflow_id,
