@@ -271,6 +271,29 @@ class TurnSignalAbsorberProcessor(FrameProcessor):
         # ``emitted`` set for text that never left.
         held_turn.emitted = held_turn.held_text
 
+    async def _on_flux_stop(self) -> None:
+        if self._turn is not None and not self._turn.final_seen:
+            self._turn.stop_seen = True
+            if self._turn.cut_short is not None:
+                await self._deliver_cut_short(self._turn, self._turn.cut_short)
+        self.stats["discarded_ProposedUserStoppedSpeakingFrame"] += 1
+
+    def _cut_short_as_interim(
+        self, frame: TranscriptionFrame
+    ) -> InterimTranscriptionFrame:
+        # The STT's socket closed mid-turn (``_end_turn_cut_short``), so this is the last
+        # interim again and not one of the finals ``_on_flux_final`` reconciles. The stop
+        # proposal right behind it delivers what the turn still owes.
+        if frame.text.strip():
+            self._turn_or_new().cut_short = frame
+        return InterimTranscriptionFrame(
+            frame.text,
+            frame.user_id,
+            frame.timestamp,
+            frame.language,
+            result=frame.result,
+        )
+
     async def _deliver_cut_short(self, turn: FluxTurn, frame: TranscriptionFrame):
         """Send what a turn cut short still owes: nothing else will bring its text."""
         await self._cancel_wait()
@@ -446,25 +469,10 @@ class TurnSignalAbsorberProcessor(FrameProcessor):
             self.stats["discarded_ProposedUserStartedSpeakingFrame"] += 1
             return
         if isinstance(frame, ProposedUserStoppedSpeakingFrame):
-            if self._turn is not None and not self._turn.final_seen:
-                self._turn.stop_seen = True
-                if self._turn.cut_short is not None:
-                    await self._deliver_cut_short(self._turn, self._turn.cut_short)
-            self.stats["discarded_ProposedUserStoppedSpeakingFrame"] += 1
+            await self._on_flux_stop()
             return
         if isinstance(frame, TranscriptionFrame) and not frame.finalized:
-            # The STT's socket closed mid-turn (``_end_turn_cut_short``), so this is the last
-            # interim again and not one of the finals the branches below reconcile. The stop
-            # proposal right behind it delivers what the turn still owes.
-            if frame.text.strip():
-                self._turn_or_new().cut_short = frame
-            frame = InterimTranscriptionFrame(
-                frame.text,
-                frame.user_id,
-                frame.timestamp,
-                frame.language,
-                result=frame.result,
-            )
+            frame = self._cut_short_as_interim(frame)
         if isinstance(frame, InterimTranscriptionFrame):
             turn = self._turn_or_new()
             high_water = turn.high_water
