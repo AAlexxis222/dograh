@@ -49,6 +49,12 @@ const MODEL_SECTION = "models";
 // Hooks cannot be conditional; until the real configurations arrive the views
 // that need them are disabled, so this placeholder is never edited.
 const NO_CONFIGURATIONS = {};
+const editableConfigurations = (state: WorkflowSettingsState["configurationState"]) => state?.effective ?? NO_CONFIGURATIONS;
+
+/** Renders its children only where the chat builder is available. */
+function BuilderOnly({ enabled, children }: { enabled: boolean | undefined; children: React.ReactNode }) {
+    return enabled ? children : null;
+}
 
 /**
  * The editor's view switcher and the views it switches between.
@@ -92,7 +98,7 @@ export function EditorSetup({ view, onViewChange, onSavingChange, configurationL
     // Until the configurations arrive the views that edit them would start
     // from empty forms.
     const ready = configurationState != null;
-    const model = useWorkflowModelOverride({ workflowName, workflowConfigurations: configurationState?.effective ?? NO_CONFIGURATIONS, onSave: saveWorkflowConfigurations });
+    const model = useWorkflowModelOverride({ workflowName, workflowConfigurations: editableConfigurations(configurationState), onSave: saveWorkflowConfigurations });
     // Model edits the autosave cannot finish on its own would be lost on leaving the editor.
     useUnsavedChanges(MODEL_SECTION, model.dirty);
     const { pendingSave } = model;
@@ -116,7 +122,9 @@ export function EditorSetup({ view, onViewChange, onSavingChange, configurationL
             <div role="toolbar" aria-label="Editor" className="nodrag nopan pointer-events-auto rounded-xl border bg-card p-1 shadow-md">
                 <Tabs value={view} onValueChange={next => switchView(next as EditorView)}>
                     <TabsList className="h-8" aria-label="Editor view">
-                        {builderEnabled && <TabsTrigger value="builder" className={TAB}><MessageSquare className="h-4 w-4" aria-hidden />Builder</TabsTrigger>}
+                        <BuilderOnly enabled={builderEnabled}>
+                        <TabsTrigger value="builder" className={TAB}><MessageSquare className="h-4 w-4" aria-hidden />Builder</TabsTrigger>
+                        </BuilderOnly>
                         <TabsTrigger value="canvas" className={TAB} disabled={builderBusy}><Workflow className="h-4 w-4" aria-hidden />Canvas</TabsTrigger>
                         <TabsTrigger value="model" className={TAB} disabled={!ready || builderBusy} title={ready ? model.summary : "Loading…"}>
                             <Brain className="h-4 w-4" aria-hidden />Model
@@ -134,11 +142,13 @@ export function EditorSetup({ view, onViewChange, onSavingChange, configurationL
             <ConfigurationLoadError message={configurationLoadError} onRetry={reloadConfiguration} />
         </div>}
 
-        {builderEnabled && builderOpened && <section aria-label="Agent builder" hidden={view !== "builder"} className="absolute inset-0 z-20 overflow-y-auto bg-background">
+        <BuilderOnly enabled={builderEnabled}>
+        {builderOpened && <section aria-label="Agent builder" hidden={view !== "builder"} className="absolute inset-0 z-20 overflow-y-auto bg-background">
             <div className="mx-auto w-full max-w-[1500px] px-6 pb-10 pt-20">
                 <WorkflowBuilder workflowId={workflowId} disabled={builderDisabled} onSaved={onBuilderSaved} onBusyChange={onBuilderBusyChange} />
             </div>
         </section>}
+        </BuilderOnly>
 
         {view === "model" && ready && <section aria-label="Model configuration" className="absolute inset-0 z-20 overflow-y-auto bg-background">
             <div className="mx-auto w-full max-w-3xl px-6 pb-16 pt-20">
