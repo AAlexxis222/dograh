@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from loguru import logger
 from pydantic import ValidationError
 
+from api.constants import MPS_API_URL
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
 from api.services.configuration.registry import (
     AWS_NOVA_SONIC_REGIONS,
@@ -194,6 +195,47 @@ async def test_dograh_flux_sends_mip_opt_out_true(monkeypatch):
     )
     captured = await capture_ws_connect(monkeypatch, service)
     assert query_params(captured["url"])["mip_opt_out"] == ["true"]
+
+
+@pytest.mark.parametrize(
+    "build, socket",
+    [
+        pytest.param(
+            lambda: create_stt_service(
+                _stt_user_config(model="flux-general-multi"), audio_config()
+            ),
+            f"{EU_WS}/v2/listen?",
+            id="flux-stt",
+        ),
+        pytest.param(
+            lambda: create_stt_service(
+                user_config_stt("dograh", model="ignored", language="en"),
+                audio_config(),
+            ),
+            f"{MPS_API_URL.replace('http', 'ws', 1)}/api/v1/stt/flux?",
+            id="dograh-flux-stt",
+        ),
+        pytest.param(
+            lambda: create_tts_service(
+                _tts_user_config(model="flux", voice="flux-heather-en"), audio_config()
+            ),
+            f"{EU_WS}/v2/speak?",
+            id="flux-tts",
+        ),
+    ],
+)
+async def test_every_flux_connection_keeps_the_host_and_the_opt_out(
+    monkeypatch, build, socket
+):
+    # The first connection and a reconnect build their URL separately, so both
+    # are read at the websockets client pipecat calls.
+    service = build()
+    captured = await capture_ws_connect(monkeypatch, service)
+    await service._reconnect_websocket(1)
+    assert len(captured["urls"]) == 2
+    for url in captured["urls"]:
+        assert url.startswith(socket)
+        assert query_params(url)["mip_opt_out"] == ["true"]
 
 
 # --- tuning cannot turn it back off -------------------------------------------

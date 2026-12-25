@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs, urlsplit
 
 from pipecat.processors.aggregators.llm_context import LLMContext
+from websockets.datastructures import Headers
 
 from api.services.pipecat.audio_config import AudioConfig
 
@@ -77,45 +78,30 @@ def query_params(url: str) -> dict[str, list[str]]:
 async def capture_ws_connect(monkeypatch, service) -> dict[str, Any]:
     """Drive ``service._connect()`` with the websockets client faked.
 
-    Works for the Flux STT services (Deepgram, Dograh) exercised by the
-    control tests. Both go through ``pipecat.services.websocket_service
-    .websocket_connect`` (websocket_service.py:119), but two things the
-    original design assumed don't hold for them and are worked around here:
+    What is captured is the call to ``websockets`` itself: pipecat's
+    ``WebsocketService._websocket_connect`` (websocket_service.py:236) is the
+    one place that makes it, below every override of a service (Dograh Flux
+    replaces the Authorization header there) and below ``pin_websocket``.
+    ``url`` and ``headers`` are those of the last connection, ``urls`` has
+    one entry per connection, a reconnect included.
 
-    - Their ``_connect_websocket()`` asserts ``_websocket_url`` is already
-      set (deepgram/flux/stt.py:315); that URL is only built inside the
-      concrete ``_connect()`` override (deepgram/flux/stt.py:279-281,
-      dograh/flux/stt.py analogous), so this drives ``_connect()`` rather
-      than calling ``_connect_websocket()`` directly.
-    - After connecting, they await ``_connection_established_event``, set
-      only once the receive task observes a "Connected" message from the
-      real server (deepgram/flux/base.py:204,617). No real server exists
-      here, so ``create_task`` is stubbed to drop the receive/watchdog
-      coroutines (closing them to avoid a "never awaited" RuntimeWarning,
-      mirroring TaskManager.create_task's own cleanup at
-      task_manager.py:196-207) and the fake connect sets the event itself,
-      once it stands in for the real connection, so the wait resolves
-      immediately instead of hanging. (The event is cleared right before the
-      connect call inside ``_connect_websocket()``, so arming it any earlier
-      would just be wiped.)
+    ``_connect()`` is driven, not ``_connect_websocket()``, because Flux STT
+    builds its URL there (deepgram/flux/stt.py:298). No real server exists, so
+    ``create_task`` is stubbed to drop the receive and watchdog coroutines,
+    closing them to avoid a "never awaited" RuntimeWarning.
     """
-    captured: dict[str, Any] = {}
+    captured: dict[str, Any] = {"urls": []}
 
     async def fake_connect(url, *args, **kwargs):
         captured["url"] = url
+        captured["urls"].append(url)
         captured["headers"] = kwargs.get("additional_headers", {})
         ws = MagicMock()
-        ws.response = SimpleNamespace(headers={})
+        # The services read the handshake's headers with ``raw_items()``.
+        ws.response = SimpleNamespace(headers=Headers())
         ws.send = AsyncMock()
         ws.close = AsyncMock()
-        # `_connect_websocket()` clears `_connection_established_event` right
-        # before opening the connection (deepgram/flux/stt.py:310-311) and
-        # only awaits it afterwards, so pre-arming before `_connect()` is
-        # called would just get wiped. Set it here instead, once this fake
-        # stands in for the real connection.
-        connected_event = getattr(service, "_connection_established_event", None)
-        if connected_event is not None:
-            connected_event.set()
+        ws.ping = AsyncMock()
         return ws
 
     def fake_create_task(coro, *args, **kwargs):
