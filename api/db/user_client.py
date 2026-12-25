@@ -89,7 +89,7 @@ class UserClient(BaseDBClient):
             raise ValueError(
                 f"code=user_configuration_secret_key where=user_configurations.{key} "
                 "reason=this Core upsert cannot encrypt a document that holds secrets "
-                "hint=write it with update_user_configuration (ORM)"
+                "hint=write it through UserConfigurationModel (ORM)"
             )
         async with self.async_session() as session:
             stmt = insert(UserConfigurationModel.__table__).values(

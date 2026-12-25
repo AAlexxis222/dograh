@@ -17,7 +17,6 @@ from sqlalchemy.inspection import inspect
 
 from api.db import models as m
 from api.enums import UserConfigurationKey
-from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.security import credential_box
 from api.services.security.secret_surfaces import SURFACES
 from api.tests._at_rest_seed import CANARY, DOCUMENTS, TOKEN, build_row, new_context
@@ -388,7 +387,7 @@ async def test_core_updates_of_credentials_and_tools_are_encrypted(
 
 
 @pytest.mark.asyncio
-async def test_core_updates_of_workflow_configurations_are_encrypted(
+async def test_core_update_of_a_draft_configuration_is_encrypted(
     master_key, ctx, db_session, async_session
 ):
     org, user = ctx["org"], ctx["user"]
@@ -399,31 +398,16 @@ async def test_core_updates_of_workflow_configurations_are_encrypted(
         workflow.id, workflow_configurations={}
     )
     await db_session.update_definition_configurations(draft.id, CONFIG)
-    published = (await _definitions(async_session, workflow.id))[0][0]
-    await db_session.bulk_update_workflow_model_configurations(
-        organization_id=org.id,
-        workflow_updates=[(workflow.id, CONFIG)],
-        definition_updates=[(published, CONFIG)],
+
+    raw = await _raw(
+        async_session, "workflow_definitions", "workflow_configurations", draft.id
     )
-
-    for table, row_id in (
-        ("workflow_definitions", draft.id),
-        ("workflow_definitions", published),
-        ("workflows", workflow.id),
-    ):
-        raw = await _raw(async_session, table, "workflow_configurations", row_id)
-        assert CANARY not in raw and TOKEN.search(raw), (table, raw)
-
-    # Each token decrypts for its own row: a seal with the wrong id fails here.
+    assert CANARY not in raw and TOKEN.search(raw), raw
+    # The token decrypts for its own row: a seal with the wrong id fails here.
     async_session.expunge_all()
-    for model, row_id in (
-        (m.WorkflowDefinitionModel, draft.id),
-        (m.WorkflowDefinitionModel, published),
-        (m.WorkflowModel, workflow.id),
-    ):
-        assert (
-            await async_session.get(model, row_id)
-        ).workflow_configurations == CONFIG
+    assert (
+        await async_session.get(m.WorkflowDefinitionModel, draft.id)
+    ).workflow_configurations == CONFIG
 
 
 @pytest.mark.asyncio
@@ -478,11 +462,17 @@ async def test_column_selects_return_plaintext(
 async def test_user_configurations_encrypt_only_the_model_configuration(
     master_key, ctx, db_session, async_session
 ):
-    user = ctx["user"]
-    configuration = EffectiveAIModelConfiguration.model_validate(
-        {"llm": {"provider": "openai", "api_key": CANARY, "model": "gpt-4.1"}}
+    # Nothing writes the retired model configuration any more; its stored rows are kept, encrypted.
+    user, retired = ctx["user"], UserConfigurationKey.MODEL_CONFIGURATION.value
+    configuration = {
+        "llm": {"provider": "openai", "api_key": CANARY, "model": "gpt-4.1"}
+    }
+    async_session.add(
+        m.UserConfigurationModel(
+            user_id=user.id, key=retired, configuration=configuration
+        )
     )
-    await db_session.update_user_configuration(user.id, configuration)
+    await async_session.flush()
     await db_session.upsert_user_configuration_value(
         user.id, UserConfigurationKey.ONBOARDING.value, {"step": CANARY}
     )
@@ -502,14 +492,15 @@ async def test_user_configurations_encrypt_only_the_model_configuration(
     )
     assert json.loads(rows["ONBOARDING"]) == {"step": CANARY}
     async_session.expunge_all()
-    assert (await db_session.get_user_configurations(user.id)).llm.api_key == CANARY
+    assert (
+        await db_session.get_user_configuration_value(user.id, retired) == configuration
+    )
 
-    with pytest.raises(ValueError, match="user_configuration_secret_key"):
+    with pytest.raises(ValueError, match="user_configuration_secret_key") as refused:
         await db_session.upsert_user_configuration_value(
-            user.id,
-            UserConfigurationKey.MODEL_CONFIGURATION.value,
-            {"llm": {"api_key": CANARY}},
+            user.id, retired, {"llm": {"api_key": CANARY}}
         )
+    assert "hint=write it through UserConfigurationModel (ORM)" in str(refused.value)
 
 
 @pytest.mark.asyncio
