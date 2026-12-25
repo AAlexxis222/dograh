@@ -170,7 +170,13 @@ async def _handle_answer(engine: "PipecatEngine", supervisor) -> AnswerAction | 
                         "answer_message_failed", abort_immediately=True
                     )
                     return
-                if not engine._is_realtime and engine.greeting.awaiting_turn:
+                # An unresolved turn already had its time: speech whose end never
+                # arrives would keep the inference gate closed for the whole call.
+                if (
+                    not engine._is_realtime
+                    and verdict.reason != "unresolved_turn"
+                    and engine.greeting.awaiting_turn
+                ):
                     interrupted = await engine.greeting.wait_for_turn()
                 interrupted = interrupted or engine.greeting.has_completed_turn
                 supervisor.release()
