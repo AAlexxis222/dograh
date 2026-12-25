@@ -25,7 +25,7 @@ def recording(pk=42, *, org=1, name="welcome", transcript="Hello"):
         organization_id=org,
         recording_id=name,
         transcript=transcript,
-        storage_key=f"recordings/{org}/{pk}.wav",
+        storage_key=f"recordings/{org}/{name}/{pk}.wav",
         storage_backend="s3",
         created_at=datetime(2020, 1, 1, tzinfo=UTC),
         is_active=True,
@@ -653,7 +653,7 @@ async def test_batch_create_invalidates_once_including_partial_commits(
         recordings=[
             {
                 "recording_id": f"greeting-{i}",
-                "storage_key": f"recordings/1/{i}.wav",
+                "storage_key": f"recordings/1/greeting-{i}/audio.wav",
                 "transcript": "Hello",
             }
             for i in range(20)
