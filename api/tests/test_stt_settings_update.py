@@ -251,7 +251,7 @@ async def test_speaches_applies_language_to_next_transcription_request():
         ("provider", "cartesia"),
         ("model", "flux-general-multi"),
         ("api_key", "other-key"),
-        ("base_url", "https://api.eu.deepgram.com"),
+        ("base_url", "https://api.deepgram.com"),
     ],
 )
 def test_connection_changes_do_not_apply_settings(field, value):
