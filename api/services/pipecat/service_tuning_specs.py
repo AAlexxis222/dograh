@@ -268,10 +268,14 @@ def _fields(settings_cls: type, *exclude: str) -> frozenset[str]:
     return frozenset(names - REGISTRY_OWNED - set(exclude))
 
 
+# The fields the Settings classes gained with pipecat 1.16 are excluded in every
+# row below, by name: nobody has decided to open them. test_settings_allow_lists.py
+# holds what each row opens, so the next bump cannot widen one unseen.
 FLUX_SETTINGS = _fields(
-    DeepgramFluxSTTSettings
+    DeepgramFluxSTTSettings, "redact_usage"
 )  # eager_eot_threshold, eot_threshold, eot_timeout_ms, keyterm, min_confidence, numerals, language_hints
-NOVA_SETTINGS = _fields(DeepgramSTTSettings)
+NOVA_SETTINGS = _fields(DeepgramSTTSettings, "language_hint", "speaker_format")
+_OPENAI_SEGMENTS_STT_SETTINGS = _fields(OpenAISTTSettings, "speaker_format")
 
 SPECS: dict[tuple[str, str], TuningSpec] = {}
 # Deepgram is one provider with two wire protocols; the allow-list is the
@@ -334,7 +338,7 @@ SPECS[("stt", "elevenlabs")] = TuningSpec(
     "stt",
     "elevenlabs",
     ElevenLabsRealtimeSTTSettings,
-    _fields(ElevenLabsRealtimeSTTSettings),
+    _fields(ElevenLabsRealtimeSTTSettings, "secondary_languages"),
     service_classes=(ElevenLabsRealtimeSTTService,),
     ctor_allowed=frozenset({"commit_strategy", "include_timestamps"}),
     ctor_choices={"commit_strategy": frozenset({"vad", "manual"})},
@@ -348,11 +352,22 @@ SPECS[("stt", "cartesia")] = TuningSpec(
     "stt",
     "cartesia",
     CartesiaSTTSettings,
-    _fields(CartesiaSTTSettings),
+    _fields(CartesiaSTTSettings, "max_silence_duration_secs", "min_volume"),
     service_classes=(CartesiaSTTService, CartesiaTurnsSTTService),
 )
 SPECS[("stt", "smallest")] = TuningSpec(
-    "stt", "smallest", SmallestSTTSettings, _fields(SmallestSTTSettings)
+    "stt",
+    "smallest",
+    SmallestSTTSettings,
+    _fields(
+        SmallestSTTSettings,
+        "emotion_detection",
+        "eou_timeout_ms",
+        "gender_detection",
+        "itn_normalize",
+        "no_format_delay",
+        "speaker_format",
+    ),
 )
 # OpenAI is one provider with two transcription services: the segmented Audio
 # API one and the realtime transcription session, selected by ``options.api``.
@@ -364,14 +379,17 @@ SPECS[("stt", "openai")] = TuningSpec(
     "stt",
     "openai",
     None,
-    _fields(OpenAISTTSettings) | _fields(OpenAIRealtimeSTTSettings),
+    _OPENAI_SEGMENTS_STT_SETTINGS | _fields(OpenAIRealtimeSTTSettings),
     service_classes=(OpenAISTTService, OpenAIRealtimeSTTService),
     options_allowed=frozenset({"api"}),
     nullable_extra=nullable_fields(OpenAISTTSettings)
     | nullable_fields(OpenAIRealtimeSTTSettings),
 )
 SPECS[("stt", "speaches")] = TuningSpec(
-    "stt", "speaches", SpeachesSTTSettings, _fields(SpeachesSTTSettings)
+    "stt",
+    "speaches",
+    SpeachesSTTSettings,
+    _fields(SpeachesSTTSettings, "speaker_format"),
 )
 SPECS[("stt", "sarvam")] = TuningSpec(
     "stt", "sarvam", SarvamSTTSettings, _fields(SarvamSTTSettings)
@@ -382,7 +400,14 @@ SPECS[("stt", "assemblyai")] = TuningSpec(
     "stt",
     "assemblyai",
     AssemblyAISTTSettings,
-    _fields(AssemblyAISTTSettings, "language_code", "language_codes"),
+    _fields(
+        AssemblyAISTTSettings,
+        "language_code",
+        "language_codes",
+        "filter_profanity",
+        "max_speakers",
+        "speaker_format",
+    ),
     service_classes=(AssemblyAISTTService,),
     ctor_allowed=frozenset({"vad_force_turn_endpoint"}),
     ctor_types={"vad_force_turn_endpoint": bool},
@@ -397,7 +422,13 @@ SPECS[("stt", "speechmatics")] = TuningSpec(
     "stt",
     "speechmatics",
     SpeechmaticsSTTSettings,
-    _fields(SpeechmaticsSTTSettings, "operating_point"),
+    _fields(
+        SpeechmaticsSTTSettings,
+        "operating_point",
+        "emit_sentences",
+        "speaker_format",
+        "transcript_filtering_config",
+    ),
     # Both lists are handed to the SDK config, which does not validate on
     # assignment; both entries are SDK dataclasses (``speechmatics.agent_stt``
     # ``AdditionalVocabEntry``, ``speechmatics.rt`` ``SpeakerIdentifier``), so an
@@ -443,7 +474,10 @@ SPECS[("stt", "google")] = TuningSpec(
     ),
 )
 SPECS[("stt", "azure_speech")] = TuningSpec(
-    "stt", "azure_speech", AzureSTTSettings, _fields(AzureSTTSettings)
+    "stt",
+    "azure_speech",
+    AzureSTTSettings,
+    _fields(AzureSTTSettings, "post_processing_option"),
 )
 SPECS[("stt", "huggingface")] = TuningSpec(
     "stt", "huggingface", HuggingFaceSTTSettings, _fields(HuggingFaceSTTSettings)
@@ -477,7 +511,7 @@ SPECS[("tts", "cartesia")] = TuningSpec(
     "tts",
     "cartesia",
     CartesiaTTSSettings,
-    _fields(CartesiaTTSSettings),
+    _fields(CartesiaTTSSettings, "accent", "normalization"),
     service_classes=(CartesiaTTSService,),
     # Sent verbatim as the ``max_buffer_delay_ms`` field of every synthesis
     # message (cartesia/tts.py:509-510).
@@ -489,7 +523,10 @@ SPECS[("tts", "cartesia")] = TuningSpec(
     settings_models={"generation_config": GenerationConfig},
 )
 SPECS[("tts", "inworld")] = TuningSpec(
-    "tts", "inworld", InworldTTSSettings, _fields(InworldTTSSettings)
+    "tts",
+    "inworld",
+    InworldTTSSettings,
+    _fields(InworldTTSSettings, "enhance_generation", "instruction"),
 )
 # ``pitch`` and ``volume`` are excluded on purpose: the service copies only
 # ``speed`` into the payload it sends (dograh/tts.py:143-150), so exposing them
@@ -509,7 +546,10 @@ SPECS[("tts", "sarvam")] = TuningSpec(
     "tts", "sarvam", SarvamTTSSettings, _fields(SarvamTTSSettings)
 )
 SPECS[("tts", "minimax")] = TuningSpec(
-    "tts", "minimax", MiniMaxTTSSettings, _fields(MiniMaxTTSSettings)
+    "tts",
+    "minimax",
+    MiniMaxTTSSettings,
+    _fields(MiniMaxTTSSettings, "pronunciation_dict", "text_normalization_mode"),
 )
 SPECS[("tts", "azure_speech")] = TuningSpec(
     "tts", "azure_speech", AzureTTSSettings, _fields(AzureTTSSettings)
@@ -518,16 +558,21 @@ SPECS[("tts", "xai")] = TuningSpec(
     "tts", "xai", XAIWebsocketTTSSettings, _fields(XAIWebsocketTTSSettings)
 )
 SPECS[("tts", "smallest")] = TuningSpec(
-    "tts", "smallest", SmallestTTSSettings, _fields(SmallestTTSSettings)
+    "tts",
+    "smallest",
+    SmallestTTSSettings,
+    _fields(
+        SmallestTTSSettings,
+        "content_filter",
+        "date_format",
+        "number_pronunciation_language",
+    ),
 )
 SPECS[("tts", "google")] = TuningSpec(
     "tts", "google", GoogleTTSSettings, _fields(GoogleTTSSettings)
 )
-# Deepgram declares no TTS settings of its own beyond the identity fields the
-# registry owns, so its allow-list is empty today; the row exists so the
-# provider is known (a misspelt knob is "unknown setting", not
-# "unknown provider") and so a field added upstream is honoured by the branch,
-# which already routes through ``build_settings``.
+# ``speed`` is the one field Deepgram declares beyond the identity ones the
+# registry owns. The model configuration has a ``speed`` too: a tuned one wins.
 SPECS[("tts", "deepgram")] = TuningSpec(
     "tts", "deepgram", DeepgramTTSSettings, _fields(DeepgramTTSSettings)
 )
@@ -562,13 +607,16 @@ SPECS[("llm", ALL)] = TuningSpec(
 # Deprecated on LLMSettings (1.7.0) and owned by the turn strategies, not by
 # the model configuration.
 _TURN_COMPLETION = ("filter_incomplete_user_turns", "user_turn_completion_config")
+# What no LLM row opens: ``use_provider_thinking_default`` arrived with pipecat
+# 1.16 on the base class, so every LLM Settings class inherits it.
+_LLM_NEVER_OPEN = _TURN_COMPLETION + ("use_provider_thinking_default",)
 # ``top_k`` on top of those: no LLM branch this factory builds sends it except
 # Google (google/llm.py:387). The OpenAI client library drops it
 # (openai/base_llm.py:349-361, inherited by every OpenAI-compatible provider
 # below) and AWS Bedrock only ever stores None (aws/llm.py:180), so exposing
 # it there would be a knob that silently does nothing — the one failure this
 # table exists to prevent.
-_LLM_EXCLUDED = _TURN_COMPLETION + ("top_k",)
+_LLM_EXCLUDED = _LLM_NEVER_OPEN + ("top_k",)
 # Declared on every OpenAI-shaped Settings class but read by only one wire:
 # openai/base_llm.py:353-355 sends them, so the OpenAI-compatible rows keep
 # them; Google's ``_build_generation_params`` (google/llm.py:385-397, inherited
@@ -616,7 +664,7 @@ SPECS[("llm", "google")] = TuningSpec(
     "llm",
     "google",
     GoogleLLMSettings,
-    _fields(GoogleLLMSettings, *_TURN_COMPLETION, *_PENALTIES_AND_SEED),
+    _fields(GoogleLLMSettings, *_LLM_NEVER_OPEN, *_PENALTIES_AND_SEED),
     settings_types=_GOOGLE_LLM_TYPES,
     settings_models=_GOOGLE_LLM_MODELS,
 )
@@ -624,12 +672,12 @@ SPECS[("llm", "google_vertex")] = TuningSpec(
     "llm",
     "google_vertex",
     GoogleVertexLLMSettings,
-    _fields(GoogleVertexLLMSettings, *_TURN_COMPLETION, *_PENALTIES_AND_SEED),
+    _fields(GoogleVertexLLMSettings, *_LLM_NEVER_OPEN, *_PENALTIES_AND_SEED),
     settings_types=_GOOGLE_LLM_TYPES,
     settings_models=_GOOGLE_LLM_MODELS,
 )
 SPECS[("llm", "groq")] = _llm_row("groq", GroqLLMSettings)
-SPECS[("llm", "openrouter")] = _llm_row("openrouter", OpenRouterLLMSettings)
+SPECS[("llm", "openrouter")] = _llm_row("openrouter", OpenRouterLLMSettings, "provider")
 SPECS[("llm", "azure")] = _llm_row("azure", AzureLLMSettings)
 SPECS[("llm", "huggingface")] = _llm_row("huggingface", HuggingFaceLLMSettings)
 SPECS[("llm", "speaches")] = _llm_row("speaches", SpeachesLLMSettings)
@@ -642,7 +690,7 @@ SPECS[("llm", "sarvam")] = _llm_row(
 # OpenAILLMService's (dograh/llm.py:47,62).
 SPECS[("llm", "dograh")] = _llm_row("dograh", OpenAILLMSettings)
 SPECS[("llm", "aws_bedrock")] = _llm_row(
-    "aws_bedrock", AWSBedrockLLMSettings, *_PENALTIES_AND_SEED
+    "aws_bedrock", AWSBedrockLLMSettings, "effort", *_PENALTIES_AND_SEED
 )
 
 # ---------------------------------------------------------------------------
@@ -1137,7 +1185,7 @@ otherwise. The gate stays so the knob has one place to be turned off again.
 _OPENAI_STT_APIS = frozenset({"segments", "realtime"})
 _DEFAULT_OPENAI_STT_API = "segments"
 _OPENAI_STT_API_FIELDS = {
-    "segments": _fields(OpenAISTTSettings),
+    "segments": _OPENAI_SEGMENTS_STT_SETTINGS,
     "realtime": _fields(OpenAIRealtimeSTTSettings),
 }
 _OPENAI_APIS = frozenset({"chat_completions", "responses"})
