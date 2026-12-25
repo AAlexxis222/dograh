@@ -177,7 +177,7 @@ async def execute_pre_call_fetch_result(
                 organization_id=organization_id,
                 workflow_id=workflow_id,
             )
-            return {}
+            return PreCallFetchResult()
         except Exception as e:
             log_failure(
                 classify_exception(
@@ -254,7 +254,7 @@ async def execute_pre_call_fetch_result(
             organization_id=organization_id,
             workflow_id=workflow_id,
         )
-        return {}
+        return PreCallFetchResult()
     except httpx.TimeoutException as e:
         log_failure(
             classify_exception(
