@@ -20,6 +20,8 @@ Dograh-Flux, Cartesia ink-2). The STT transcribes; the local VAD + analyzer deci
   nothing emitted and no local turn open → held ``hold_ms`` for the next local turn, then
   delivered as a message of its own (D-13). A *second* final of the same Flux turn never
   replaces: what it does not extend is appended as a message of its own.
+* Text the STT never committed (Pipecat 1.16: the socket closes mid-turn and the turn so far
+  arrives with ``finalized=False``) is not a final: it is handled as one more interim.
 * State is indexed by Flux turn and reset on Flux's *next* StartOfTurn proposal, never on its
   stop proposal (in 1.7 the stop overtook its own final, spike 8a S10; in 1.12 it is a
   ControlFrame that follows the final, and a second final may still extend the turn).
@@ -411,6 +413,16 @@ class TurnSignalAbsorberProcessor(FrameProcessor):
                 self._turn.stop_seen = True
             self.stats["discarded_ProposedUserStoppedSpeakingFrame"] += 1
             return
+        if isinstance(frame, TranscriptionFrame) and not frame.finalized:
+            # The STT's socket closed mid-turn (``_end_turn_cut_short``), so this is the last
+            # interim again and not one of the finals the branches below reconcile.
+            frame = InterimTranscriptionFrame(
+                frame.text,
+                frame.user_id,
+                frame.timestamp,
+                frame.language,
+                result=frame.result,
+            )
         if isinstance(frame, InterimTranscriptionFrame):
             turn = self._turn_or_new()
             high_water = turn.high_water
