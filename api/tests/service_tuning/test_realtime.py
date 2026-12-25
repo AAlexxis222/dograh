@@ -163,7 +163,7 @@ def test_ultravox_extra_reaches_call_creation_params():
         patch("api.services.pipecat.service_factory.DograhUltravoxRealtimeLLMService"),
     ):
         create_realtime_llm_service(
-            _rt("ultravox_realtime", model="fixie-ai/ultravox"),
+            _rt("ultravox_realtime", model="fixie-ai/ultravox", temperature=0.3),
             audio_config(),
             tuning={
                 "realtime": {
@@ -231,7 +231,7 @@ def test_ultravox_temperature_and_max_duration_reach_the_params():
         patch("api.services.pipecat.service_factory.DograhUltravoxRealtimeLLMService"),
     ):
         create_realtime_llm_service(
-            _rt("ultravox_realtime", model="fixie-ai/ultravox"),
+            _rt("ultravox_realtime", model="fixie-ai/ultravox", temperature=0.3),
             audio_config(),
             tuning={
                 "realtime": {
