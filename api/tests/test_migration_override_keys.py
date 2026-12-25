@@ -1,10 +1,10 @@
 """d7e3a915c2b8 on real SQL and realistic documents (review r1 F1).
 
-The migration may only delete a key the runtime can get back from the organization: a legacy
+The migration may only delete a key its reader gets back from the organization: a legacy
 ``model_overrides`` leaf whose section runs the organization's own provider with the
-organization's own key. ``model_configuration_v2_override`` is self-contained (the runtime
-compiles it without the organization) and frozen runs are read again after the call (QA), so
-neither is touched.
+organization's own key. ``model_configuration_v2_override`` is self-contained and frozen runs
+are kept as they ran, so neither is touched. The reader of these documents is the backfill of
+the model catalog, b3c1d9e4f7a2: ``_backfilled`` is what it builds a workflow's services from.
 """
 
 import copy
@@ -15,33 +15,31 @@ from sqlalchemy import text
 
 from api.db.models import OrganizationModel, UserModel
 from api.enums import CallType, OrganizationConfigurationKey, WorkflowRunMode
-from api.schemas.ai_model_configuration import (
-    EffectiveAIModelConfiguration,
-    OrganizationAIModelConfigurationV2,
-)
-from api.services.configuration.ai_model_configuration import (
-    check_for_masked_keys_in_ai_model_configuration_v2,
-    compile_ai_model_configuration_v2,
-    convert_legacy_ai_model_configuration_to_v2,
-    get_effective_ai_model_configuration_for_workflow,
-    mask_ai_model_configuration_v2,
-    merge_ai_model_configuration_v2_secrets,
-)
 from api.tests._migration_sql import load_migration, run_upgrade
-from api.tests.integrations._run_pipeline_helpers import USER_CONFIGURATION
 
 ORG_KEY = "sk-org-key-123"
 OWN_KEY = "sk-workflow-own-key-456"
 
 
 def _org_configuration(api_key: str) -> dict:
-    """The organization's stored MODEL_CONFIGURATION_V2 (byok pipeline), as the app writes it."""
-    legacy = copy.deepcopy(USER_CONFIGURATION)
-    for section in ("llm", "tts", "stt"):
-        legacy[section]["api_key"] = api_key
-    return convert_legacy_ai_model_configuration_to_v2(
-        EffectiveAIModelConfiguration.model_validate(legacy)
-    ).model_dump(mode="json", exclude_none=True)
+    """The organization's stored MODEL_CONFIGURATION_V2 (byok pipeline), as the app wrote it."""
+    return {
+        "version": 2,
+        "mode": "byok",
+        "byok": {
+            "mode": "pipeline",
+            "pipeline": {
+                "llm": {"provider": "openai", "model": "gpt-4.1", "api_key": api_key},
+                "tts": {
+                    "provider": "cartesia",
+                    "model": "sonic-3.6",
+                    "voice": "test-voice",
+                    "api_key": api_key,
+                },
+                "stt": {"provider": "deepgram", "model": "nova-3", "api_key": api_key},
+            },
+        },
+    }
 
 
 def _dograh_override(api_key: str) -> dict:
@@ -102,23 +100,28 @@ async def _stored(async_session, workflow_id: int) -> list[dict]:
     return docs
 
 
-async def _resolve(org, doc):
-    return await get_effective_ai_model_configuration_for_workflow(
-        organization_id=org[0].id, workflow_configurations=doc
-    )
+def _backfilled(doc: dict) -> dict:
+    """The services the catalog backfill gives a workflow of an ORG_KEY organization."""
+    backfill = load_migration("b3c1d9e4f7a2")
+    if override := doc.get("model_configuration_v2_override"):
+        return backfill.sections_from_v2(override)[1]
+    mode, sections = backfill.sections_from_v2(_org_configuration(ORG_KEY))
+    return backfill.apply_partial_overrides(mode, sections, doc["model_overrides"])[1]
 
 
 @pytest.mark.parametrize(
-    "override",
+    ("override", "key"),
     [
-        _dograh_override(ORG_KEY),
-        _org_configuration(ORG_KEY),  # byok pipeline copied from the org by the PUT
-        _org_configuration(OWN_KEY),  # byok pipeline with the workflow's own keys
+        (_dograh_override(ORG_KEY), ORG_KEY),
+        # byok pipeline copied from the org by the PUT
+        (_org_configuration(ORG_KEY), ORG_KEY),
+        # byok pipeline with the workflow's own keys
+        (_org_configuration(OWN_KEY), OWN_KEY),
     ],
     ids=["dograh", "byok_org_copy", "byok_own_keys"],
 )
-async def test_v2_override_is_untouched_and_still_runs_and_saves(
-    db_session, async_session, org, override
+async def test_v2_override_is_untouched_and_keeps_its_own_key(
+    db_session, async_session, org, override, key
 ):
     configurations = {"model_configuration_v2_override": override}
     workflow_id = await _workflow_with(db_session, async_session, org, configurations)
@@ -127,20 +130,8 @@ async def test_v2_override_is_untouched_and_still_runs_and_saves(
 
     for doc in await _stored(async_session, workflow_id):
         assert doc == configurations
-        # The call path compiles the override on its own.
-        effective = await _resolve(org, doc)
-        assert effective.llm.api_key in (ORG_KEY, OWN_KEY)
-        # The PUT path: the client sends the masked document back, secrets are restored
-        # from what is stored, and the result must hold no mask.
-        existing = OrganizationAIModelConfigurationV2.model_validate(
-            doc["model_configuration_v2_override"]
-        )
-        incoming = OrganizationAIModelConfigurationV2.model_validate(
-            mask_ai_model_configuration_v2(existing)
-        )
-        merged = merge_ai_model_configuration_v2_secrets(incoming, existing)
-        check_for_masked_keys_in_ai_model_configuration_v2(merged)
-        compile_ai_model_configuration_v2(merged)
+        services = _backfilled(doc)
+        assert {services[role]["api_key"] for role in ("llm", "tts", "stt")} == {key}
 
 
 async def test_legacy_true_copy_of_the_org_key_is_removed(
@@ -158,9 +149,9 @@ async def test_legacy_true_copy_of_the_org_key_is_removed(
     for doc in await _stored(async_session, workflow_id):
         assert "api_key" not in doc["model_overrides"]["llm"]
         assert doc["model_overrides"]["llm"]["model"] == "gpt-4.1-mini"
-        effective = await _resolve(org, doc)
-        # Same provider: the runtime merges onto the org's section, key included.
-        assert (effective.llm.model, effective.llm.api_key) == ("gpt-4.1-mini", ORG_KEY)
+        llm = _backfilled(doc)["llm"]
+        # Same provider: the backfill merges onto the org's section, key included.
+        assert (llm["model"], llm["api_key"]) == ("gpt-4.1-mini", ORG_KEY)
 
 
 def _without_stt(configuration: dict) -> dict:
@@ -172,18 +163,18 @@ def _without_stt(configuration: dict) -> dict:
 @pytest.mark.parametrize(
     "stored_org_value",
     [
-        # Stored double-encoded: the runtime gets a str, model_validate fails, no org base.
+        # Stored double-encoded: the application read a str, no org configuration.
         json.dumps(_org_configuration(ORG_KEY)),
-        # No longer valid for the schema (byok pipeline without stt): same fallback.
+        # Not valid for the V2 schema (byok pipeline without stt): same fallback.
         _without_stt(_org_configuration(ORG_KEY)),
     ],
     ids=["org_double_encoded", "org_invalid"],
 )
-async def test_no_strip_against_an_org_configuration_the_runtime_cannot_load(
+async def test_no_strip_against_an_org_configuration_the_application_cannot_load(
     db_session, async_session, org, stored_org_value
 ):
-    """Review r2 N1: when the runtime cannot load the org configuration it builds the
-    section from the override alone, so the override's key is the only one there is."""
+    """Review r2 N1: without a loadable org configuration the section is built from the
+    override alone, so the override's key is the only one there is."""
     await async_session.execute(
         text(
             "UPDATE organization_configurations SET value = CAST(:value AS json) "
@@ -206,7 +197,6 @@ async def test_no_strip_against_an_org_configuration_the_runtime_cannot_load(
 
     for doc in await _stored(async_session, workflow_id):
         assert doc == configurations
-        assert (await _resolve(org, doc)).llm.api_key == ORG_KEY
 
 
 async def test_a_double_encoded_document_keeps_its_encoding(
@@ -235,7 +225,7 @@ async def test_a_double_encoded_document_keeps_its_encoding(
 @pytest.mark.parametrize(
     "overrides",
     [
-        # Another provider: the runtime builds the section from the override alone.
+        # Another provider: the section is built from the override alone.
         {"tts": {"provider": "elevenlabs", "api_key": ORG_KEY, "voice": "v1"}},
         # The org's provider, but the workflow's own key: not a copy.
         {"llm": {"provider": "openai", "model": "gpt-4.1-mini", "api_key": OWN_KEY}},
@@ -252,7 +242,8 @@ async def test_legacy_key_that_is_not_a_copy_is_kept(
 
     for doc in await _stored(async_session, workflow_id):
         assert doc == configurations
-        await _resolve(org, doc)
+        ((role, override),) = overrides.items()
+        assert _backfilled(doc)[role]["api_key"] == override["api_key"]
 
 
 async def test_frozen_runs_are_untouched(db_session, async_session, org):
