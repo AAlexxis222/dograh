@@ -304,7 +304,7 @@ async def test_archived_catalog_lists_and_restore_lifecycle(db_session, monkeypa
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[get_user_with_selected_organization] = lambda: (
-        SimpleNamespace(selected_organization_id=org)
+        SimpleNamespace(selected_organization_id=org, is_superuser=True)
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"

@@ -32,6 +32,7 @@ from api.services.auth.depends import (
     get_verified_stack_identity,
     get_verified_stack_user,
 )
+from api.services.auth.model_catalog_operator import get_model_catalog_operator
 from api.services.dograh_account_connect import (
     confirm_email_connect,
     get_dograh_account_status,
@@ -61,7 +62,7 @@ def _require_self_hosted() -> None:
 )
 async def email_start(
     request: EmailConnectStartRequest,
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(get_model_catalog_operator),
 ):
     _require_self_hosted()
     return await start_email_connect(
@@ -80,7 +81,7 @@ async def email_start(
 )
 async def email_verify(
     request: EmailConnectVerifyRequest,
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(get_model_catalog_operator),
 ):
     _require_self_hosted()
     return await verify_email_connect(
@@ -97,7 +98,7 @@ async def email_verify(
 )
 async def email_confirm(
     request: EmailConnectConfirmRequest,
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(get_model_catalog_operator),
 ):
     _require_self_hosted()
     return await confirm_email_connect(
@@ -126,7 +127,7 @@ async def get_status(
 )
 async def start(
     request: AccountConnectStartRequest,
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(get_model_catalog_operator),
 ) -> AccountConnectStart:
     _require_self_hosted()
     return await start_account_connect(
@@ -144,7 +145,7 @@ async def start(
 )
 async def poll(
     request: AccountConnectPollRequest,
-    user: UserModel = Depends(get_user_with_selected_organization),
+    user: UserModel = Depends(get_model_catalog_operator),
 ) -> AccountConnectPoll:
     _require_self_hosted()
     await require_connect_owner(

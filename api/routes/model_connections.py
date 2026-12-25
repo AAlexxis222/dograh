@@ -21,6 +21,7 @@ from api.schemas.model_connections import (
     merge_provider_credentials,
 )
 from api.services.auth.depends import get_user_with_selected_organization
+from api.services.auth.model_catalog_operator import get_model_catalog_operator
 from api.services.configuration.model_connections import (
     connection_credential_updates,
     connection_provider,
@@ -62,6 +63,7 @@ router = APIRouter(
     prefix="/model-connections", tags=["model-connections"], route_class=SecretSafeRoute
 )
 Auth = Depends(get_user_with_selected_organization)
+CatalogOperator = Depends(get_model_catalog_operator)
 
 
 def _connection_response(row):
@@ -122,7 +124,9 @@ async def list_connections(user: UserModel = Auth, include_archived: bool = Fals
     status_code=201,
     operation_id="create_provider_connection",
 )
-async def create_connection(request: ProviderConnectionCreate, user: UserModel = Auth):
+async def create_connection(
+    request: ProviderConnectionCreate, user: UserModel = CatalogOperator
+):
     await validate_provider_connection_credentials(
         request.provider,
         request.credentials,
@@ -148,7 +152,9 @@ async def create_connection(request: ProviderConnectionCreate, user: UserModel =
     operation_id="update_provider_connection",
 )
 async def update_connection(
-    connection_uuid: str, request: ProviderConnectionUpdate, user: UserModel = Auth
+    connection_uuid: str,
+    request: ProviderConnectionUpdate,
+    user: UserModel = CatalogOperator,
 ):
     row = await db_client.get_provider_connection(
         user.selected_organization_id, connection_uuid
@@ -193,7 +199,7 @@ async def update_connection(
     status_code=204,
     operation_id="archive_provider_connection",
 )
-async def archive_connection(connection_uuid: str, user: UserModel = Auth):
+async def archive_connection(connection_uuid: str, user: UserModel = CatalogOperator):
     await _write(
         db_client.archive_provider_connection(
             user.selected_organization_id, connection_uuid
@@ -207,7 +213,7 @@ async def archive_connection(connection_uuid: str, user: UserModel = Auth):
     response_model=ProviderConnectionResponse,
     operation_id="restore_provider_connection",
 )
-async def restore_connection(connection_uuid: str, user: UserModel = Auth):
+async def restore_connection(connection_uuid: str, user: UserModel = CatalogOperator):
     row = await _write(
         db_client.restore_provider_connection(
             user.selected_organization_id, connection_uuid
@@ -237,7 +243,7 @@ async def list_configurations(user: UserModel = Auth, include_archived: bool = F
     operation_id="create_named_model_configuration",
 )
 async def create_configuration(
-    request: NamedModelConfigurationCreate, user: UserModel = Auth
+    request: NamedModelConfigurationCreate, user: UserModel = CatalogOperator
 ):
     await resolve_inline_model_configuration(
         user.selected_organization_id, request.configuration
@@ -272,7 +278,7 @@ async def get_configuration(configuration_uuid: str, user: UserModel = Auth):
 async def update_configuration(
     configuration_uuid: str,
     request: NamedModelConfigurationUpdate,
-    user: UserModel = Auth,
+    user: UserModel = CatalogOperator,
 ):
     existing = await db_client.get_named_model_configuration(
         user.selected_organization_id, configuration_uuid
@@ -311,7 +317,9 @@ async def update_configuration(
     status_code=204,
     operation_id="archive_named_model_configuration",
 )
-async def archive_configuration(configuration_uuid: str, user: UserModel = Auth):
+async def archive_configuration(
+    configuration_uuid: str, user: UserModel = CatalogOperator
+):
     await _write(
         db_client.archive_named_model_configuration(
             user.selected_organization_id, configuration_uuid
@@ -325,7 +333,9 @@ async def archive_configuration(configuration_uuid: str, user: UserModel = Auth)
     response_model=NamedModelConfigurationResponse,
     operation_id="restore_named_model_configuration",
 )
-async def restore_configuration(configuration_uuid: str, user: UserModel = Auth):
+async def restore_configuration(
+    configuration_uuid: str, user: UserModel = CatalogOperator
+):
     row = await db_client.get_named_model_configuration(
         user.selected_organization_id, configuration_uuid, active_only=False
     )
@@ -362,7 +372,7 @@ async def get_default_configuration(user: UserModel = Auth):
     operation_id="set_default_model_configuration",
 )
 async def set_default_configuration(
-    request: DefaultModelConfigurationRequest, user: UserModel = Auth
+    request: DefaultModelConfigurationRequest, user: UserModel = CatalogOperator
 ):
     row = await db_client.get_named_model_configuration(
         user.selected_organization_id, str(request.model_configuration_uuid)
