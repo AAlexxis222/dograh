@@ -96,6 +96,10 @@ async def test_save_continued_session_updates_its_existing_draft():
             "api.services.workflow.builder.db_client.create_builder_workflow",
             AsyncMock(),
         ) as create,
+        patch(
+            "api.services.workflow.builder.db_client.get_workflow_origin",
+            AsyncMock(return_value=("builder", False)),
+        ),
     ):
         assert await save_builder_draft(user, session, "new", 41) == 41
         preview.assert_awaited_once_with("source", 7, tidy=False)

@@ -39,6 +39,10 @@ async def test_backend_tidy_on_creation_preserves_positions_on_later_edits(
     monkeypatch.setattr("api.db.db_client.create_workflow", create)
     monkeypatch.setattr("api.db.db_client.create_builder_workflow", create)
     monkeypatch.setattr(
+        "api.db.db_client.get_workflow_origin",
+        AsyncMock(return_value=("builder", False)),
+    )
+    monkeypatch.setattr(
         "api.mcp_server.tools.create_workflow.capture_tenant_event", AsyncMock()
     )
     for module in (

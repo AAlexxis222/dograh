@@ -115,6 +115,12 @@ async def builder_execution(monkeypatch, workflow_builder_enabled):
         "is_user_member_of_organization",
         AsyncMock(return_value=True),
     )
+    # Saving a draft reads the workflow's origin for its analytics event.
+    monkeypatch.setattr(
+        execution.db_client,
+        "get_workflow_origin",
+        AsyncMock(return_value=("builder", False)),
+    )
     monkeypatch.setattr(execution, "enqueue_builder_run", enqueue)
     # Admission requires a Dograh key; these tests stub inference separately.
     monkeypatch.setattr(
