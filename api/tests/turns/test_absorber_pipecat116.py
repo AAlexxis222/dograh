@@ -13,6 +13,7 @@ from pipecat.frames.frames import (
     ProposedUserStoppedSpeakingFrame,
     TranscriptionFrame,
     UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
 
@@ -200,8 +201,8 @@ async def test_a_late_rewrite_that_adds_words_barges_in_when_it_arrives():
 
 
 # The socket closes mid-turn (Pipecat 1.16): Flux never committed the text, so it is one more
-# interim. What the caller said goes out when the local turn closes (the promotion), never as
-# a final of its own.
+# interim. No final will ever bring it, so what the turn still owes goes out with the discarded
+# stop proposal, once and unfinalized: promoted into an open local turn, held without one.
 CUT_TEXT = "hola buenas tardes"
 LOCAL_TURN_OPENS = ("up", UserStartedSpeakingFrame)
 LOCAL_VAD_STOPS = ("up", lambda: VADUserStoppedSpeakingFrame(stop_secs=0.2))
@@ -215,6 +216,10 @@ def _promoted(text):
     return ("PromotedTranscriptionFrame", text, False, "")
 
 
+def _held(text):
+    return ("HeldTranscriptionFrame", text, False, "")
+
+
 async def _run_cut_short(first_words, local_turn, *after_cut):
     """StartOfTurn with ``first_words`` → ``local_turn`` → the socket closes → ``after_cut``."""
     steps = [
@@ -225,7 +230,7 @@ async def _run_cut_short(first_words, local_turn, *after_cut):
     ]
     absorber, rec = await run_steps(
         [(to, step() if to == "up" else step) for to, step in steps],
-        hold_ms=100,  # expires inside the run: a cut text that got held would show up
+        hold_ms=100,  # expires inside the run, after ``after_cut`` has started
         stt=FluxStub(Timeline()),
     )
     return absorber, rec.down
@@ -235,20 +240,50 @@ async def _run_cut_short(first_words, local_turn, *after_cut):
 @pytest.mark.parametrize(
     "first_words, local_turn, expected",
     [
-        pytest.param("hola", [], [_interim("hola")], id="no_local_turn"),
         pytest.param(
-            "hola", [LOCAL_TURN_OPENS], [_interim("hola")], id="local_turn_open"
+            "hola",
+            [],
+            [
+                _interim("hola"),
+                _interim(CUT_TEXT),
+                _interim("quiero"),
+                _held(CUT_TEXT),  # no local turn came for it within hold_ms
+            ],
+            id="no_local_turn",
+        ),
+        pytest.param(
+            "hola",
+            [LOCAL_TURN_OPENS],
+            [
+                _interim("hola"),
+                _interim(CUT_TEXT),
+                _promoted(CUT_TEXT),
+                _interim("quiero"),
+            ],
+            id="local_turn_open",
         ),
         pytest.param(
             "hola buenas",
             [LOCAL_TURN_OPENS, LOCAL_VAD_STOPS],
-            [_interim("hola buenas"), _promoted("hola buenas")],
+            [
+                _interim("hola buenas"),
+                _promoted("hola buenas"),
+                _interim(CUT_TEXT),
+                _promoted("tardes"),
+                _interim("quiero"),
+            ],
             id="promoted_then_extended",
         ),
         pytest.param(
             "ola buena",
             [LOCAL_TURN_OPENS, LOCAL_VAD_STOPS],
-            [_interim("ola buena"), _promoted("ola buena")],
+            [
+                _interim("ola buena"),
+                _promoted("ola buena"),
+                _interim(CUT_TEXT),
+                ("TranscriptionReplaceFrame", CUT_TEXT, False, ""),
+                _interim("quiero"),
+            ],
             id="promoted_then_rewritten",
         ),
     ],
@@ -259,15 +294,14 @@ async def test_absorber_cut_short_unfinalized_text_is_never_emitted_as_final(
     _, down = await _run_cut_short(
         first_words, local_turn, ("stt", lambda stt: stt.emit_start_of_turn("quiero"))
     )
-    # The whole output, frame by frame.
-    assert down == [*expected, _interim(CUT_TEXT), _interim("quiero")]
+    assert down == expected  # the whole output, frame by frame
 
 
 @pytest.mark.asyncio
 async def test_absorber_cut_short_proposed_stop_is_discarded():
     absorber, down = await _run_cut_short("hola", [LOCAL_TURN_OPENS], LOCAL_VAD_STOPS)
-    # Not forwarded, and it does not close the Flux turn either: the local stop still has
-    # the cut text to close on.
+    # Not forwarded: it only lets the cut text out, and the local stop that comes later has
+    # nothing left to promote.
     assert down == [_interim("hola"), _interim(CUT_TEXT), _promoted(CUT_TEXT)]
     assert absorber.stats["discarded_ProposedUserStoppedSpeakingFrame"] == 1
 
@@ -287,9 +321,36 @@ async def test_absorber_cut_short_then_new_start_resets_turn_and_state():
         _interim("hola buenas"),
         _promoted("hola buenas"),
         _interim(CUT_TEXT),
+        _promoted("tardes"),
         _interim("hola buenas"),
         _promoted("hola buenas"),
         ("TranscriptionFrame", "noches", True, ""),
     ]
     assert absorber.stats["turn_closed_without_final"] == 1
     assert absorber.stats["finals_received"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "before_the_local_turn",
+    [
+        pytest.param([], id="released_into_the_turn"),
+        pytest.param([(0.15, None)], id="hold_expired"),
+    ],
+)
+async def test_absorber_cut_short_held_tail_is_not_repeated_by_the_next_local_stop(
+    before_the_local_turn,
+):
+    _, down = await _run_cut_short(
+        "hola buenas",
+        [LOCAL_TURN_OPENS, LOCAL_VAD_STOPS, ("up", UserStoppedSpeakingFrame)],
+        *before_the_local_turn,
+        LOCAL_TURN_OPENS,
+        LOCAL_VAD_STOPS,
+    )
+    assert down == [
+        _interim("hola buenas"),
+        _promoted("hola buenas"),
+        _interim(CUT_TEXT),
+        _held("tardes"),
+    ]

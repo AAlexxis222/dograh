@@ -73,10 +73,11 @@ class _QueueBlocker(DataFrame):
 class Opening:
     """One call whose opening gate is still retaining the caller's input."""
 
-    def __init__(self, *, hold_ms: int):
+    def __init__(self, *, hold_ms: int = 300):
         self.muted = False
         self.context = LLMContext()
         self.transcripts: list[tuple[str, str]] = []  # as the aggregator receives them
+        self.aggregated: list[tuple[str, bool]] = []  # text and whether it was final
         self.turn_started = asyncio.Event()
         self.blocked, self.unblock = asyncio.Event(), asyncio.Event()
         self.stt = FluxStub(Timeline())
@@ -104,6 +105,14 @@ class Opening:
             realtime_service_mode=False,
             hybrid=True,
         )
+
+        aggregate = pair.user()._handle_transcription
+
+        async def _recording(frame):
+            self.aggregated.append((frame.text, frame.finalized))
+            await aggregate(frame)
+
+        pair.user()._handle_transcription = _recording  # a spy on a live instance
 
         @pair.user().event_handler("on_before_process_frame")
         async def _seen(_aggregator, frame):
@@ -172,11 +181,15 @@ class Opening:
         await asyncio.sleep(0.05)
 
     @property
-    def heard(self) -> str:
-        """Everything the caller said, as the model reads it."""
-        return " ".join(
+    def messages(self) -> list[str]:
+        """What the caller said, as the model reads it: one message per turn."""
+        return [
             m["content"] for m in self.context.get_messages() if m["role"] == "user"
-        )
+        ]
+
+    @property
+    def heard(self) -> str:
+        return " ".join(self.messages)
 
 
 @pytest.mark.asyncio

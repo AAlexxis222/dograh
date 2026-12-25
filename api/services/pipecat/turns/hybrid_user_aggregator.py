@@ -26,7 +26,10 @@ class HybridUserAggregator(LLMUserAggregator):
             # Drop what the promoted interim put in the pending aggregation, then let the
             # rewritten final take the normal transcription path.
             replacement = TranscriptionFrame(
-                frame.text, frame.user_id, frame.timestamp, finalized=True
+                frame.text,
+                frame.user_id,
+                frame.timestamp,
+                finalized=frame.finalized,
             )
             # Only when that path will actually aggregate the replacement: the base drops
             # blank transcriptions (`_handle_transcription`) and every transcription while

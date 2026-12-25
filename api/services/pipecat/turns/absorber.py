@@ -21,7 +21,9 @@ Dograh-Flux, Cartesia ink-2). The STT transcribes; the local VAD + analyzer deci
   delivered as a message of its own (D-13). A *second* final of the same Flux turn never
   replaces: what it does not extend is appended as a message of its own.
 * Text the STT never committed (Pipecat 1.16: the socket closes mid-turn and the turn so far
-  arrives with ``finalized=False``) is not a final: it is handled as one more interim.
+  arrives with ``finalized=False``) is not a final: it is handled as one more interim. No
+  final will follow, so what the turn still owes goes out with the discarded stop proposal,
+  unfinalized: promoted (or replaced) into an open local turn, held without one.
 * State is indexed by Flux turn and reset on Flux's *next* StartOfTurn proposal, never on its
   stop proposal (in 1.7 the stop overtook its own final, spike 8a S10; in 1.12 it is a
   ControlFrame that follows the final, and a second final may still extend the turn).
@@ -76,6 +78,10 @@ class FluxTurn:
     emitted: str | None = None  # text already sent downstream for this Flux turn
     final_seen: bool = False
     stop_seen: bool = False  # Flux's stop proposal seen before any final
+    # The turn's text when the socket closed mid-turn.
+    cut_short: TranscriptionFrame | None = field(default=None, repr=False)
+    # What ``emitted`` becomes once the held frame leaves (a held tail is not the whole text).
+    held_text: str | None = None
     interim_frame: InterimTranscriptionFrame | None = field(default=None, repr=False)
 
 
@@ -179,10 +185,16 @@ class TurnSignalAbsorberProcessor(FrameProcessor):
 
     # ---- the final held for the next local turn (D-13) ------------------
     async def _hold(
-        self, frame: TranscriptionFrame, direction: FrameDirection, turn: FluxTurn
+        self,
+        frame: TranscriptionFrame,
+        direction: FrameDirection,
+        turn: FluxTurn,
+        *,
+        tail: str | None = None,
     ) -> None:
-        """Nothing emitted and no local turn open → keep the final for the next local
-        turn; deliver it on its own when ``hold_ms`` expires or the pipeline ends."""
+        """No local turn open → keep the text (only its ``tail`` when the rest already went
+        out) for the next local turn; deliver it on its own when ``hold_ms`` expires or the
+        pipeline ends."""
         self.stats["final_held_no_local_turn"] += 1
         previous = await self._take_held()
         if previous is not None:
@@ -195,8 +207,9 @@ class TurnSignalAbsorberProcessor(FrameProcessor):
                 await self._release_held_as_message(
                     superseded, direction, superseded_turn
                 )
+        turn.held_text = frame.text
         held = HeldTranscriptionFrame(
-            frame.text,
+            tail or frame.text,
             frame.user_id,
             frame.timestamp,
             language=frame.language,
@@ -240,7 +253,7 @@ class TurnSignalAbsorberProcessor(FrameProcessor):
         await self._forward(frame, direction)
         # Booked against the turn that produced it, like every other release: a second
         # final of that turn must then diff against this text instead of repeating it.
-        turn.emitted = frame.text
+        turn.emitted = turn.held_text
 
     async def _release_held_into_turn(self) -> None:
         """A local turn opened while a final was held: hand the text to that turn."""
@@ -256,7 +269,31 @@ class TurnSignalAbsorberProcessor(FrameProcessor):
         await self._forward(frame, FrameDirection.DOWNSTREAM)
         # After the push, as in ``_promote``: a final arriving inside it must not see
         # ``emitted`` set for text that never left.
-        held_turn.emitted = frame.text
+        held_turn.emitted = held_turn.held_text
+
+    async def _deliver_cut_short(self, turn: FluxTurn, frame: TranscriptionFrame):
+        """Send what a turn cut short still owes: nothing else will bring its text."""
+        await self._cancel_wait()
+        if turn.emitted is None:
+            owed = frame.text
+        else:
+            owed = token_delta(turn.emitted, frame.text)
+        if owed == "":
+            return
+        if not self._local_open:
+            # A rewrite (``None``) goes whole, as in D-12: nothing is left to replace.
+            await self._hold(frame, FrameDirection.DOWNSTREAM, turn, tail=owed)
+        elif owed is None:
+            # D-11: the promoted text is still pending in the open local turn.
+            await self._forward(
+                TranscriptionReplaceFrame(
+                    frame.text, frame.user_id, frame.timestamp, finalized=False
+                ),
+                FrameDirection.DOWNSTREAM,
+            )
+            turn.emitted = frame.text
+        else:
+            await self._promote()
 
     async def _on_flux_final(
         self, frame: TranscriptionFrame, direction: FrameDirection
@@ -411,11 +448,16 @@ class TurnSignalAbsorberProcessor(FrameProcessor):
         if isinstance(frame, ProposedUserStoppedSpeakingFrame):
             if self._turn is not None and not self._turn.final_seen:
                 self._turn.stop_seen = True
+                if self._turn.cut_short is not None:
+                    await self._deliver_cut_short(self._turn, self._turn.cut_short)
             self.stats["discarded_ProposedUserStoppedSpeakingFrame"] += 1
             return
         if isinstance(frame, TranscriptionFrame) and not frame.finalized:
             # The STT's socket closed mid-turn (``_end_turn_cut_short``), so this is the last
-            # interim again and not one of the finals the branches below reconcile.
+            # interim again and not one of the finals the branches below reconcile. The stop
+            # proposal right behind it delivers what the turn still owes.
+            if frame.text.strip():
+                self._turn_or_new().cut_short = frame
             frame = InterimTranscriptionFrame(
                 frame.text,
                 frame.user_id,

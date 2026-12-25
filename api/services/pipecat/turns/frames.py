@@ -26,6 +26,7 @@ class TranscriptionReplaceFrame(DataFrame, UninterruptibleFrame):
     text: str
     user_id: str
     timestamp: str
+    finalized: bool = True
 
     def __str__(self):
         return f"{self.name}(user: {self.user_id}, text: [{self.text}])"
