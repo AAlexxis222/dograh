@@ -18,7 +18,6 @@ from api.services.telephony.registry import (
     ProviderSpec,
     ProviderUIField,
     ProviderUIMetadata,
-    register,
 )
 
 from .config import WhatsAppConfigurationRequest
@@ -196,7 +195,9 @@ SPEC = ProviderSpec(
 )
 
 
-register(SPEC)
+# Not registered: WhatsApp voice is off in this deployment (VOZ-SYNC-R9). The
+# provider is not listed, its routes are not mounted and its request class is
+# not part of TelephonyConfigRequest.
 
 
 __all__ = [

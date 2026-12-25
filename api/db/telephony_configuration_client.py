@@ -5,6 +5,7 @@ Each row represents one provider account that an organization has connected
 ``OrganizationConfiguration(TELEPHONY_CONFIGURATION)`` storage.
 """
 
+import hmac
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional
 
@@ -183,13 +184,12 @@ class TelephonyConfigurationClient(BaseDBClient):
     async def list_active_whatsapp_configurations_by_waba_id(
         self, waba_id: str
     ) -> list[TelephonyConfigurationModel]:
-        """Every active WhatsApp configuration whose credentials name this Business Account."""
+        """Every active WhatsApp configuration holding this Business Account."""
         async with self.async_session() as session:
             result = await session.execute(
                 select(TelephonyConfigurationModel).where(
                     TelephonyConfigurationModel.provider == "whatsapp",
-                    TelephonyConfigurationModel.credentials.op("->>")("waba_id")
-                    == waba_id,
+                    TelephonyConfigurationModel.account_id == waba_id,
                     TelephonyConfigurationModel.inactive.is_(False),
                 )
             )
@@ -218,18 +218,22 @@ class TelephonyConfigurationClient(BaseDBClient):
     async def get_whatsapp_configuration_by_verify_token(
         self, verify_token: str
     ) -> Optional[TelephonyConfigurationModel]:
-        """Look up an active WhatsApp config matching a webhook verify token."""
-        async with self.async_session() as session:
-            stmt = select(TelephonyConfigurationModel).where(
-                TelephonyConfigurationModel.provider == "whatsapp",
-                TelephonyConfigurationModel.credentials.op("->>")(
-                    "webhook_verify_token"
-                )
-                == verify_token,
-                TelephonyConfigurationModel.inactive.is_(False),
-            )
-            result = await session.execute(stmt)
-            return result.scalars().first()
+        """Look up an active WhatsApp config matching a webhook verify token.
+
+        Compared in Python over the loaded rows, never in SQL: ``credentials``
+        is opaque to the database.
+        """
+        for row in await self.list_active_telephony_configurations_by_provider(
+            "whatsapp"
+        ):
+            stored = credential_value(row.credentials, "webhook_verify_token")
+            # Bytes: compare_digest refuses non-ASCII text, and the token
+            # comes from the request.
+            if isinstance(stored, str) and hmac.compare_digest(
+                stored.encode(), verify_token.encode()
+            ):
+                return row
+        return None
 
     async def set_telephony_configuration_inactive(
         self, config_id: int, organization_id: int, reason: str

@@ -18,6 +18,7 @@ from api.services.telephony.outbound_readiness import (
     OutboundSetupIncompleteError,
     resolve_outbound_configuration_id,
 )
+from api.tests.telephony.whatsapp import WHATSAPP_OFF
 
 
 def _step(checklist, key):
@@ -82,6 +83,7 @@ def test_carrier_providers_block_on_a_missing_caller_id():
     assert covered
 
 
+@pytest.mark.skip(reason=WHATSAPP_OFF)
 def test_inbound_only_provider_has_no_outbound_checklist():
     """WhatsApp only receives calls: no caller-ID step the customer could ever
     complete, and nothing that should ever read as "setup incomplete"."""

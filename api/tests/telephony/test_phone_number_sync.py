@@ -11,11 +11,13 @@ from api.db.telephony_phone_number_client import (
     PROVIDER_METADATA_KEY,
     TelephonyPhoneNumberConflictError,
 )
+from api.services.telephony import registry
 from api.services.telephony.base import ProviderPhoneNumber
 from api.services.telephony.phone_number_sync import (
     PhoneNumberSyncUnsupportedError,
     sync_phone_numbers_from_provider,
 )
+from api.services.telephony.providers.whatsapp import SPEC as WHATSAPP_SPEC
 
 ORG = 10
 
@@ -111,6 +113,13 @@ async def _sync(db: _FakeDB, numbers: Iterable[ProviderPhoneNumber], config=None
 
 
 class TestPhoneNumberSync(IsolatedAsyncioTestCase):
+    def setUp(self):
+        # The import is generic; WhatsApp is the provider that offers it and is
+        # not registered in this deployment, so register it for these tests only.
+        registered = patch.dict(registry._REGISTRY, {"whatsapp": WHATSAPP_SPEC})
+        registered.start()
+        self.addCleanup(registered.stop)
+
     async def test_creates_rows_for_numbers_the_account_holds(self):
         db = _FakeDB()
         outcome = await _sync(
