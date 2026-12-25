@@ -34,6 +34,9 @@ from api.tests.db_urls import (
 
 BACKFILL = "b3c1d9e4f7a2"
 ENCRYPTION = "e2b7c4d9a613"
+# The revision that joins both branches, and the one after it: it encrypts provider_connections.
+MERGE = "b7d4e91c3a58"
+CONNECTIONS = "d9e5b1f7c240"
 # The parents of those two: the head of each branch before either of them runs.
 BEFORE = ("c5e8a2d7f914", "a7128e93bc40")
 
@@ -479,6 +482,28 @@ async def test_an_encrypted_value_it_cannot_open_aborts_by_name_and_stamps_nothi
     assert await _raw(encrypted, rows) == before
     assert await _table(encrypted, "provider_connections") == []
     assert await _table(encrypted, "model_configurations") == []
+
+
+async def test_the_connections_it_leaves_in_clear_are_encrypted_by_their_own_revision(
+    seeded, clear_run, encrypted
+):
+    _, rows = seeded
+    expected = (await _catalog(clear_run[0], rows))["connections"]
+
+    async def credentials(database):
+        table = await _table(database, "provider_connections")
+        return [row["credentials"] for row in table]
+
+    async with _database("whole_chain", encrypted) as database:
+        _upgrade(database, CONNECTIONS, key=MASTER_KEY)
+        assert await _revisions(database) == {CONNECTIONS}
+        tokens = await credentials(database)
+        done = _alembic(database, "downgrade", MERGE, key=MASTER_KEY)
+        assert done.returncode == 0, done.stderr[-3000:]
+        in_clear = await credentials(database)
+    assert len(tokens) == len(expected) > 0
+    assert all(credential_box.TOKEN.fullmatch(token) for token in tokens), tokens
+    assert in_clear == [connection[3] for connection in expected]
 
 
 async def test_rows_in_clear_among_encrypted_ones_are_all_converted_and_only_once(

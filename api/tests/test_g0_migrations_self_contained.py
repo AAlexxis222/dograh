@@ -18,6 +18,7 @@ from api.tests._migration_sql import migration_path
         "e2b7c4d9a613",
         "b7d4e91c3a58",
         "b3c1d9e4f7a2",
+        "d9e5b1f7c240",
     ],
 )
 def test_migration_does_not_import_application_code(revision):
