@@ -286,6 +286,156 @@ const GENERAL_LEAVES = {
     externalPbxLeadHeaders: ["external_pbx_lead_headers"],
 } as const satisfies Record<string, LeafPath>;
 
+// Empty means "inherit"; any value present must satisfy the schema's gt=0.
+const isUserTurnStopTimeoutValid = (value: number | undefined) => value === undefined || value > 0;
+
+function UserTurnStopTimeoutField({
+    value,
+    onChange,
+    configuration,
+}: {
+    value: number | undefined;
+    onChange: (value: number | undefined) => void;
+    configuration: WorkflowConfigurationState;
+}) {
+    const { base } = configuration;
+    return (
+        <div className="space-y-2">
+            <Label htmlFor="user_turn_stop_timeout" className="text-xs">
+                User Turn Stop Timeout (seconds)
+            </Label>
+            <Input
+                id="user_turn_stop_timeout"
+                type="number"
+                step={0.1}
+                placeholder="Platform default"
+                value={value ?? ""}
+                onChange={(e) => {
+                    if (e.target.value !== "") {
+                        onChange(Number(e.target.value));
+                        return;
+                    }
+                    // Emptying a leaf the workflow does not store cannot
+                    // unset anything; show the inherited value instead.
+                    onChange(
+                        hasPath(configuration.own, GENERAL_LEAVES.userTurnStopTimeout)
+                            ? undefined
+                            : getAtPath(base, GENERAL_LEAVES.userTurnStopTimeout) as number | undefined,
+                    );
+                }}
+            />
+            <p className="text-xs text-muted-foreground">
+                Seconds of silence after which the user turn ends when no turn signal arrives. Leave empty to inherit.
+            </p>
+            {!isUserTurnStopTimeoutValid(value) && (
+                <p className="text-xs text-destructive">Must be greater than 0.</p>
+            )}
+        </div>
+    );
+}
+
+interface GeneralForm {
+    name: string;
+    workflowName: string;
+    ambientNoiseConfig: AmbientNoiseConfiguration;
+    maxCallDuration: number;
+    maxUserIdleTimeout: number;
+    userTurnStopTimeout: number | undefined;
+    smartTurnStopSecs: number;
+    turnStartStrategy: TurnStartStrategy;
+    turnStartMinWords: number;
+    turnStopStrategy: TurnStopStrategy;
+    contextCompactionEnabled: boolean;
+    ttsCacheEnabled: boolean;
+    normalizedCallDispositions: CallDispositionOption[];
+    includeTranscriptEndTimestamps: boolean;
+    externalPbxFieldMappings: ExternalPBXFieldMapping[];
+    externalPbxLeadHeaders: string[];
+}
+
+/** What a save of the general form would send, and whether there is anything to save. */
+function useGeneralEdits(
+    configuration: WorkflowConfigurationState,
+    externalPbxIntegrationsEnabled: boolean,
+    {
+        name,
+        workflowName,
+        ambientNoiseConfig,
+        maxCallDuration,
+        maxUserIdleTimeout,
+        userTurnStopTimeout,
+        smartTurnStopSecs,
+        turnStartStrategy,
+        turnStartMinWords,
+        turnStopStrategy,
+        contextCompactionEnabled,
+        ttsCacheEnabled,
+        normalizedCallDispositions,
+        includeTranscriptEndTimestamps,
+        externalPbxFieldMappings,
+        externalPbxLeadHeaders,
+    }: GeneralForm,
+) {
+    const { effective } = configuration;
+    const leaves = useMemo(() => {
+        const list: Array<{ path: LeafPath; value: unknown }> = [
+            { path: GENERAL_LEAVES.ambientEnabled, value: ambientNoiseConfig.enabled },
+            { path: GENERAL_LEAVES.ambientVolume, value: ambientNoiseConfig.volume },
+            { path: GENERAL_LEAVES.ambientStorageKey, value: ambientNoiseConfig.storage_key },
+            { path: GENERAL_LEAVES.ambientStorageBackend, value: ambientNoiseConfig.storage_backend },
+            { path: GENERAL_LEAVES.ambientOriginalFilename, value: ambientNoiseConfig.original_filename },
+            { path: GENERAL_LEAVES.maxCallDuration, value: maxCallDuration },
+            { path: GENERAL_LEAVES.maxUserIdleTimeout, value: maxUserIdleTimeout },
+            { path: GENERAL_LEAVES.userTurnStopTimeout, value: userTurnStopTimeout },
+            { path: GENERAL_LEAVES.smartTurnStopSecs, value: smartTurnStopSecs },
+            { path: GENERAL_LEAVES.turnStartStrategy, value: turnStartStrategy },
+            { path: GENERAL_LEAVES.turnStartMinWords, value: turnStartMinWords },
+            { path: GENERAL_LEAVES.turnStopStrategy, value: turnStopStrategy },
+            { path: GENERAL_LEAVES.contextCompactionEnabled, value: contextCompactionEnabled },
+            { path: GENERAL_LEAVES.ttsCacheEnabled, value: ttsCacheEnabled },
+            { path: GENERAL_LEAVES.callDispositions, value: normalizedCallDispositions },
+            { path: GENERAL_LEAVES.transcriptEndTimestamps, value: includeTranscriptEndTimestamps },
+        ];
+        // Not inheritable and hidden while the integration is off: absent in the
+        // request means "unchanged" server-side (spec §18), so they only travel
+        // when edited here.
+        if (externalPbxIntegrationsEnabled) {
+            list.push(
+                { path: GENERAL_LEAVES.externalPbxFieldMappings, value: externalPbxFieldMappings },
+                { path: GENERAL_LEAVES.externalPbxLeadHeaders, value: externalPbxLeadHeaders.map((field) => field.trim()) },
+            );
+        }
+        return list;
+    }, [
+        ambientNoiseConfig,
+        maxCallDuration,
+        maxUserIdleTimeout,
+        userTurnStopTimeout,
+        smartTurnStopSecs,
+        turnStartStrategy,
+        turnStartMinWords,
+        turnStopStrategy,
+        contextCompactionEnabled,
+        ttsCacheEnabled,
+        normalizedCallDispositions,
+        includeTranscriptEndTimestamps,
+        externalPbxFieldMappings,
+        externalPbxLeadHeaders,
+        externalPbxIntegrationsEnabled,
+    ]);
+
+    const patch = useMemo(
+        () => buildConfigurationPatch(effective, configuration.own, leaves),
+        [effective, configuration.own, leaves],
+    );
+    const isDirty = name !== workflowName || !isPatchEmpty(patch);
+    return { patch, isDirty };
+}
+
+function UnsavedChangesHint({ isDirty }: { isDirty: boolean }) {
+    return isDirty ? <span className="text-xs text-muted-foreground">Unsaved changes</span> : null;
+}
+
 function GeneralSection({
     configuration,
     defaultCallDispositions,
@@ -356,9 +506,7 @@ function GeneralSection({
     );
     const externalPbxSettingsValid =
         externalPbxFieldMappingsValid && externalPbxLeadHeadersValid;
-    // Empty means "inherit"; any value present must satisfy the schema's gt=0.
-    const userTurnStopTimeoutValid =
-        userTurnStopTimeout === undefined || userTurnStopTimeout > 0;
+    const userTurnStopTimeoutValid = isUserTurnStopTimeoutValid(userTurnStopTimeout);
     const normalizedCallDispositions = useMemo(
         () => normalizeCallDispositions(callDispositionRows),
         [callDispositionRows],
@@ -368,36 +516,9 @@ function GeneralSection({
         [callDispositionRows],
     );
 
-    const leaves = useMemo(() => {
-        const list: Array<{ path: LeafPath; value: unknown }> = [
-            { path: GENERAL_LEAVES.ambientEnabled, value: ambientNoiseConfig.enabled },
-            { path: GENERAL_LEAVES.ambientVolume, value: ambientNoiseConfig.volume },
-            { path: GENERAL_LEAVES.ambientStorageKey, value: ambientNoiseConfig.storage_key },
-            { path: GENERAL_LEAVES.ambientStorageBackend, value: ambientNoiseConfig.storage_backend },
-            { path: GENERAL_LEAVES.ambientOriginalFilename, value: ambientNoiseConfig.original_filename },
-            { path: GENERAL_LEAVES.maxCallDuration, value: maxCallDuration },
-            { path: GENERAL_LEAVES.maxUserIdleTimeout, value: maxUserIdleTimeout },
-            { path: GENERAL_LEAVES.userTurnStopTimeout, value: userTurnStopTimeout },
-            { path: GENERAL_LEAVES.smartTurnStopSecs, value: smartTurnStopSecs },
-            { path: GENERAL_LEAVES.turnStartStrategy, value: turnStartStrategy },
-            { path: GENERAL_LEAVES.turnStartMinWords, value: turnStartMinWords },
-            { path: GENERAL_LEAVES.turnStopStrategy, value: turnStopStrategy },
-            { path: GENERAL_LEAVES.contextCompactionEnabled, value: contextCompactionEnabled },
-            { path: GENERAL_LEAVES.ttsCacheEnabled, value: ttsCacheEnabled },
-            { path: GENERAL_LEAVES.callDispositions, value: normalizedCallDispositions },
-            { path: GENERAL_LEAVES.transcriptEndTimestamps, value: includeTranscriptEndTimestamps },
-        ];
-        // Not inheritable and hidden while the integration is off: absent in the
-        // request means "unchanged" server-side (spec §18), so they only travel
-        // when edited here.
-        if (externalPbxIntegrationsEnabled) {
-            list.push(
-                { path: GENERAL_LEAVES.externalPbxFieldMappings, value: externalPbxFieldMappings },
-                { path: GENERAL_LEAVES.externalPbxLeadHeaders, value: externalPbxLeadHeaders.map((field) => field.trim()) },
-            );
-        }
-        return list;
-    }, [
+    const { patch, isDirty } = useGeneralEdits(configuration, externalPbxIntegrationsEnabled, {
+        name,
+        workflowName,
         ambientNoiseConfig,
         maxCallDuration,
         maxUserIdleTimeout,
@@ -412,14 +533,7 @@ function GeneralSection({
         includeTranscriptEndTimestamps,
         externalPbxFieldMappings,
         externalPbxLeadHeaders,
-        externalPbxIntegrationsEnabled,
-    ]);
-
-    const patch = useMemo(
-        () => buildConfigurationPatch(effective, configuration.own, leaves),
-        [effective, configuration.own, leaves],
-    );
-    const isDirty = name !== workflowName || !isPatchEmpty(patch);
+    });
 
     useUnsavedChanges("general", isDirty);
 
@@ -892,37 +1006,7 @@ function GeneralSection({
                             />
                             <p className="text-xs text-muted-foreground">Default: 10 seconds</p>
                         </div>
-                        <div className="space-y-2">
-                            <Label htmlFor="user_turn_stop_timeout" className="text-xs">
-                                User Turn Stop Timeout (seconds)
-                            </Label>
-                            <Input
-                                id="user_turn_stop_timeout"
-                                type="number"
-                                step={0.1}
-                                placeholder="Platform default"
-                                value={userTurnStopTimeout ?? ""}
-                                onChange={(e) => {
-                                    if (e.target.value !== "") {
-                                        setUserTurnStopTimeout(Number(e.target.value));
-                                        return;
-                                    }
-                                    // Emptying a leaf the workflow does not store cannot
-                                    // unset anything; show the inherited value instead.
-                                    setUserTurnStopTimeout(
-                                        hasPath(configuration.own, GENERAL_LEAVES.userTurnStopTimeout)
-                                            ? undefined
-                                            : getAtPath(base, GENERAL_LEAVES.userTurnStopTimeout) as number | undefined,
-                                    );
-                                }}
-                            />
-                            <p className="text-xs text-muted-foreground">
-                                Seconds of silence after which the user turn ends when no turn signal arrives. Leave empty to inherit.
-                            </p>
-                            {!userTurnStopTimeoutValid && (
-                                <p className="text-xs text-destructive">Must be greater than 0.</p>
-                            )}
-                        </div>
+                        <UserTurnStopTimeoutField value={userTurnStopTimeout} onChange={setUserTurnStopTimeout} configuration={configuration} />
                     </div>
                 </div>
 
@@ -1068,7 +1152,7 @@ function GeneralSection({
                 )}
             </CardContent>
             <CardFooter className="justify-end gap-3 border-t pt-6">
-                {isDirty && <span className="text-xs text-muted-foreground">Unsaved changes</span>}
+                <UnsavedChangesHint isDirty={isDirty} />
                 <Button
                     onClick={handleSave}
                     disabled={
@@ -1269,6 +1353,23 @@ function DictionarySection({
                 </Button>
             </CardFooter>
         </Card>
+    );
+}
+
+/** The dictionary section, re-seeded only when the dictionary it reads changes. */
+function ConfiguredDictionarySection({
+    configuration,
+    onSave,
+}: {
+    configuration: WorkflowConfigurationState;
+    onSave: React.ComponentProps<typeof DictionarySection>["onSave"];
+}) {
+    return (
+        <DictionarySection
+            key={sectionKey(configuration, [["dictionary"]])}
+            dictionary={configuration.effective.dictionary ?? ""}
+            onSave={onSave}
+        />
     );
 }
 
@@ -1625,13 +1726,7 @@ export function WorkflowSettingsSections({
                                 />
                             )}
 
-                            {show("dictionary") && (
-                                <DictionarySection
-                                    key={sectionKey(configurationState, [["dictionary"]])}
-                                    dictionary={configurationState.effective.dictionary ?? ""}
-                                    onSave={saveDictionary}
-                                />
-                            )}
+                            {show("dictionary") && <ConfiguredDictionarySection configuration={configurationState} onSave={saveDictionary} />}
                             {show("prompt-caching") && <PromptCachingSection workflowConfigurations={configurationState.effective} onSave={saveWorkflowConfigurations} />}
 
                             {show("voicemail") && (
