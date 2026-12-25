@@ -15,6 +15,7 @@ from twilio.request_validator import RequestValidator
 
 from api.enums import TelephonyCallStatus, WorkflowRunMode
 from api.errors.failure import redact_failure_message
+from api.errors.telephony_errors import CALLER_LANGUAGE, TRANSFER_GREETING_ES
 from api.services.runtime.durations import ring_timeout_for
 from api.services.security.redaction import mask_phone
 from api.services.telephony import ws_auth
@@ -715,6 +716,13 @@ class TwilioProvider(TelephonyProvider):
             )
         return None
 
+    def _select_transfer_from_number(self) -> str:
+        account_number = self.select_from_number()
+        logger.info(
+            f"Selected phone number {mask_phone(account_number)} for transfer call"
+        )
+        return account_number
+
     async def transfer_call(
         self,
         destination: str,
@@ -747,20 +755,12 @@ class TwilioProvider(TelephonyProvider):
         if not self.validate_config():
             raise ValueError("Twilio provider not properly configured")
 
-        account_number = self.select_from_number()
-        logger.info(
-            f"Selected phone number {mask_phone(account_number)} for transfer call"
-        )
+        account_number = self._select_transfer_from_number()
 
         backend_endpoint, _ = await get_backend_endpoints()
 
         status_callback_url = (
             f"{backend_endpoint}/api/v1/telephony/transfer-result/{transfer_id}"
-        )
-
-        from api.errors.telephony_errors import (
-            CALLER_LANGUAGE,
-            TRANSFER_GREETING_ES,
         )
 
         # Inline TwiML: when the destination answers, put them into the conference
