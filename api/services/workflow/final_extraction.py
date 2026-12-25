@@ -16,6 +16,7 @@ from api.errors.failure import (
     extract_http_status,
     log_failure,
 )
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.schemas.workflow_configurations import CallDispositionOption
 from api.services.configuration.model_connections import (
     hydrate_model_configuration_snapshot,
@@ -146,6 +147,16 @@ async def run_final_extraction(run_id: int, organization_id: int, token: str) ->
     errors: list[str] = []
     usage = InferenceUsage()
 
+    def failed(exc: Exception) -> None:
+        errors.append(type(exc).__name__)
+        if isinstance(exc, MaskedSecretUnmatched):
+            logger.warning(
+                "Final extraction refused for run {}: {} ({})",
+                run_id,
+                exc.code,
+                exc.where,
+            )
+
     async def with_llm(request, operation, *, cache_enabled=False):
         # Validate the pinned definition through the run's organization even
         # when it belongs to an agent visited after the original workflow.
@@ -224,7 +235,7 @@ async def run_final_extraction(run_id: int, organization_id: int, token: str) ->
                         {key: value for key, value in result.items() if key in names}
                     )
                 except Exception as exc:  # noqa: BLE001 - preserve other nodes' results
-                    errors.append(type(exc).__name__)
+                    failed(exc)
             disposition_request = payload["disposition"]
             if disposition_request["options"] and has_user_turns(context):
                 options = [
@@ -241,7 +252,7 @@ async def run_final_extraction(run_id: int, organization_id: int, token: str) ->
                     ).extract(parent_context=parent_context, raise_on_error=True),
                 )
     except Exception as exc:  # noqa: BLE001 - persist failure before integrations
-        errors.append(type(exc).__name__)
+        failed(exc)
     status = "failed" if errors else "done"
     if errors:
         logger.warning("Final extraction failed for run {} ({})", run_id, errors[-1])

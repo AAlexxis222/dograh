@@ -1,11 +1,13 @@
 import asyncio
 import json
 from copy import deepcopy
+from secrets import token_hex
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
+from loguru import logger
 from opentelemetry import trace as otel_trace
 from opentelemetry.trace import SpanContext, TraceFlags
 from pipecat.frames.frames import CancelFrame
@@ -14,6 +16,7 @@ from pipecat.utils.enums import EndTaskReason
 from pipecat.utils.tracing.tracing_context import TracingContext
 
 from api.schemas.workflow_configurations import CallDispositionOption
+from api.services.configuration import model_connections
 from api.services.pipecat import tracing_config
 from api.services.workflow import final_extraction as service
 from api.services.workflow.conversation_history import (
@@ -26,6 +29,10 @@ from api.services.workflow.pipecat_engine_variable_extractor import (
     VariableExtractionManager,
 )
 from api.tasks import workflow_completion
+from api.tests.test_model_connections import catalog as catalog_fixture
+from api.tests.test_model_connections import connection, pipeline
+
+catalog = catalog_fixture
 
 
 def node(node_id="final", variable="name"):
@@ -349,6 +356,48 @@ async def test_worker_without_a_visit_snapshot_checks_only_the_runs_llm(worker):
     service.get_effective_ai_model_configuration_for_run.assert_awaited_once_with(
         organization_id=7, workflow_run=run, checked_sections=("llm",)
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["variables", "disposition"])
+async def test_worker_names_the_moved_llm_connection_that_refused_it(
+    worker, catalog, monkeypatch, step
+):
+    run, _, saved = worker
+    row = connection("openai")
+    row.organization_id = 7
+    catalog(row)
+    resolved = await model_connections.resolve_inline_model_configuration(
+        7, pipeline(row)
+    )
+    monkeypatch.setattr(
+        service,
+        "hydrate_model_configuration_snapshot",
+        model_connections.hydrate_model_configuration_snapshot,
+    )
+    payload = run.logs["final_extraction"]
+    if step == "variables":
+        payload["requests"][0]["model_configuration_snapshot"] = resolved.snapshot
+    else:
+        payload["requests"] = []
+        payload["disposition"].update(
+            model_configuration_snapshot=resolved.snapshot,
+            options=[{"code": "qualified", "description": "Goal met"}],
+        )
+    new_key = token_hex(12)
+    row.connection_settings = {"base_url": "https://moved.example/v1"}
+    row.credentials = {"api_key": new_key}
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(str(message)), format="{message}")
+    try:
+        await service.run_final_extraction(1, 7, "lease")
+    finally:
+        logger.remove(sink)
+    assert saved.call_args.kwargs["status"] == "failed"
+    assert saved.call_args.kwargs["error_class"] == "SecretDestinationChanged"
+    service.create_llm_service.assert_not_called()
+    assert any(f"provider_connections:{row.uuid}.api_key" in line for line in lines)
+    assert all(new_key not in line and "moved.example" not in line for line in lines)
 
 
 @pytest.mark.asyncio
