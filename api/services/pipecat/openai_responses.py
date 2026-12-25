@@ -3,10 +3,9 @@
 Two gaps keep pipecat's Responses service from replacing chat/completions in
 a workflow (VOZ-BUG-03):
 
-- With no ``reasoning`` configured it sends ``effort: "none"``
-  (``_maybe_disable_reasoning``; fixed upstream in 49d5ebab, unreleased),
-  which drops quality on gpt-6-luna and is an HTTP 400 on gpt-6.1-sol. Here
-  the matrix default is declared instead.
+- With no ``reasoning`` configured it picks the effort from its own table
+  (``_maybe_apply_thinking_default``), the lowest one per model: ``none`` on
+  gpt-6-luna, which drops quality. Here the matrix default is declared instead.
 - Dograh's chat service holds a node transition the model calls in the same
   response it speaks until that speech has played (``BotStoppedSpeakingFrame``),
   so the next node's prompt never cuts the reply. The Responses service runs
@@ -34,15 +33,20 @@ from pipecat.utils.types import assert_given
 class DograhOpenAIResponsesLLMService(OpenAIResponsesHttpLLMService):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        # pipecat's own table of thinking defaults never decides; the matrix does.
+        self._settings.use_provider_thinking_default = True
         self._response_text = ""
         self._pending_node_transition_function_calls: list[FunctionCallFromLLM] = []
 
-    def _maybe_disable_reasoning(self, params: dict):
-        """Declare the matrix default where pipecat would send ``effort: none``.
+    def _maybe_apply_thinking_default(self, params: dict):
+        """Declare the matrix default on a request that carries no reasoning.
 
-        Reached only when the settings carry no reasoning: a model that does
-        not reason (nothing to declare) or a service built outside the factory.
+        pipecat calls this last on every request, so an effort that is already
+        there stays. Without one, the model does not reason (nothing to
+        declare) or the service was built outside the factory.
         """
+        if "reasoning" in params:
+            return
         effort = row_for(assert_given(self._settings.model)).default
         if effort is not None:
             params["reasoning"] = {"effort": effort}

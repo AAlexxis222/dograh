@@ -23,6 +23,10 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.llm_service import LLMService
+from pipecat.services.openai.responses.llm import (
+    OpenAIResponsesHttpLLMService,
+    OpenAIResponsesReasoningConfig,
+)
 
 from api.errors.knob_refusal import KnobRefusal
 from api.services.pipecat.openai_efforts import wire_params
@@ -466,23 +470,45 @@ def test_factory_names_the_out_of_range_effort():
     assert all(detail[k] for k in ("code", "where", "reason", "hint"))
 
 
+def _built_without_the_factory(model, **settings):
+    # The factory puts the effort in the settings; only this shows what the
+    # service declares by itself.
+    return DograhOpenAIResponsesLLMService(
+        api_key="k",
+        settings=DograhOpenAIResponsesLLMService.Settings(model=model, **settings),
+    )
+
+
 @pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6.1-sol"])
 async def test_unconfigured_reasoning_is_declared_not_disabled(model):
-    # Built without the factory: pipecat would send ``effort: "none"`` here
-    # (a 400 on gpt-6.1-sol); the subclass declares the matrix default.
-    llm = DograhOpenAIResponsesLLMService(
-        api_key="k", settings=DograhOpenAIResponsesLLMService.Settings(model=model)
+    # pipecat's own table would send "none" on luna and "low" on 6.1-sol.
+    sent = await one_responses_turn(_built_without_the_factory(model))
+    assert sent["reasoning"] == {"effort": "medium"}
+    assert sent["include"] == ["reasoning.encrypted_content"]
+
+
+# gpt-4.1 does not reason; o3 is outside the matrix but in pipecat's table.
+@pytest.mark.parametrize("model", ["gpt-4.1", "o3"])
+async def test_a_model_whose_row_has_no_effort_gets_no_reasoning(model):
+    sent = await one_responses_turn(_built_without_the_factory(model))
+    assert "reasoning" not in sent and "include" not in sent
+
+
+async def test_an_effort_set_by_hand_is_not_replaced_by_the_matrix():
+    llm = _built_without_the_factory(
+        "gpt-6-luna", reasoning=OpenAIResponsesReasoningConfig(effort="high")
     )
     sent = await one_responses_turn(llm)
-    assert sent["reasoning"] == {"effort": "medium"}
+    assert sent["reasoning"] == {"effort": "high"}
+    assert sent["include"] == ["reasoning.encrypted_content"]
 
 
-async def test_a_model_that_does_not_reason_gets_no_reasoning():
-    llm = DograhOpenAIResponsesLLMService(
-        api_key="k",
-        settings=DograhOpenAIResponsesLLMService.Settings(model="gpt-4.1"),
-    )
-    assert "reasoning" not in await one_responses_turn(llm)
+def test_pipecats_own_table_is_switched_off():
+    # Should pipecat rename the hook again, its table still must not decide.
+    params = {}
+    llm = _built_without_the_factory("gpt-6-luna")
+    OpenAIResponsesHttpLLMService._maybe_apply_thinking_default(llm, params)
+    assert params == {}
 
 
 # --- node-transition deferral, ported from the chat service ------------------
