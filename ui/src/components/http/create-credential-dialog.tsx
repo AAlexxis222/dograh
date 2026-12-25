@@ -166,6 +166,10 @@ const isSecretComplete = (type: WebhookCredentialType, values: Record<string, st
     return type === "basic_auth" ? typed.some(Boolean) : typed.every(Boolean);
 };
 
+/** A typed secret is only worth saving with the URL it may be sent to. */
+const isAuthenticationComplete = (type: WebhookCredentialType, values: Record<string, string>, allowedOrigin: string) =>
+    Boolean(allowedOrigin.trim()) && isSecretComplete(type, values);
+
 export function CreateCredentialDialog(props: CreateCredentialDialogProps) {
     // Unmount the form on close so secrets and errors never survive reopening.
     return props.open ? <CredentialDialogForm key={props.credential?.uuid ?? "new"} {...props} /> : null;
@@ -198,7 +202,7 @@ function CredentialDialogForm({
     const hasSecret = credentialType !== "none";
     const canSave = Boolean(name.trim()) && (
         !needsAuthentication || !hasSecret ||
-        (Boolean(allowedOrigin.trim()) && isSecretComplete(credentialType, credentialData))
+        isAuthenticationComplete(credentialType, credentialData, allowedOrigin)
     );
 
     const handleSave = async () => {
