@@ -694,7 +694,7 @@ async def test_batch_create_invalidates_if_response_conversion_fails_after_commi
                 recordings=[
                     {
                         "recording_id": "hello",
-                        "storage_key": "recording.wav",
+                        "storage_key": recordings.rows[0].storage_key,
                         "transcript": "Hello",
                     }
                 ]
