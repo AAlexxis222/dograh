@@ -40,6 +40,13 @@ def factory(monkeypatch):
         AsyncMock(return_value=(SimpleNamespace(name="Destination"), definition)),
     )
     monkeypatch.setattr(instance, "attach", AsyncMock())
+    # The destination's cascade reads the database; what these tests check is
+    # the model binding, which comes from the definition itself.
+    monkeypatch.setattr(
+        factory_module,
+        "load_effective_workflow_configurations",
+        AsyncMock(return_value=SimpleNamespace(effective={})),
+    )
     monkeypatch.setattr(
         factory_module,
         "WorkflowGraph",

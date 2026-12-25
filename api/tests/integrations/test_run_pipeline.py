@@ -26,6 +26,7 @@ from pipecat.transports.base_transport import TransportParams
 from api.enums import WorkflowRunMode, WorkflowRunState
 from api.services.observability import active_calls
 from api.services.pipecat.audio_config import create_audio_config
+from api.services.pipecat.pre_call_fetch import PreCallFetchResult
 from api.services.pipecat.run_pipeline import _run_pipeline
 from api.services.pipecat.worker_runner import wait_for_pipeline_worker_started
 from api.tests.integrations._run_pipeline_helpers import (
@@ -349,7 +350,7 @@ async def test_run_pipeline_pre_call_fetch_log_keeps_only_the_origin(
     pre_call_fetch_run_setup,
 ):
     workflow_run, user, workflow = pre_call_fetch_run_setup
-    fetch = AsyncMock(return_value={})
+    fetch = AsyncMock(return_value=PreCallFetchResult(outcome="completed"))
     transport = MockTransport(
         TransportParams(
             audio_in_enabled=True,
@@ -362,7 +363,9 @@ async def test_run_pipeline_pre_call_fetch_log_keeps_only_the_origin(
     try:
         with (
             patch_run_pipeline_externals([]),
-            patch("api.services.pipecat.run_pipeline.execute_pre_call_fetch", fetch),
+            patch(
+                "api.services.pipecat.run_pipeline.execute_pre_call_fetch_result", fetch
+            ),
             patch(
                 "api.services.pipecat.run_pipeline.InMemoryLogsBuffer",
                 side_effect=_StopAfterPreCallFetch,

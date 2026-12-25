@@ -554,7 +554,7 @@ async def test_terminal_pbx_validation_leaves_recovery(
     )
     monkeypatch.setattr(
         client,
-        "get_workflow_run_configurations",
+        "get_workflow_run_config_without_credentials",
         AsyncMock(return_value={"external_pbx_field_mappings": mappings}),
     )
     for function in (

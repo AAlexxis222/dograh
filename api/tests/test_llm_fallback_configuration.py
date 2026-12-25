@@ -106,7 +106,7 @@ def test_independent_connections_and_targets_reach_factory():
     )
     with (
         patch("api.services.pipecat.service_factory.DograhGoogleLLMService") as google,
-        patch("api.services.pipecat.service_factory.OpenAILLMService") as openai,
+        patch("api.services.pipecat.openai_llm.OpenAILLMService") as openai,
         patch(
             "api.services.pipecat.service_factory.DograhGoogleVertexLLMService"
         ) as vertex,
@@ -133,7 +133,7 @@ def test_identical_rule_targets_share_one_service():
     target = {"provider": "openai", "api_key": "test", "model": "gpt-4.1"}
     with (
         patch("api.services.pipecat.service_factory.DograhGoogleLLMService"),
-        patch("api.services.pipecat.service_factory.OpenAILLMService") as openai,
+        patch("api.services.pipecat.openai_llm.OpenAILLMService") as openai,
         patch("api.services.pipecat.service_factory.FallbackLLMProcessor") as composite,
     ):
         create_llm_service(configuration(slow_target=target, error_target=target))
