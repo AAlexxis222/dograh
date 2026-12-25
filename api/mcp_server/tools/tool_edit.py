@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import ValidationError as PydanticValidationError
 
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.mcp_server.auth import authenticate_mcp_request, builder_mcp_operation
 from api.mcp_server.tracing import traced_tool
 from api.schemas.tool import UpdateToolRequest
@@ -67,6 +68,9 @@ async def update_tool(tool_uuid: str, request: UpdateToolRequest) -> dict[str, A
     - `credential_not_found` / `recording_not_found` / `destination_not_found`
       — a referenced resource is not in this organization (same meaning as in
       `create_tool`).
+    - `masked_secret_unmatched`: a header holds a masked value (`****1234`)
+      that is not the one `get_tool` returned for that header, or the URL it
+      is sent to changed. Nothing was saved; ask the user for the full value.
     - `organization_required` — the API key user has no selected organization.
     - `update_failed` — unexpected persistence or backend failure; retry once,
       then surface the error.
@@ -89,6 +93,12 @@ async def update_tool(tool_uuid: str, request: UpdateToolRequest) -> dict[str, A
         )
     except ToolManagementError as e:
         return {"updated": False, "error_code": e.error_code, "error": e.message}
+    except MaskedSecretUnmatched as e:
+        return {
+            "updated": False,
+            "error_code": "masked_secret_unmatched",
+            "error": str(e),
+        }
     except Exception as e:  # noqa: BLE001
         return {"updated": False, "error_code": "update_failed", "error": str(e)}
 

@@ -317,6 +317,8 @@ async def update_tool_for_user(
     field-level patch: read the tool first, change what you need, and send the
     whole definition back. Its `type` must equal the tool's existing category,
     because a tool cannot change category and the runtime dispatches on it.
+    A masked secret sent back keeps the stored value, or is refused
+    (``MaskedSecretUnmatched``) when there is none to keep.
     Reference checks and MCP discovery mirror `create_tool_for_user`.
     """
     if not user.selected_organization_id:
@@ -360,6 +362,7 @@ async def update_tool_for_user(
                     f"'{definition.get('type')}'. Create a new tool instead."
                 ),
             )
+        definition = merge_tool_headers(definition, existing.definition)
         await validate_tool_references(
             definition, organization_id=user.selected_organization_id
         )
