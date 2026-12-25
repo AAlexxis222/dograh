@@ -255,18 +255,31 @@ def _db_error_names(error):
     return " ".join(names)
 
 
-def _insert_connections(connection, rows):
+def _write(connection, table, statement, rows):
     try:
-        connection.execute(sa.text(_INSERT_CONNECTION_SQL), rows)
+        connection.execute(sa.text(statement), rows)
     except sa.exc.DBAPIError as e:
-        # The driver error prints the bound parameters, which are decrypted credentials. Only the error class, the
-        # SQLSTATE and the constraint name leave this function.
+        # The driver error prints the bound parameters: decrypted credentials, or the inline keys of a document that
+        # was never encrypted. Only the error class, the SQLSTATE and the constraint name leave this function.
         raise _Abort(
             "credentials_at_rest_write_failed",
-            "provider_connections",
+            table,
             f"the database refused the write ({_db_error_names(e)})",
             "check the table's constraints and triggers, then run the migration again",
         ) from None
+
+
+def _insert_connections(connection, rows):
+    for row in rows:
+        if _TOKEN.search(row["credentials"]):
+            raise _Abort(
+                "credential_still_encrypted",
+                f"provider_connections:organization {row['organization_id']}",
+                "a credential about to be written is still an encrypted value",
+                "look for an encrypted value inside JSON text in the model settings "
+                "of the organization and its workflows",
+            )
+    _write(connection, "provider_connections", _INSERT_CONNECTION_SQL, rows)
 
 
 # --- The conversion ---
@@ -640,11 +653,11 @@ def migrate(connection):
         )
     for table, rows in bindings.items():
         if rows:
-            connection.execute(
-                sa.text(
-                    f"UPDATE {table} SET workflow_configurations = :configuration "
-                    "WHERE id = :id"
-                ),
+            _write(
+                connection,
+                table,
+                f"UPDATE {table} SET workflow_configurations = :configuration "
+                "WHERE id = :id",
                 rows,
             )
     summary.update(

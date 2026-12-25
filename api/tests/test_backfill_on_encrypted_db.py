@@ -15,6 +15,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager
 from secrets import token_hex
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import text
@@ -506,6 +507,31 @@ async def test_a_refused_insert_prints_no_decrypted_key(encrypted):
     assert "sqlstate=23514 constraint=refused_for_the_test" in output
 
 
+@pytest.mark.parametrize("table", ["workflows", "workflow_definitions"])
+async def test_a_refused_update_prints_no_inline_key(seeded, table):
+    """On a database never encrypted the rewritten documents hold their keys in clear."""
+    async with _database("refused_update", seeded[0]) as database:
+        async with _connected(_url(database)) as connection:
+            await connection.execute(
+                text(
+                    f"ALTER TABLE {table} ADD CONSTRAINT refused_for_the_test CHECK "
+                    "(workflow_configurations::text "
+                    "NOT LIKE '%model_configuration_uuid%')"
+                )
+            )
+            await connection.commit()
+        done = _alembic(database, "upgrade", BACKFILL)
+        assert await _revisions(database) == set(BEFORE)
+
+    assert done.returncode != 0
+    output = done.stdout + done.stderr
+    assert not [value for value in SECRET_VALUES if value in output]
+    assert f"code=credentials_at_rest_write_failed where={table} " in output, output[
+        -3000:
+    ]
+    assert "sqlstate=23514 constraint=refused_for_the_test" in output
+
+
 async def test_the_connections_it_leaves_in_clear_are_encrypted_by_their_own_revision(
     seeded, clear_run, encrypted
 ):
@@ -650,6 +676,35 @@ def test_it_opens_what_the_application_encrypts_and_only_in_its_own_place(monkey
     assert json.dumps(stored) == sealed
     with pytest.raises(RuntimeError, match="^code=credential_unreadable "):
         migration._opened(stored, "workflows", 8, "workflow_configurations")
+
+
+def test_a_token_is_never_written_as_a_credential(monkeypatch):
+    """JSON text inside a document is parsed after the opening, so a token in it is still a token."""
+    monkeypatch.setenv(credential_box.ENV, MASTER_KEY)
+    credential_box.load_keys.cache_clear()
+    place = ("workflows", 7, "workflow_configurations")
+    section = {"provider": "groq", "api_key": OWN_KEY}
+    try:
+        stored = seal_document(*place, {"model_overrides": {"llm": section}})
+    finally:
+        credential_box.load_keys.cache_clear()
+    stored["model_overrides"] = json.dumps(stored["model_overrides"])
+    base = {role: {"provider": "other", "api_key": ORG_KEY} for role in ("stt", "tts")}
+    catalog = migration.OrganizationCatalog(3)
+    catalog.configuration(
+        *migration._legacy_services(
+            migration._opened(stored, *place), ("pipeline", base)
+        ),
+        "w",
+    )
+    connection = Mock()
+    with pytest.raises(
+        RuntimeError,
+        match="^code=credential_still_encrypted where=provider_connections:organization 3 ",
+    ) as caught:
+        migration._insert_connections(connection, catalog.connections)
+    assert not credential_box.TOKEN.search(str(caught.value))
+    connection.execute.assert_not_called()
 
 
 # --- A key and its destination come from the same side ----------------------------------------------------------------
