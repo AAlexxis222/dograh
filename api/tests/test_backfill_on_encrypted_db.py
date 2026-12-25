@@ -832,6 +832,35 @@ def test_an_own_aws_access_key_does_not_take_the_organization_session_token():
     assert credentials["aws_session_token"] == ORG_SESSION
 
 
+@pytest.mark.parametrize(
+    ("is_realtime", "unused"),
+    [
+        (True, {"stt": {"base_url": OTHER_HOST}}),
+        (True, {"tts": {"api_key": OWN_KEY}}),
+        (False, {"realtime": {"model": "without a provider"}}),
+    ],
+)
+def test_a_section_the_resulting_mode_does_not_use_refuses_nothing(is_realtime, unused):
+    organization = {
+        "llm": {"provider": "openai", "api_key": ORG_KEY},
+        "stt": _stt(),
+        "tts": _stt(),
+    }
+    realtime = {"provider": "own", "api_key": OWN_KEY}
+    mode, sections = migration.apply_partial_overrides(
+        "pipeline",
+        organization,
+        {"is_realtime": is_realtime}
+        | ({"realtime": realtime} if is_realtime else {})
+        | unused,
+    )
+    assert (mode, sections) == (
+        ("realtime", {"llm": organization["llm"], "realtime": realtime})
+        if is_realtime
+        else ("pipeline", organization)
+    )
+
+
 def test_an_own_access_key_does_not_take_the_organization_secret_key_to_another_region():
     with pytest.raises(
         migration.Unconvertible, match="^override_moves_organization_secret$"

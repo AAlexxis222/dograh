@@ -409,8 +409,8 @@ def apply_partial_overrides(mode, sections, overrides):
     merged = {role: dict(service) for role, service in sections.items()}
     if "is_realtime" in overrides:
         mode = "realtime" if overrides["is_realtime"] else "pipeline"
-    for role in ("llm", "stt", "tts", "realtime"):
-        override = _as_object(overrides.get(role))
+    for role in _ROLES[mode]:  # A section the mode does not use is dropped, not judged.
+        override = None if role == "embeddings" else _as_object(overrides.get(role))
         if override is None:
             continue
         base = merged.get(role)
