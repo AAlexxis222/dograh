@@ -27,6 +27,7 @@ from api.services.pipecat.realtime.grok_realtime import DograhGrokRealtimeLLMSer
 from api.services.pipecat.realtime.openai_live import DograhOpenAILiveLLMService
 from api.services.pipecat.realtime.openai_realtime import DograhOpenAIRealtimeLLMService
 from api.services.pipecat.recording_audio_cache import RecordingAudio
+from api.services.security.egress_guard import EgressTarget
 from api.services.workflow.pipecat_engine import PipecatEngine
 from api.tests.test_call_start_sequence import Call
 
@@ -54,13 +55,21 @@ class Socket:
         await asyncio.Event().wait()
 
 
-@pytest.fixture(params=["openai", "azure", "grok", "live"])
+@pytest.fixture(params=["openai", "azure", "azure_pinned", "grok", "live"])
 def connecting(request, monkeypatch):
     provider = request.param
     cls, module, kwargs = {
         "openai": (DograhOpenAIRealtimeLLMService, "openai.realtime", {}),
         "azure": (
             DograhAzureRealtimeLLMService,
+            "openai.realtime",
+            {"base_url": "wss://example.test/openai/v1/realtime"},
+        ),
+        # The URL guard gave an address: the pinned connection starts in the background too.
+        "azure_pinned": (
+            lambda **kw: DograhAzureRealtimeLLMService(**kw).pinned_to(
+                EgressTarget("example.test", "93.184.216.34")
+            ),
             "openai.realtime",
             {"base_url": "wss://example.test/openai/v1/realtime"},
         ),

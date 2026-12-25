@@ -18,6 +18,7 @@ import httpx2
 import openai
 import pytest
 import websockets.asyncio.client
+import websockets.asyncio.server
 from fastapi import HTTPException
 from pipecat.services.azure.realtime.llm import AzureRealtimeLLMService
 from pipecat.services.huggingface.llm import HuggingFaceLLMService
@@ -44,6 +45,7 @@ from api.services.gen_ai.embedding.openai_service import OpenAIEmbeddingService
 from api.services.pipecat.audio_config import AudioConfig
 from api.services.pipecat.openai_llm import DograhOpenAIResponsesLLMService
 from api.services.pipecat.pinned_clients import WEBSOCKET_HOST_REFUSAL
+from api.services.pipecat.realtime.azure_realtime import DograhAzureRealtimeLLMService
 from api.services.pipecat.service_factory import (
     create_llm_service_from_provider,
     create_realtime_llm_service,
@@ -217,6 +219,7 @@ async def test_validator_resolves_no_service_host_on_the_event_loop(
         embeddings=None,
         realtime=None,
         is_realtime=False,
+        llm_fallback=None,
     )
     await UserConfigurationValidator().validate(configuration)
     assert threads  # the hosts were checked
@@ -300,6 +303,7 @@ async def test_a_dripping_tenant_server_holds_neither_the_loop_nor_the_save(
             embeddings=None,
             realtime=None,
             is_realtime=False,
+            llm_fallback=None,
         )
         started = time.monotonic()
         async with _LoopWatch() as watch:
@@ -1155,7 +1159,7 @@ async def test_a_pinned_websocket_opens_on_a_checked_host_that_ends_in_a_dot(
 async def test_azure_realtime_connects_to_the_checked_address(enforced, monkeypatch):
     connect = AsyncMock()
     monkeypatch.setattr(
-        "pipecat.services.azure.realtime.llm.websocket_connect", connect
+        "pipecat.services.openai.realtime.llm.websocket_connect", connect
     )
     service = await build_resolving_service_hosts(
         create_realtime_llm_service, REALTIME_CASES["realtime.azure_realtime"], AUDIO
@@ -1171,7 +1175,7 @@ async def test_azure_realtime_connects_to_the_checked_address(enforced, monkeypa
 
 async def _pinned_azure_realtime(monkeypatch, connect):
     monkeypatch.setattr(
-        "pipecat.services.azure.realtime.llm.websocket_connect", connect
+        "pipecat.services.openai.realtime.llm.websocket_connect", connect
     )
     return await build_resolving_service_hosts(
         create_realtime_llm_service, REALTIME_CASES["realtime.azure_realtime"], AUDIO
@@ -1212,15 +1216,67 @@ async def test_a_failed_pinned_azure_connect_is_reported_and_leaves_no_socket(
     service.push_error = AsyncMock()
     await service._connect()
     service.push_error.assert_awaited_once_with(
-        error_msg=f"initialization error: {refused}", exception=refused
+        error_msg=f"Error connecting: {refused}", exception=refused
     )
     assert service._websocket is None
 
 
-# sha256 of pipecat's AzureRealtimeLLMService._connect at the pinned pipecat: the pinned branch of
-# DograhAzureRealtimeLLMService._connect is a copy of that body.
+async def test_the_azure_socket_opens_on_the_checked_address_with_the_endpoints_tls_name(
+    enforced, monkeypatch
+):
+    # The real websockets connect, stopped at the event loop's socket call.
+    opened = []
+
+    async def create_connection(factory, host=None, port=None, **kwargs):
+        opened.append((host, port, kwargs.get("server_hostname")))
+        assert kwargs["ssl"]
+        raise OSError("stopped before the network")
+
+    service = await build_resolving_service_hosts(
+        create_realtime_llm_service, REALTIME_CASES["realtime.azure_realtime"], AUDIO
+    )
+    service.push_error = AsyncMock()
+    monkeypatch.setattr(
+        asyncio.get_running_loop(), "create_connection", create_connection
+    )
+    await service._connect()
+    assert opened == [(PUBLIC_IP, 443, "x.openai.azure.com")]
+
+
+async def test_a_second_dns_answer_cannot_move_the_pinned_azure_socket(monkeypatch):
+    # A real handshake: the local server is the checked address, and DNS now answers another one.
+    seen, lookups = [], []
+
+    def record(connection, request):
+        seen.append((request.headers["Host"], request.path, request.headers["api-key"]))
+
+    def rebound_getaddrinfo(host, port, *a, **k):
+        lookups.append(host)
+        return [(socket.AF_INET, 1, 6, "", ("127.0.0.2", port))]
+
+    async with websockets.asyncio.server.serve(
+        lambda ws: ws.wait_closed(), "127.0.0.1", 0, process_request=record
+    ) as server:
+        port = server.sockets[0].getsockname()[1]
+        service = DograhAzureRealtimeLLMService(
+            api_key=KEY,
+            base_url=f"ws://azure.example.com:{port}/openai/v1/realtime?model=m",
+        ).pinned_to(EgressTarget("azure.example.com", "127.0.0.1"))
+        service.create_task = MagicMock(side_effect=lambda coroutine: coroutine.close())
+        service.push_error = AsyncMock()
+        monkeypatch.setattr("socket.getaddrinfo", rebound_getaddrinfo)
+        await service._connect()
+        if service._websocket:
+            await service._websocket.close()
+    assert lookups == []  # the hostname is not resolved again
+    service.push_error.assert_not_awaited()
+    assert seen == [(f"azure.example.com:{port}", "/openai/v1/realtime?model=m", KEY)]
+
+
+# sha256 of the _connect that pipecat's AzureRealtimeLLMService runs at the pinned pipecat (since 1.16 the one
+# it inherits from OpenAIRealtimeLLMService): _CheckedAddressAzureRealtimeLLMService._connect copies that body.
 _PIPECAT_AZURE_CONNECT_SHA256 = (
-    "6fd9337cf8e488d06a18384323e90856cc1faab001e5f2a422d692405af5b5c5"
+    "f633d18e988462f9a6d6137dfb0f2a8c9d5ebe4fe6ba2141918b38600216f09e"
 )
 
 
