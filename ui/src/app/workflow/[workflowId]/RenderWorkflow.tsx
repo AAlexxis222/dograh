@@ -81,6 +81,14 @@ function RenderWorkflow(props: RenderWorkflowProps) {
     );
 }
 
+/** Whether the chat builder is available, and the view the URL asks for given that. */
+function useRequestedEditorView(viewParam: string | null) {
+    const builderEnabled = useWorkflowBuilderEnabled();
+    // With the chat builder off, `builder` is one more unknown view.
+    const requestedView = builderEnabled === false && viewParam === 'builder' ? null : viewParam;
+    return { builderEnabled, requestedView };
+}
+
 function WorkflowEditor({
     initialWorkflowName,
     workflowId,
@@ -124,9 +132,7 @@ function WorkflowEditor({
     // the canvas included: a URL without a view, or with an unknown one, is
     // rewritten to `?view=canvas`.
     const viewParam = searchParams.get('view');
-    const builderEnabled = useWorkflowBuilderEnabled();
-    // With the chat builder off, `builder` is one more unknown view.
-    const requestedView = builderEnabled === false && viewParam === 'builder' ? null : viewParam;
+    const { builderEnabled, requestedView } = useRequestedEditorView(viewParam);
     const editorView: EditorView = isEditorView(requestedView) ? requestedView : 'canvas';
     const setEditorView = useCallback((view: EditorView) => {
         const query = new URLSearchParams(searchParams.toString());
