@@ -301,6 +301,18 @@ async def stream_initialize_embed_chat(
     )
 
 
+def _embed_chat_stream_response(
+    text_session, session_token: str, origin: str
+) -> TextChatEventStreamResponse:
+    response = TextChatEventStreamResponse(
+        stream_embed_text_chat_turn(text_session, session_token=session_token),
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+    if origin:
+        _allow_embed_origin(response, origin)
+    return response
+
+
 async def _initialize_embed_session(
     request: Request,
     init_request: InitEmbedRequest,
@@ -469,13 +481,7 @@ async def _initialize_embed_session(
             logger.error(f"Embed chat greeting failed for run {workflow_run.id}: {e}")
             raise HTTPException(status_code=500, detail="Assistant failed to respond")
         if stream_response:
-            response = TextChatEventStreamResponse(
-                stream_embed_text_chat_turn(text_session, session_token=session_token),
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-            )
-            if origin:
-                _allow_embed_origin(response, origin)
-            return response
+            return _embed_chat_stream_response(text_session, session_token, origin)
         chat_session = build_public_chat_session_response(text_session)
 
     # Prepare configuration
