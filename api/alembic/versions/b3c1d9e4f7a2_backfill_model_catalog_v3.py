@@ -529,6 +529,28 @@ def _legacy_services(configuration, organization_services):
     return mode, sections
 
 
+def _opened_v2_value(row):
+    """An organization's V2 document with its credentials opened."""
+    value = _opened(
+        json.loads(row.value), "organization_configurations", row.id, "value"
+    )
+    if not isinstance(value, dict):
+        raise Unconvertible("not_an_object")
+    return value
+
+
+def _withdraw_refused_workflows(convertible, refused):
+    """Take the refused workflows out of convertible; return why each of their rows inherits."""
+    inherited = []
+    for workflow_id, reasons in refused.items():
+        # One definition that cannot be converted keeps the whole workflow inheriting.
+        inherited += reasons + [
+            (row.kind, row.row_id, "another_definition_is_unconvertible")
+            for row, *_ in convertible.pop(workflow_id, [])
+        ]
+    return inherited
+
+
 def migrate(connection):
     """Run the backfill on a synchronous connection and return a summary.
 
@@ -569,13 +591,8 @@ def migrate(connection):
             continue
         catalog = OrganizationCatalog(row.organization_id)
         catalogs[row.organization_id] = catalog
-        value = _opened(
-            json.loads(row.value), "organization_configurations", row.id, "value"
-        )
         try:
-            if not isinstance(value, dict):
-                raise Unconvertible("not_an_object")
-            mode, sections = sections_from_v2(value)
+            mode, sections = sections_from_v2(_opened_v2_value(row))
             defaults[row.organization_id] = catalog.configuration(
                 mode, sections, "Organization default"
             )
@@ -619,12 +636,7 @@ def migrate(connection):
                 (row, configuration, *services)
             )
     summary["workflows_without_v2"] = list(without_v2)
-    for workflow_id, reasons in refused.items():
-        # One definition that cannot be converted keeps the whole workflow inheriting.
-        summary["inherited"] += reasons + [
-            (row.kind, row.row_id, "another_definition_is_unconvertible")
-            for row, *_ in convertible.pop(workflow_id, [])
-        ]
+    summary["inherited"] += _withdraw_refused_workflows(convertible, refused)
     for row, configuration, mode, sections in (
         found for rows in convertible.values() for found in rows
     ):
