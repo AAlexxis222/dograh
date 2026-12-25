@@ -21,15 +21,33 @@ the catalog no longer accepts are dropped (_DROP_SETTINGS); any other unknown
 key surfaces as a 422 at call start, and the original payloads stay on every
 row for repair.
 
+Fork patch. Credentials may already be encrypted at rest (e2b7c4d9a613, on the
+other alembic branch, so either can run first). The conversion reads a copy with
+every encrypted value opened; what is written back to a workflow is the stored
+document, still encrypted, plus the binding. An encrypted value that cannot be
+opened (CREDENTIALS_MASTER_KEY missing, malformed or another key) aborts the
+migration by name in any environment, and the revision is not stamped.
+provider_connections holds the credentials in clear until the migration that
+encrypts that column.
+
+A partial override never joins a credential and a destination from different
+sides (see _lay_over), and a workflow with a definition that cannot be converted
+keeps inheriting whole.
+
 Downgrade is a no-op: older code ignores the binding and still reads the
 retained inline keys.
 """
 
+import base64
 import json
+import os
+import re
 import uuid
 
 import sqlalchemy as sa
 from alembic import op
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 revision = "b3c1d9e4f7a2"
 down_revision = "a7128e93bc40"
@@ -59,6 +77,8 @@ CONNECTION_FIELDS = frozenset(
         "bill_to",
     }
 )
+# Connection fields that say where a credential is sent.
+DESTINATION_FIELDS = ("base_url", "endpoint", "region", "aws_region", "location")
 # Persisted by older dumps but rejected by the catalog: computed fields, and a
 # field these realtime schemas have since dropped.
 _DROP_SETTINGS = {
@@ -79,7 +99,7 @@ SELECT w.organization_id,
        w.name,
        'workflows' AS kind,
        w.id AS row_id,
-       w.workflow_configurations AS configuration
+       w.workflow_configurations::text AS configuration
 FROM workflows w
 WHERE w.status <> 'archived'
   AND jsonb_exists_any(COALESCE(w.workflow_configurations, '{}')::jsonb,
@@ -90,7 +110,7 @@ SELECT w.organization_id,
        w.name,
        'workflow_definitions',
        d.id,
-       d.workflow_configurations
+       d.workflow_configurations::text
 FROM workflow_definitions d
 JOIN workflows w ON w.id = d.workflow_id
 WHERE w.status <> 'archived'
@@ -127,6 +147,96 @@ VALUES
 
 class Unconvertible(ValueError):
     """A payload the catalog cannot represent; the row keeps inheriting."""
+
+
+# --- Frozen copy of the decryption in e2b7c4d9a613 ---
+
+_ENV = "CREDENTIALS_MASTER_KEY"
+_KEY_ID = re.compile(r"[A-Za-z0-9_.-]+")
+_TOKEN = re.compile(r"v1:[A-Za-z0-9_.\-]+:[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]{22,}={0,2}")
+
+
+class _Abort(RuntimeError):
+    """Stops the migration; never carries a credential value or key material."""
+
+    def __init__(self, code, where, reason, hint):
+        super().__init__(f"code={code} where={where} reason={reason} hint={hint}")
+
+
+def _keys():
+    """{key id: key} of the master key variable."""
+    items = [
+        item.strip() for item in os.environ.get(_ENV, "").split(",") if item.strip()
+    ]
+    if not items:
+        raise _Abort(
+            "credentials_master_key_invalid",
+            _ENV,
+            f"the database holds encrypted credentials and {_ENV} is missing",
+            f"set {_ENV} to the key that encrypted them and run the upgrade again",
+        )
+    keys = {}
+    for index, item in enumerate(items):
+        key_id, _, b64 = (part.strip() for part in item.partition("="))
+        try:
+            key = base64.b64decode(b64, validate=True)
+        except ValueError:
+            key = b""
+        if not _KEY_ID.fullmatch(key_id) or len(key) != 32 or key_id in keys:
+            raise _Abort(
+                "credentials_master_key_invalid",
+                f"{_ENV}[{index}]",
+                "item is not 'key_id=base64(32 bytes)' with a distinct id",
+                f"write {_ENV} as 'id=base64(32 bytes)', the active key first",
+            )
+        keys[key_id] = key
+    return keys
+
+
+def _decrypt(token, aad):
+    where = aad.decode("utf-8", "replace")
+    _, key_id, nonce_b64, ct_b64 = token.split(":")
+    key = _keys().get(key_id)
+    if key is None:
+        raise _Abort(
+            "credential_unreadable",
+            where,
+            f"token key id is not in {_ENV}",
+            f"set the key that wrote the token in {_ENV} and run the upgrade again",
+        )
+    try:
+        plaintext = AESGCM(key).decrypt(
+            base64.b64decode(nonce_b64), base64.b64decode(ct_b64), aad
+        )
+    except (InvalidTag, ValueError):
+        raise _Abort(
+            "credential_unreadable",
+            where,
+            "authentication failed (wrong row or key)",
+            f"set the key that wrote the token in {_ENV} and run the upgrade again",
+        ) from None
+    return json.loads(plaintext)
+
+
+def _opened(node, table, row_id, column, path=()):
+    """A copy of a stored document with every encrypted value decrypted: to read, never to write back."""
+    if isinstance(node, dict):
+        return {
+            key: _opened(child, table, row_id, column, (*path, key))
+            for key, child in node.items()
+        }
+    if isinstance(node, list):
+        return [
+            _opened(child, table, row_id, column, (*path, index))
+            for index, child in enumerate(node)
+        ]
+    if isinstance(node, str) and _TOKEN.fullmatch(node):
+        concrete_path = json.dumps(list(path), separators=(",", ":"))
+        return _decrypt(node, f"{table}:{row_id}:{column}:{concrete_path}".encode())
+    return node
+
+
+# --- The conversion ---
 
 
 def _as_object(value):
@@ -195,6 +305,52 @@ def sections_from_v2(value):
     raise Unconvertible("unknown_mode")
 
 
+def _secrets(value):
+    """The non-empty keys of a credential field: one value or a list of them."""
+    return [key for key in (value if isinstance(value, list) else [value]) if key]
+
+
+def _lay_over(base, override):
+    """The organization's service with a same-provider override on top.
+
+    A credential and its destination come from the same side: the organization's
+    is never sent to a destination the override names, and one of the override's
+    own takes no destination from the organization. A copy of an organization's
+    key is the organization's key.
+    """
+    own = {
+        field
+        for field in CREDENTIAL_FIELDS
+        if any(
+            key not in _secrets(base.get(field))
+            for key in _secrets(override.get(field))
+        )
+    }
+    inherited = dict(base)
+    if own:
+        if not override.get("provider"):
+            raise Unconvertible("override_secret_without_provider")
+        for field in DESTINATION_FIELDS:
+            inherited.pop(field, None)
+        if "aws_access_key" in own:
+            # AWS credentials are one set: the session token goes with its access key.
+            inherited.pop("aws_session_token", None)
+    merged = {**inherited, **override}
+    moved = any(
+        (merged.get(field) or None) != (base.get(field) or None)
+        for field in DESTINATION_FIELDS
+    )
+    carries_organization_secret = any(
+        key in _secrets(merged.get(field))
+        for field in CREDENTIAL_FIELDS
+        for key in _secrets(base.get(field))
+    )
+    organization_has_secret = any(_secrets(base.get(f)) for f in CREDENTIAL_FIELDS)
+    if moved and (carries_organization_secret or (organization_has_secret and not own)):
+        raise Unconvertible("override_moves_organization_secret")
+    return merged
+
+
 def apply_partial_overrides(mode, sections, overrides):
     """Layer legacy partial model_overrides onto the organization's services.
 
@@ -221,7 +377,7 @@ def apply_partial_overrides(mode, sections, overrides):
                 raise Unconvertible(f"{role}_override_without_provider_credentials")
             merged[role] = dict(override)
         else:
-            merged[role] = {**base, **override}
+            merged[role] = _lay_over(base, override)
     return _complete(mode, merged)
 
 
@@ -310,6 +466,23 @@ class OrganizationCatalog:
         return self._configurations[key]
 
 
+def _legacy_services(configuration, organization_services):
+    """(mode, sections) of a row's inline settings, or None when they are empty."""
+    full = _as_object(configuration.get(FULL_OVERRIDE_KEY))
+    partial = _as_object(configuration.get(PARTIAL_OVERRIDE_KEY))
+    if full:
+        mode, sections = sections_from_v2(full)
+    elif partial:
+        if organization_services is None:
+            raise Unconvertible("partial_override_without_organization_default")
+        mode, sections = apply_partial_overrides(*organization_services, partial)
+    else:
+        return None  # The key is present but empty: the row inherits.
+    for role, service in sections.items():
+        split_service(role, service)  # Refuses here, before anything is registered.
+    return mode, sections
+
+
 def migrate(connection):
     """Run the backfill on a synchronous connection and return a summary.
 
@@ -336,7 +509,8 @@ def migrate(connection):
     }
     v2_rows = connection.execute(
         sa.text(
-            "SELECT organization_id, value FROM organization_configurations "
+            "SELECT id, organization_id, value::text AS value "
+            "FROM organization_configurations "
             "WHERE key = :key ORDER BY organization_id"
         ),
         {"key": V2_KEY},
@@ -348,8 +522,13 @@ def migrate(connection):
             continue
         catalog = OrganizationCatalog(row.organization_id)
         catalogs[row.organization_id] = catalog
+        value = _opened(
+            json.loads(row.value), "organization_configurations", row.id, "value"
+        )
         try:
-            mode, sections = sections_from_v2(row.value)
+            if not isinstance(value, dict):
+                raise Unconvertible("not_an_object")
+            mode, sections = sections_from_v2(value)
             defaults[row.organization_id] = catalog.configuration(
                 mode, sections, "Organization default"
             )
@@ -366,35 +545,41 @@ def migrate(connection):
         sa.text(_LEGACY_ROWS_SQL),
         {"full_key": FULL_OVERRIDE_KEY, "partial_key": PARTIAL_OVERRIDE_KEY},
     ).all()
+    convertible, refused = {}, {}
     for row in legacy_rows:
-        catalog = catalogs.get(row.organization_id)
         configuration = _as_object(row.configuration)
         if (
-            catalog is None
+            row.organization_id not in catalogs
             or configuration is None
             or configuration.get(BINDING_KEY) is not None
         ):
             continue
         try:
-            full = _as_object(configuration.get(FULL_OVERRIDE_KEY))
-            partial = _as_object(configuration.get(PARTIAL_OVERRIDE_KEY))
-            if full:
-                mode, sections = sections_from_v2(full)
-            elif partial:
-                if row.organization_id not in organization_services:
-                    raise Unconvertible("partial_override_without_organization_default")
-                base_mode, base_sections = organization_services[row.organization_id]
-                mode, sections = apply_partial_overrides(
-                    base_mode, base_sections, partial
-                )
-            else:
-                continue  # The key is present but empty: the row inherits.
-            configuration_uuid = catalog.configuration(
-                mode, sections, row.name or f"Workflow {row.workflow_id}"
+            services = _legacy_services(
+                _opened(configuration, row.kind, row.row_id, "workflow_configurations"),
+                organization_services.get(row.organization_id),
             )
         except Unconvertible as exc:
-            summary["inherited"].append((row.kind, row.row_id, str(exc)))
+            refused.setdefault(row.workflow_id, []).append(
+                (row.kind, row.row_id, str(exc))
+            )
             continue
+        if services:
+            convertible.setdefault(row.workflow_id, []).append(
+                (row, configuration, *services)
+            )
+    for workflow_id, reasons in refused.items():
+        # One definition that cannot be converted keeps the whole workflow inheriting.
+        summary["inherited"] += reasons + [
+            (row.kind, row.row_id, "another_definition_is_unconvertible")
+            for row, *_ in convertible.pop(workflow_id, [])
+        ]
+    for row, configuration, mode, sections in (
+        found for rows in convertible.values() for found in rows
+    ):
+        configuration_uuid = catalogs[row.organization_id].configuration(
+            mode, sections, row.name or f"Workflow {row.workflow_id}"
+        )
         configuration[BINDING_KEY] = {"model_configuration_uuid": configuration_uuid}
         bindings[row.kind].append(
             {"id": row.row_id, "configuration": json.dumps(configuration)}
