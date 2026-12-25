@@ -27,7 +27,7 @@ every encrypted value opened; what is written back to a workflow is the stored
 document, still encrypted, plus the binding. An encrypted value that cannot be
 opened (CREDENTIALS_MASTER_KEY missing, malformed or another key) aborts the
 migration by name in any environment, and the revision is not stamped.
-provider_connections holds the credentials in clear until the migration that
+provider_connections holds the credentials in clear until d9e5b1f7c240
 encrypts that column.
 
 A partial override never joins a credential and a destination from different
@@ -234,6 +234,39 @@ def _opened(node, table, row_id, column, path=()):
         concrete_path = json.dumps(list(path), separators=(",", ":"))
         return _decrypt(node, f"{table}:{row_id}:{column}:{concrete_path}".encode())
     return node
+
+
+# --- Frozen copy of the guard of e2b7c4d9a613 on its writes ---
+
+
+def _db_error_names(error):
+    """``<class> sqlstate=<code> constraint=<name>`` of a driver error (asyncpg through SQLAlchemy, or psycopg)."""
+    orig = error.orig
+    cause = getattr(orig, "__cause__", None)
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    constraint = getattr(cause, "constraint_name", None) or getattr(
+        getattr(orig, "diag", None), "constraint_name", None
+    )
+    names = [type(orig).__name__]
+    if sqlstate:
+        names.append(f"sqlstate={sqlstate}")
+    if constraint:
+        names.append(f"constraint={constraint}")
+    return " ".join(names)
+
+
+def _insert_connections(connection, rows):
+    try:
+        connection.execute(sa.text(_INSERT_CONNECTION_SQL), rows)
+    except sa.exc.DBAPIError as e:
+        # The driver error prints the bound parameters, which are decrypted credentials. Only the error class, the
+        # SQLSTATE and the constraint name leave this function.
+        raise _Abort(
+            "credentials_at_rest_write_failed",
+            "provider_connections",
+            f"the database refused the write ({_db_error_names(e)})",
+            "check the table's constraints and triggers, then run the migration again",
+        ) from None
 
 
 # --- The conversion ---
@@ -590,7 +623,7 @@ def migrate(connection):
         c for catalog in catalogs.values() for c in catalog.configurations
     ]
     if connections:
-        connection.execute(sa.text(_INSERT_CONNECTION_SQL), connections)
+        _insert_connections(connection, connections)
     if configurations:
         connection.execute(sa.text(_INSERT_CONFIGURATION_SQL), configurations)
     if defaults:

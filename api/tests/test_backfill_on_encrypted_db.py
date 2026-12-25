@@ -484,6 +484,28 @@ async def test_an_encrypted_value_it_cannot_open_aborts_by_name_and_stamps_nothi
     assert await _table(encrypted, "model_configurations") == []
 
 
+async def test_a_refused_insert_prints_no_decrypted_key(encrypted):
+    async with _database("refused", encrypted) as database:
+        async with _connected(_url(database)) as connection:
+            await connection.execute(
+                text(
+                    "ALTER TABLE provider_connections "
+                    "ADD CONSTRAINT refused_for_the_test CHECK (false)"
+                )
+            )
+            await connection.commit()
+        done = _alembic(database, "upgrade", BACKFILL, key=MASTER_KEY)
+        assert await _revisions(database) == {ENCRYPTION, "a7128e93bc40"}
+
+    assert done.returncode != 0
+    output = done.stdout + done.stderr
+    assert not [value for value in SECRET_VALUES if value in output]
+    assert (
+        "code=credentials_at_rest_write_failed where=provider_connections " in output
+    ), output[-3000:]
+    assert "sqlstate=23514 constraint=refused_for_the_test" in output
+
+
 async def test_the_connections_it_leaves_in_clear_are_encrypted_by_their_own_revision(
     seeded, clear_run, encrypted
 ):
