@@ -133,7 +133,7 @@ def test_unset_endpoint_falls_back_to_the_default_host(model, service, key, expe
 
 def test_unset_endpoint_falls_back_to_the_default_host_for_flux_tts():
     kwargs = _build_tts(_tts_config(voice="flux-maeve-en"), "DeepgramFluxTTSService")
-    assert kwargs["url"] == "wss://api.deepgram.com/v2/speak"
+    assert kwargs["url"] == "wss://api.eu.deepgram.com/v2/speak"
 
 
 @pytest.mark.parametrize("configured", ["api.eu.deepgram.com", EU + "/", "  " + EU])

@@ -112,7 +112,7 @@ def test_flux_voice_is_routed_to_the_flux_service_on_the_v2_endpoint():
 
     kwargs = _flux_tts_kwargs(restored)
 
-    assert kwargs["url"] == "wss://api.deepgram.com/v2/speak"
+    assert kwargs["url"] == "wss://api.eu.deepgram.com/v2/speak"  # EU by default
     assert kwargs["settings"].voice == "flux-maeve-en"
     assert kwargs["settings"].speed == 1.1
     assert kwargs["settings"].expressivity == 1
