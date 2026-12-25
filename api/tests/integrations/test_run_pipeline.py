@@ -314,7 +314,10 @@ async def test_run_pipeline_reads_configuration_from_frozen_snapshot(
         await asyncio.wait_for(run_task, timeout=5.0)
 
     assert engine_cls.call_args.kwargs["context_compaction_enabled"] is False
-    supervisor_cls.assert_not_called()
+    # The supervisor also runs the opening, so it is built with detection off too;
+    # the draft turns detection on.
+    supervisor_cls.assert_called_once()
+    assert supervisor_cls.call_args.args[0].enabled is False
     assert (
         engines[0].call_monitor.max_call_duration_seconds
         == ORGANIZATION_MAX_CALL_DURATION
