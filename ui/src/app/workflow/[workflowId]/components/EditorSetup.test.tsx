@@ -29,7 +29,7 @@ function renderSetup(view: EditorView, overrides: Partial<Parameters<typeof Edit
     const onViewChange = vi.fn();
     const onSavingChange = vi.fn();
     const element = (activeView: EditorView) => <UnsavedChangesProvider><EditorSetup
-        view={activeView} onViewChange={onViewChange} onSavingChange={onSavingChange} workflowId={12} workflowName="Agent" workflowUuid="agent-uuid" nodes={nodes}
+        view={activeView} onViewChange={onViewChange} onSavingChange={onSavingChange} workflowId={12} workflowName="Agent" workflowUuid="agent-uuid" nodes={nodes} builderEnabled
         workflowConfigurations={resolveWorkflowConfigurations(null)} templateContextVariables={{ customer_name: "Ada" }} dictionary=""
         defaultCallDispositions={[]} defaultAnswerClassifierPrompt="" textChatInactivityTimeoutConstraints={null} widgetTextDefaults={null}
         saveWorkflowConfigurations={vi.fn(async () => undefined)} saveTemplateContextVariables={vi.fn(async () => undefined)} saveDictionary={vi.fn(async () => undefined)}
@@ -133,6 +133,12 @@ describe("editor setup", () => {
         expect(onViewChange).toHaveBeenCalledWith("settings");
         expect(screen.queryByRole("alertdialog")).toBeNull();
     });
+});
+
+it('leaves no way into the builder while it is off, even on a builder link', () => {
+    renderSetup('builder', { builderEnabled: false });
+    expect(within(screen.getByRole("toolbar", { name: "Editor" })).getAllByRole("tab").map(item => item.textContent)).toEqual(["Canvas", "Model", "Variables", "Settings"]);
+    expect(screen.queryByRole("textbox", { name: "Builder message" })).toBeNull();
 });
 
 it('keeps editing tabs disabled while the builder owns the update', () => {

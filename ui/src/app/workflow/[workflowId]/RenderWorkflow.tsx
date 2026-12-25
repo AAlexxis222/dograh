@@ -19,6 +19,7 @@ import { HireExpertNudge } from "@/components/lead-forms/HireExpertNudge";
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { useWorkflowBuilderEnabled } from '@/components/workflow-builder/useWorkflowBuilderEnabled';
 import { useOnboarding } from '@/context/OnboardingContext';
 import { UnsavedChangesProvider, useUnsavedChangesContext } from '@/context/UnsavedChangesContext';
 import { detailFromError } from '@/lib/apiError';
@@ -126,15 +127,18 @@ function WorkflowEditor({
     // the canvas included: a URL without a view, or with an unknown one, is
     // rewritten to `?view=canvas`.
     const viewParam = searchParams.get('view');
-    const editorView: EditorView = isEditorView(viewParam) ? viewParam : 'canvas';
+    const builderEnabled = useWorkflowBuilderEnabled();
+    // With the chat builder off, `builder` is one more unknown view.
+    const requestedView = builderEnabled === false && viewParam === 'builder' ? null : viewParam;
+    const editorView: EditorView = isEditorView(requestedView) ? requestedView : 'canvas';
     const setEditorView = useCallback((view: EditorView) => {
         const query = new URLSearchParams(searchParams.toString());
         query.set('view', view);
         router.replace(`/workflow/${workflowId}?${query.toString()}`, { scroll: false });
     }, [router, searchParams, workflowId]);
     useEffect(() => {
-        if (!isEditorView(viewParam)) setEditorView('canvas');
-    }, [viewParam, setEditorView]);
+        if (!isEditorView(requestedView)) setEditorView('canvas');
+    }, [requestedView, setEditorView]);
     const versionsFetched = useRef(false);
     // The version bookkeeping for settings saves lives below, after the
     // version fetcher it needs; the state hook reaches it through this ref.
@@ -842,6 +846,7 @@ function WorkflowEditor({
                                     workflowId={workflowId}
                                     workflowName={workflowName}
                                     workflowUuid={workflowUuid}
+                                    builderEnabled={builderEnabled}
                                     builderDisabled={isDirty || settingsSaving}
                                     builderBusy={builderBusy}
                                     onBuilderSaved={handleBuilderSaved}

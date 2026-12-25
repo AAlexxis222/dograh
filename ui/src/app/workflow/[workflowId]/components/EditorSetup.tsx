@@ -69,13 +69,15 @@ type EditorSetupProps = WorkflowSettingsState & {
     workflowName: string;
     workflowUuid?: string | null;
     nodes: FlowNode[];
+    /** The chat builder has its tab and view only while this is true. */
+    builderEnabled?: boolean;
     builderDisabled?: boolean;
     builderBusy?: boolean;
     onBuilderSaved?: () => Promise<void>;
     onBuilderBusyChange?: (busy: boolean) => void;
 };
 
-export function EditorSetup({ view, onViewChange, onSavingChange, workflowId, workflowName, workflowUuid, nodes, builderDisabled, builderBusy, onBuilderSaved, onBuilderBusyChange, ...state }: EditorSetupProps) {
+export function EditorSetup({ view, onViewChange, onSavingChange, workflowId, workflowName, workflowUuid, nodes, builderEnabled, builderDisabled, builderBusy, onBuilderSaved, onBuilderBusyChange, ...state }: EditorSetupProps) {
     // Keep the conversation and any in-flight turn mounted when changing tabs.
     const [builderOpened, setBuilderOpened] = useState(view === "builder");
     useEffect(() => { if (view === "builder") setBuilderOpened(true); }, [view]);
@@ -111,7 +113,7 @@ export function EditorSetup({ view, onViewChange, onSavingChange, workflowId, wo
             <div role="toolbar" aria-label="Editor" className="nodrag nopan pointer-events-auto rounded-xl border bg-card p-1 shadow-md">
                 <Tabs value={view} onValueChange={next => switchView(next as EditorView)}>
                     <TabsList className="h-8" aria-label="Editor view">
-                        <TabsTrigger value="builder" className={TAB}><MessageSquare className="h-4 w-4" aria-hidden />Builder</TabsTrigger>
+                        {builderEnabled && <TabsTrigger value="builder" className={TAB}><MessageSquare className="h-4 w-4" aria-hidden />Builder</TabsTrigger>}
                         <TabsTrigger value="canvas" className={TAB} disabled={builderBusy}><Workflow className="h-4 w-4" aria-hidden />Canvas</TabsTrigger>
                         <TabsTrigger value="model" className={TAB} disabled={!ready || builderBusy} title={ready ? model.summary : "Loading…"}>
                             <Brain className="h-4 w-4" aria-hidden />Model
@@ -125,7 +127,7 @@ export function EditorSetup({ view, onViewChange, onSavingChange, workflowId, wo
             </div>
         </div>
 
-        {builderOpened && <section aria-label="Agent builder" hidden={view !== "builder"} className="absolute inset-0 z-20 overflow-y-auto bg-background">
+        {builderEnabled && builderOpened && <section aria-label="Agent builder" hidden={view !== "builder"} className="absolute inset-0 z-20 overflow-y-auto bg-background">
             <div className="mx-auto w-full max-w-[1500px] px-6 pb-10 pt-20">
                 <WorkflowBuilder workflowId={workflowId} disabled={builderDisabled} onSaved={onBuilderSaved} onBusyChange={onBuilderBusyChange} />
             </div>

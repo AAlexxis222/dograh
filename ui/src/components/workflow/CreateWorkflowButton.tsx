@@ -10,11 +10,13 @@ import {
     DropdownMenuItem,
     DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useWorkflowBuilderEnabled } from '@/components/workflow-builder/useWorkflowBuilderEnabled';
 
 import { useCreateBlankWorkflow } from './useCreateBlankWorkflow';
 
 export function CreateWorkflowButton() {
     const router = useRouter();
+    const builderEnabled = useWorkflowBuilderEnabled();
     const { createBlankWorkflow, isCreating, ready } = useCreateBlankWorkflow();
 
     const handleAgentBuilder = () => {
@@ -31,13 +33,13 @@ export function CreateWorkflowButton() {
                 </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={handleAgentBuilder} className="cursor-pointer">
+                {builderEnabled && <DropdownMenuItem onClick={handleAgentBuilder} className="cursor-pointer">
                     <Bot className="w-4 h-4 mr-2" />
                     <div>
                         <div className="font-medium">Use Agent Builder</div>
                         <div className="text-xs text-muted-foreground">AI generates a workflow from your description</div>
                     </div>
-                </DropdownMenuItem>
+                </DropdownMenuItem>}
                 <DropdownMenuItem onClick={() => void createBlankWorkflow()} disabled={isCreating || !ready} className="cursor-pointer">
                     <LayoutTemplate className="w-4 h-4 mr-2" />
                     <div>

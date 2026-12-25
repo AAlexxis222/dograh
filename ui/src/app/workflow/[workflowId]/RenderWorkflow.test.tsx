@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     tools: vi.fn(),
     updateMetadata: vi.fn(),
     save: vi.fn(),
+    builderEnabled: true as boolean | undefined,
     state: {
         rfInstance: { current: null },
         nodes: [], edges: [], workflowValidationErrors: [],
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => ({
     },
 }));
 vi.mock('@xyflow/react/dist/style.css', () => ({}));
+vi.mock('@/components/workflow-builder/useWorkflowBuilderEnabled', () => ({ useWorkflowBuilderEnabled: () => mocks.builderEnabled }));
 vi.mock('next/navigation', () => ({
     useRouter: () => ({ push: mocks.push, replace: mocks.replace }),
     useSearchParams: () => new URLSearchParams(mocks.query),
@@ -92,6 +94,7 @@ const version = (number: number, status: string): WorkflowVersionResponse => ({
 beforeEach(() => {
     vi.clearAllMocks();
     mocks.query = 'version=3&source=campaign';
+    mocks.builderEnabled = true;
     mocks.versions.mockResolvedValue({ data: [version(21, 'draft'), version(20, 'published')] });
     mocks.tools.mockResolvedValue({ data: [] });
 });
@@ -231,6 +234,24 @@ it.each(['source=campaign', 'source=campaign&view=recordings'])('rewrites a URL 
 
     expect(screen.getByRole('button', { name: 'View: canvas' })).toBeTruthy();
     expect(mocks.replace).toHaveBeenCalledWith('/workflow/12?source=campaign&view=canvas', { scroll: false });
+});
+
+it('lands a builder link on the canvas while the builder is off', () => {
+    mocks.builderEnabled = false;
+    mocks.query = 'view=builder';
+    render(<RenderWorkflow workflowId={12} initialWorkflowName="Agent" user={{ id: '1' }} />);
+
+    expect(screen.getByRole('button', { name: 'View: canvas' })).toBeTruthy();
+    expect(mocks.replace).toHaveBeenCalledWith('/workflow/12?view=canvas', { scroll: false });
+});
+
+it('keeps a builder link while the switch is still being read', () => {
+    mocks.builderEnabled = undefined;
+    mocks.query = 'view=builder';
+    render(<RenderWorkflow workflowId={12} initialWorkflowName="Agent" user={{ id: '1' }} />);
+
+    expect(screen.getByRole('button', { name: 'View: builder' })).toBeTruthy();
+    expect(mocks.replace).not.toHaveBeenCalled();
 });
 
 it('blocks canvas edits and saves during a builder run, then restores editing', () => {
