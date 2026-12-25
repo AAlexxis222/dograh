@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.future import select
 
 from api.db.base_client import BaseDBClient
+from api.db.credentials_at_rest import unseal
 from api.db.models import (
     OrganizationConfigurationModel,
     WorkflowModel,
@@ -29,6 +30,7 @@ class OrganizationConfigurationClient(BaseDBClient):
         async with self.async_session() as session:
             rows = await session.execute(
                 select(
+                    OrganizationConfigurationModel.id,
                     OrganizationConfigurationModel.key,
                     OrganizationConfigurationModel.value,
                 ).where(
@@ -36,7 +38,10 @@ class OrganizationConfigurationClient(BaseDBClient):
                     OrganizationConfigurationModel.key.in_(keys),
                 )
             )
-            return dict(rows.all())
+            return {
+                key: unseal(OrganizationConfigurationModel.value, row_id, value)
+                for row_id, key, value in rows
+            }
 
     async def get_configuration(
         self, organization_id: int, key: str

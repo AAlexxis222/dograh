@@ -521,6 +521,31 @@ async def test_org_rows_of_other_keys_are_not_encrypted(
     assert json.loads(raw) == {"timezone": CANARY}
 
 
+@pytest.mark.asyncio
+async def test_selected_org_values_are_plaintext_whatever_key_is_asked(
+    master_key, ctx, db_session, async_session
+):
+    documents = {
+        row_key: document
+        for (table, _column, row_key), document in DOCUMENTS.items()
+        if table == "organization_configurations"
+    }
+    for row_key, document in documents.items():
+        row = build_row(ctx, "organization_configurations", "value", document, row_key)
+        async_session.add(row)
+        await async_session.flush()
+        raw = await _raw(async_session, "organization_configurations", "value", row.id)
+        assert CANARY not in raw and TOKEN.search(raw), raw
+    documents["ORGANIZATION_PREFERENCES"] = {"timezone": CANARY}
+    await db_session.upsert_configuration(
+        ctx["org"].id, "ORGANIZATION_PREFERENCES", {"timezone": CANARY}
+    )
+    assert (
+        await db_session.get_configuration_values(ctx["org"].id, list(documents))
+        == documents
+    )
+
+
 # --- no key, unreadable tokens, inbound routing -------------------------------------------------------------------
 
 
