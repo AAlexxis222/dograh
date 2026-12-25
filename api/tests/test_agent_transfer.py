@@ -40,6 +40,7 @@ from pipecat.turns.user_mute import CallbackUserMuteStrategy
 from pipecat.utils.enums import EndTaskReason
 
 from api.enums import ToolCategory
+from api.errors.masked_secret import SecretDestinationChanged
 from api.services.pipecat.agent_bridge import (
     CALL_FRAMES,
     AgentBridgeProcessor,
@@ -243,7 +244,7 @@ class TransferHarness:
         destination_llm: MockLLMService,
         source_workflow: WorkflowGraph,
         destination_workflow: WorkflowGraph,
-        destination_build_error: AgentBuildError | None = None,
+        destination_build_error: Exception | None = None,
         destination_audio_duration_ms: int = 20,
     ) -> None:
         call_worker_name = "call-test"
@@ -973,7 +974,27 @@ async def test_transfer_passes_one_full_transcript_to_the_destination(
 
 
 @pytest.mark.asyncio
-async def test_a_destination_that_cannot_be_built_resumes_the_source_agent():
+@pytest.mark.parametrize(
+    ("build_error", "expected"),
+    [
+        (
+            AgentBuildError("destination_not_published", "no published definition"),
+            {"outcome": "destination_not_published"},
+        ),
+        # A stored key that would go to another destination (VOZ-N0-42) is refused by name.
+        (
+            SecretDestinationChanged("provider_connections:billing.api_key"),
+            {
+                "outcome": "masked_secret_unmatched",
+                "where": "provider_connections:billing.api_key",
+            },
+        ),
+    ],
+    ids=["not_published", "secret_destination_changed"],
+)
+async def test_a_destination_that_cannot_be_built_resumes_the_source_agent(
+    build_error, expected
+):
     """An unavailable destination is a failed transfer, not a failed call."""
     source_llm = MockLLMService(
         mock_steps=[
@@ -993,9 +1014,7 @@ async def test_a_destination_that_cannot_be_built_resumes_the_source_agent():
             name="Reception", greeting=None, tool_uuids=[TRANSFER_TOOL_UUID]
         ),
         destination_workflow=build_agent_workflow(name="Billing", greeting="Billing."),
-        destination_build_error=AgentBuildError(
-            "destination_not_published", "no published definition"
-        ),
+        destination_build_error=build_error,
     )
     await harness.start()
     source_visit = harness.engine.active_agent.visit_id
@@ -1005,7 +1024,7 @@ async def test_a_destination_that_cannot_be_built_resumes_the_source_agent():
 
         engine = harness.engine
         outcome = engine.transfer_coordinator.completed[-1]
-        assert outcome["outcome"] == "destination_not_published"
+        assert expected.items() <= outcome.items()
 
         # The call is live, on the same agent, with its conversation intact.
         assert not harness.call_worker.has_finished()
