@@ -552,6 +552,14 @@ async def test_the_connections_it_leaves_in_clear_are_encrypted_by_their_own_rev
         return [row["credentials"] for row in table]
 
     async with _database("whole_chain", encrypted) as database:
+        _upgrade(database, MERGE, key=MASTER_KEY)
+        left = await credentials(database)
+        done = _alembic(database, "upgrade", CONNECTIONS, key=_master_key())
+        assert done.returncode != 0
+        assert "code=credential_unreadable where=" in done.stderr, done.stderr[-3000:]
+        assert await _revisions(database) == {MERGE}
+        assert await credentials(database) == left
+
         _upgrade(database, CONNECTIONS, key=MASTER_KEY)
         assert await _revisions(database) == {CONNECTIONS}
         tokens = await credentials(database)

@@ -17,6 +17,9 @@ Without CREDENTIALS_MASTER_KEY: in a cell (CELL_ROLE set) the upgrade refuses; a
 stamps the revision and logs how many values stay in clear, with the way back (set the key, then
 `alembic downgrade b7d4e91c3a58 && alembic upgrade head`).
 
+With a key, the upgrade first opens one credential the database already holds and aborts if it does not open: sealed
+with another key, the connections could not be read by the services.
+
 A process of an older release reads a token as if it were the credential. So with the key, upgrade and downgrade
 refuse while any other client session is connected to the database: stop api, call, arq and coordinators first.
 Downgrade decrypts this column back and no other (needs the key; refuses without it when a token exists).
@@ -48,6 +51,15 @@ logger = logging.getLogger("alembic.runtime.migration")
 
 BATCH_SIZE = 500
 _WHERE = "provider_connections.credentials"
+# Every column e2b7c4d9a613 encrypts as one whole value: a token there is known by the column alone.
+_SEALED_BEFORE = (
+    ("organization_configurations", "value"),
+    ("telephony_configurations", "credentials"),
+    ("external_credentials", "credential_data"),
+    ("user_configurations", "configuration"),
+    ("integrations", "connection_details"),
+    ("webhook_deliveries", "custom_headers"),
+)
 
 # --- Frozen copies of e2b7c4d9a613 -----------------------------------------------------------------------------------
 
@@ -158,6 +170,32 @@ def _rows(conn):
             yield row_id, json.loads(raw)
 
 
+def _refuse_another_key(conn, keys) -> None:
+    """Open one token the database already holds. With a key that is not the services' own, this pass would verify
+    against itself and leave credentials that no process can read."""
+    for table, column in _SEALED_BEFORE:
+        row = conn.execute(
+            sa.text(
+                f"SELECT id, {column}::text FROM {table} "
+                f"WHERE {column}::text ~ :token ORDER BY id LIMIT 1"
+            ),
+            {"token": f'^"{_TOKEN.pattern}"$'},
+        ).first()
+        if row is None:
+            continue
+        aad = f"{table}:{row[0]}:{column}:[]".encode()
+        try:
+            _decrypt(keys, json.loads(row[1]), aad)
+        except _Abort:
+            raise _Abort(
+                "credential_unreadable",
+                aad.decode(),
+                f"{_ENV} does not open a credential this database already holds",
+                f"set {_ENV} to the key the services run with and run the upgrade again",
+            ) from None
+        return
+
+
 def _write(conn, row_id, value) -> None:
     try:
         conn.execute(
@@ -266,6 +304,7 @@ def upgrade() -> None:
         )
         return
     _refuse_other_sessions(conn)
+    _refuse_another_key(conn, keys)
     secrets = rewritten = 0
     for row_id, value in _rows(conn):
         if _is_token(value):

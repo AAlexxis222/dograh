@@ -4,8 +4,10 @@ Same contract as e2b7c4d9a613 (test_encrypt_credentials_migration.py) for the co
 the real alembic command, after the real backfill, is in test_backfill_on_encrypted_db.py (VOZ-SYNC-24).
 """
 
+import base64
 import json
 import logging
+import os
 
 import pytest
 from sqlalchemy import select, text
@@ -246,6 +248,48 @@ async def test_a_token_of_another_row_aborts_the_upgrade(
     with pytest.raises(RuntimeError, match="code=credential_unreadable") as caught:
         await run_upgrade(async_session, migration)
     assert f"provider_connections:{second}:credentials:[]" in str(caught.value)
+
+
+def _sealed_surfaces():
+    """(table, column, row key) of every surface e2b7c4d9a613 encrypted as a whole value."""
+    surfaces = load_migration("e2b7c4d9a613")._SURFACES
+    return [(table, column, key) for table, column, path, key in surfaces if not path]
+
+
+def test_the_key_is_checked_against_every_column_encrypted_whole(migration):
+    sealed = {(table, column) for table, column, _ in _sealed_surfaces()}
+    assert set(migration._SEALED_BEFORE) == sealed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key_id", ["k1", "k2"], ids=["same id", "another id"])
+@pytest.mark.parametrize("surface", _sealed_surfaces(), ids=str)
+async def test_a_key_that_does_not_open_the_stored_credentials_seals_nothing(
+    migration, async_session, monkeypatch, surface, key_id
+):
+    table, column, row_key = surface
+    _set_key(monkeypatch, None)
+    ids = await _add(async_session, *SECRETS.values())
+    before = await _raws(async_session, ids)
+    _set_key(monkeypatch, MASTER_KEY)
+    ctx = await new_context(async_session)
+    row = build_row(ctx, table, column, {"token": CANARY}, row_key)
+    async_session.add(row)
+    await async_session.flush()
+
+    another = f"{key_id}={base64.b64encode(os.urandom(32)).decode()}"
+    _set_key(monkeypatch, another)
+    with pytest.raises(RuntimeError, match="code=credential_unreadable") as caught:
+        await run_upgrade(async_session, migration)
+    assert f"where={table}:{row.id}:{column}:[] " in str(caught.value)
+    assert "hint=set CREDENTIALS_MASTER_KEY to the key" in str(caught.value)
+    assert await _raws(async_session, ids) == before
+
+    # Rotated, not replaced: the key that wrote the token is still in the list.
+    _set_key(monkeypatch, f"k3={another.partition('=')[2]},{MASTER_KEY}")
+    await run_upgrade(async_session, migration)
+    tokens = [json.loads(raw) for raw in await _raws(async_session, ids)]
+    assert all(token.startswith("v1:k3:") for token in tokens), tokens
 
 
 @pytest.mark.asyncio
