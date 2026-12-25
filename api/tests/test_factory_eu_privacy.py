@@ -227,8 +227,8 @@ async def test_dograh_flux_sends_mip_opt_out_true(monkeypatch):
 async def test_every_flux_connection_keeps_the_host_and_the_opt_out(
     monkeypatch, build, socket
 ):
-    # The first connection and a reconnect build their URL separately, so both
-    # are read at the websockets client pipecat calls.
+    # Both the first connection and a reconnect are read at the websockets
+    # client pipecat calls.
     service = build()
     captured = await capture_ws_connect(monkeypatch, service)
     await service._reconnect_websocket(1)
