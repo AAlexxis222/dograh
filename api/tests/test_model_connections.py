@@ -8,6 +8,7 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from api.errors.masked_secret import SecretDestinationChanged
 from api.schemas.model_connections import (
     ModelConfigurationOverride,
     PreCallModelOverride,
@@ -632,7 +633,7 @@ async def test_http_connection_responses_and_errors_never_return_credentials(
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[get_user_with_selected_organization] = lambda: (
-        SimpleNamespace(selected_organization_id=1)
+        SimpleNamespace(selected_organization_id=1, is_superuser=True)
     )
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
@@ -756,14 +757,15 @@ async def test_fallback_snapshot_pins_settings_and_rotates_only_credentials(cata
     assert "api_key_index" not in str(service.public_snapshot(snapshot))
     backup.credentials = {"api_key": ["rotated-a", "rotated-b"]}
     backup.is_active = False  # Existing run can hydrate its pinned connection.
-    backup.connection_settings = {"base_url": "https://changed.example.com/v1"}
     hydrated = await service.hydrate_model_configuration_snapshot(1, snapshot)
     target_config = hydrated.llm_fallback.rules[0].target
     assert target_config.api_key == backup.credentials["api_key"][index]
-    assert (
-        target_config.model == "gpt-4.1"
-        and target_config.base_url != "https://changed.example.com/v1"
-    )
+    assert target_config.model == "gpt-4.1"
+    # The rotated keys were typed for the new endpoint: they never go to the pinned one.
+    backup.connection_settings = {"base_url": "https://changed.example.com/v1"}
+    with pytest.raises(SecretDestinationChanged) as refused:
+        await service.hydrate_model_configuration_snapshot(1, snapshot)
+    assert refused.value.where == f"provider_connections:{backup.uuid}.api_key"
 
 
 @pytest.mark.asyncio

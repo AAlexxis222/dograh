@@ -590,6 +590,7 @@ async def execute_text_chat_pending_turn(
         organization_id=workflow.organization_id,
         workflow_configurations=run_configs,
         workflow_run=workflow_run,
+        checked_sections=TEXT_CHAT_SECTIONS,
     )
     if user_config.llm is None:
         raise ValueError("Text chat requires an LLM configuration")

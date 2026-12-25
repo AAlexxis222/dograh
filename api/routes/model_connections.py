@@ -22,6 +22,7 @@ from api.schemas.model_connections import (
 )
 from api.services.auth.depends import get_user_with_selected_organization
 from api.services.configuration.model_connections import (
+    connection_credential_updates,
     connection_provider,
     model_connection_catalog,
     public_snapshot,
@@ -160,10 +161,12 @@ async def update_connection(
         raise HTTPException(
             status_code=409, detail="Provider connection changed; refresh and retry"
         )
-    credentials = merge_provider_credentials(
-        row.credentials, changes.get("credentials", {})
-    )
     settings = changes.get("connection_settings", row.connection_settings)
+    if credential_updates := connection_credential_updates(
+        row, changes.get("credentials", {}), settings
+    ):
+        changes["credentials"] = credential_updates
+    credentials = merge_provider_credentials(row.credentials, credential_updates)
     if changes.get("credentials") or settings != row.connection_settings:
         await validate_provider_connection_credentials(
             row.provider,

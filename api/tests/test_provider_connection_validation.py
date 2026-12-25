@@ -1,7 +1,7 @@
 """Connection writes reuse credential checks without probing on model edits."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
 
 import httpx
@@ -9,6 +9,8 @@ import openai
 import pytest
 from fastapi import FastAPI
 
+from api.app import handle_masked_secret_unmatched
+from api.errors.masked_secret import MaskedSecretUnmatched
 from api.routes import model_connections as routes
 from api.services.auth.depends import get_user_with_selected_organization
 from api.services.configuration import check_validity
@@ -37,8 +39,11 @@ async def api(monkeypatch):
     monkeypatch.setattr(routes.db_client, "update_provider_connection", update)
     monkeypatch.setattr(routes.db_client, "get_provider_connection", lookup)
 
+    probe = Mock()  # one call per key check: the key sent and where it goes
+
     def openai_client(**kwargs):
-        def list_models():
+        async def list_models():
+            probe(api_key=kwargs["api_key"], base_url=kwargs["base_url"])
             if kwargs["api_key"].startswith("bad-"):
                 # Provider response bodies must not leak through our error.
                 raise openai.AuthenticationError(
@@ -53,14 +58,18 @@ async def api(monkeypatch):
                 )
             return []
 
-        return SimpleNamespace(models=SimpleNamespace(list=list_models))
+        client = MagicMock()  # the validator enters it with ``async with``
+        client.models.list = list_models
+        return client
 
-    probe = Mock(side_effect=openai_client)
-    monkeypatch.setattr(check_validity.openai, "OpenAI", probe)
+    monkeypatch.setattr(check_validity.openai, "AsyncOpenAI", openai_client)
     app = FastAPI()
     app.include_router(routes.router)
+    app.add_exception_handler(MaskedSecretUnmatched, handle_masked_secret_unmatched)
     app.dependency_overrides[get_user_with_selected_organization] = lambda: (
-        SimpleNamespace(selected_organization_id=7, provider_id="user-7")
+        SimpleNamespace(
+            selected_organization_id=7, provider_id="user-7", is_superuser=True
+        )
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -148,7 +157,7 @@ async def test_rejected_replacement_keeps_existing_credentials(api):
 
 
 @pytest.mark.asyncio
-async def test_endpoint_changes_validate_with_existing_key_at_new_endpoint(api):
+async def test_a_new_endpoint_without_the_key_is_refused_before_any_probe(api):
     response = await api.client.patch(
         f"/model-connections/provider-connections/{api.row.uuid}",
         json={
@@ -156,11 +165,45 @@ async def test_endpoint_changes_validate_with_existing_key_at_new_endpoint(api):
             "connection_settings": {"base_url": "https://models.example.com/v1"},
         },
     )
-    assert response.status_code == 200
+    assert response.status_code == 422, response.text
+    error = response.json()["error"]
+    assert error["code"] == "masked_secret_unmatched"
+    assert error["where"] == f"provider_connections:{api.row.uuid}.api_key"
+    assert "valid-saved" not in response.text
+    api.probe.assert_not_called()
+    api.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_new_endpoint_is_validated_with_the_key_typed_for_it(api):
+    response = await api.client.patch(
+        f"/model-connections/provider-connections/{api.row.uuid}",
+        json={
+            "revision": 3,
+            "credentials": {"api_key": "valid-new"},
+            "connection_settings": {"base_url": "https://models.example.com/v1"},
+        },
+    )
+    assert response.status_code == 200, response.text
     api.probe.assert_called_once_with(
-        api_key="valid-saved", base_url="https://models.example.com/v1"
+        api_key="valid-new", base_url="https://models.example.com/v1"
     )
     api.update.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_writing_the_default_endpoint_keeps_the_saved_key(api):
+    # The account's realtime service has no base_url: the field does not move it.
+    response = await api.client.patch(
+        f"/model-connections/provider-connections/{api.row.uuid}",
+        json={"connection_settings": {"base_url": "https://api.openai.com/v1/"}},
+    )
+    assert response.status_code == 200, response.text
+    assert [call.kwargs["api_key"] for call in api.probe.call_args_list] == [
+        "valid-saved"
+    ]
+    api.update.assert_awaited_once()
+    assert "credentials" not in api.update.await_args.kwargs["changes"]
 
 
 @pytest.mark.asyncio

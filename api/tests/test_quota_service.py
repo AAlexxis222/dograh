@@ -21,7 +21,7 @@ def run_model_resolution(monkeypatch):
     the no-run path does, so billing assertions read the same either way.
     """
 
-    async def resolve(*, organization_id, workflow_run):
+    async def resolve(*, organization_id, workflow_run, checked_sections=None):
         return await quota_service.get_effective_ai_model_configuration_for_workflow(
             organization_id=organization_id,
             workflow_configurations=getattr(
@@ -1041,7 +1041,9 @@ async def test_authorize_workflow_run_resolves_through_the_run_without_definitio
     )
 
     assert result.has_quota is True
-    run_model_resolution.assert_awaited_once_with(organization_id=42, workflow_run=run)
+    run_model_resolution.assert_awaited_once_with(
+        organization_id=42, workflow_run=run, checked_sections=None
+    )
     assert authorize.await_args.kwargs["user_config"] is effective
 
 

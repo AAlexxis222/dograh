@@ -675,7 +675,9 @@ async def _effective_config_or_refusal(
             # Pins the call-scoped setup the run will execute, so the key
             # authorized here is the key the pipeline uses.
             user_config = await resolve_run_model_configuration(
-                organization_id=organization_id, workflow_run=workflow_run
+                organization_id=organization_id,
+                workflow_run=workflow_run,
+                checked_sections=checked_sections,
             )
         else:
             user_config = await get_effective_ai_model_configuration_for_workflow(

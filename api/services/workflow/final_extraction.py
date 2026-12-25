@@ -157,12 +157,13 @@ async def run_final_extraction(run_id: int, organization_id: int, token: str) ->
         snapshot = request.get("model_configuration_snapshot")
         if snapshot:
             config = await hydrate_model_configuration_snapshot(
-                organization_id, snapshot
+                organization_id, snapshot, checked_sections=("llm",)
             )
         elif request["definition_id"] == run.definition_id:
             config = await get_effective_ai_model_configuration_for_run(
                 organization_id=organization_id,
                 workflow_run=run,
+                checked_sections=("llm",),
             )
         else:
             raise ValueError("Transferred agent has no model snapshot")

@@ -330,13 +330,25 @@ async def test_worker_uses_child_model_and_is_idempotent(worker, variable):
     assert saved.call_args.kwargs["status"] == "done"
     service.db_client.get_workflow_definition.assert_awaited_once_with(9, 19, 7)
     service.hydrate_model_configuration_snapshot.assert_awaited_once_with(
-        7, {"visit": "child"}
+        7, {"visit": "child"}, checked_sections=("llm",)
     )
     service.get_effective_ai_model_configuration_for_run.assert_not_awaited()
     assert service.create_llm_service.call_args.kwargs["correlation_id"] == "existing"
     llm.cleanup.assert_awaited_once()
     await service.run_final_extraction(1, 7, "lease")
     assert llm.run_inference.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_worker_without_a_visit_snapshot_checks_only_the_runs_llm(worker):
+    run, _, saved = worker
+    request = run.logs["final_extraction"]["requests"][0]
+    request.update(definition_id=run.definition_id, model_configuration_snapshot=None)
+    await service.run_final_extraction(1, 7, "lease")
+    assert saved.call_args.kwargs["status"] == "done"
+    service.get_effective_ai_model_configuration_for_run.assert_awaited_once_with(
+        organization_id=7, workflow_run=run, checked_sections=("llm",)
+    )
 
 
 @pytest.mark.asyncio

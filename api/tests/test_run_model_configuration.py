@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import HTTPException
 
+from api.errors.masked_secret import SecretDestinationChanged
 from api.services.configuration import model_connections as catalog_service
 from api.services.configuration import run_model_configuration as service
 from api.services.pipecat.pre_call_fetch import PreCallFetchResult
@@ -109,6 +110,32 @@ async def test_concurrent_resolution_executes_whatever_was_stored_first(
         organization_id=1, workflow_run=deepcopy(run_state)
     )
     assert late.llm.api_key == stored.llm.api_key
+
+
+@pytest.mark.asyncio
+async def test_a_lost_race_checks_only_the_sections_the_caller_sends(
+    catalog, run_state
+):
+    row, stt = connection("openai"), connection("deepgram")
+    catalog(stt)
+    configuration = pipeline(row)
+    configuration["stt"] = {"provider_connection_uuid": stt.uuid, "settings": {}}
+    catalog(row, default=True, configuration=configuration)
+    unpinned = deepcopy(run_state)  # run_state takes the pin once one is stored
+
+    async def resolve(checked_sections):
+        return await service.resolve_run_model_configuration(
+            organization_id=1,
+            workflow_run=deepcopy(unpinned),
+            checked_sections=checked_sections,
+        )
+
+    await resolve(None)
+    # The other caller stored its pin before the connection moved.
+    stt.connection_settings = {"base_url": "https://moved.example.com/v1"}
+    assert (await resolve(("llm",))).llm.api_key == "secret"
+    with pytest.raises(SecretDestinationChanged):
+        await resolve(None)
 
 
 @pytest.mark.asyncio
@@ -365,10 +392,11 @@ async def test_pre_call_uses_the_pin_after_catalog_edits_and_archive(
         run_state.model_configuration_snapshot["services"]["stt"]
         == before["services"]["stt"]
     )
-    hydrated = await catalog_service.hydrate_model_configuration_snapshot(
-        1, run_state.model_configuration_snapshot
-    )
-    assert hydrated.llm.api_key == pinned.llm.api_key
+    # The live call keeps the setup it holds; reading the moved connection again is refused.
+    with pytest.raises(SecretDestinationChanged):
+        await catalog_service.hydrate_model_configuration_snapshot(
+            1, run_state.model_configuration_snapshot
+        )
 
 
 @pytest.mark.asyncio

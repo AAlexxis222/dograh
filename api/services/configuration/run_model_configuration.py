@@ -9,6 +9,8 @@ that is already running is never rebuilt.
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from fastapi import HTTPException
 from loguru import logger
 from pydantic import ValidationError
@@ -29,9 +31,16 @@ WORKFLOW_MODEL_CONFIGURATION_OVERRIDE_KEY = "model_configuration_override"
 
 
 async def get_effective_ai_model_configuration_for_run(
-    *, organization_id: int, workflow_run, workflow_configurations: dict | None = None
+    *,
+    organization_id: int,
+    workflow_run,
+    workflow_configurations: dict | None = None,
+    checked_sections: Collection[str] | None = None,
 ) -> EffectiveAIModelConfiguration:
     """Hydrate the run's pinned setup with current credentials.
+
+    ``checked_sections`` names the sections whose keys the caller sends (None:
+    all): only those refuse a connection that moved since the run was pinned.
 
     A run that predates pinning (historical QA, old text-chat sessions) falls
     back to resolving its definition's configuration.
@@ -45,7 +54,9 @@ async def get_effective_ai_model_configuration_for_run(
 
     snapshot = getattr(workflow_run, "model_configuration_snapshot", None)
     if isinstance(snapshot, dict) and snapshot:
-        return await hydrate_model_configuration_snapshot(organization_id, snapshot)
+        return await hydrate_model_configuration_snapshot(
+            organization_id, snapshot, checked_sections=checked_sections
+        )
     if workflow_configurations is None:
         definition = getattr(workflow_run, "definition", None)
         stored = getattr(definition, "workflow_configurations", None) or {}
@@ -147,7 +158,10 @@ def _run_model_overrides(workflow_run) -> tuple[dict | None, dict | None]:
 
 
 async def resolve_run_model_configuration(
-    *, organization_id: int, workflow_run
+    *,
+    organization_id: int,
+    workflow_run,
+    checked_sections: Collection[str] | None = None,
 ) -> EffectiveAIModelConfiguration:
     """Pin the call-scoped model setup before the caller is connected.
 
@@ -162,7 +176,9 @@ async def resolve_run_model_configuration(
 
     snapshot = getattr(workflow_run, "model_configuration_snapshot", None)
     if isinstance(snapshot, dict) and snapshot:
-        return await hydrate_model_configuration_snapshot(organization_id, snapshot)
+        return await hydrate_model_configuration_snapshot(
+            organization_id, snapshot, checked_sections=checked_sections
+        )
 
     workflow_override, api_override = _run_model_overrides(workflow_run)
     try:
@@ -186,7 +202,9 @@ async def resolve_run_model_configuration(
     workflow_run.model_configuration_snapshot = stored
     if stored is resolved.snapshot:
         return resolved.effective
-    return await hydrate_model_configuration_snapshot(organization_id, stored)
+    return await hydrate_model_configuration_snapshot(
+        organization_id, stored, checked_sections=checked_sections
+    )
 
 
 async def apply_pre_call_model_overrides(

@@ -63,6 +63,7 @@ async def create_qa_llm_service(
         organization_id=workflow_run.workflow.organization_id,
         workflow_configurations=workflow_configurations,
         workflow_run=workflow_run,
+        checked_sections=("llm",),
     )
     if user_configuration.llm is None:
         return None

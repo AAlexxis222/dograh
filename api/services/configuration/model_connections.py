@@ -4,10 +4,12 @@ Run snapshots contain no credentials. They retain model settings and a pool
 index; hydration reads the connection's current credentials.
 """
 
+from collections.abc import Collection, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from secrets import choice
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import HTTPException
@@ -16,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 
 from api.db import db_client
 from api.enums import OrganizationConfigurationKey
+from api.errors.masked_secret import SecretDestinationChanged
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.schemas.model_connections import (
     CONNECTION_FIELDS,
@@ -30,6 +33,8 @@ from api.services.configuration.registry import (
     get_provider_definition,
     get_service_configuration,
 )
+from api.services.configuration.secret_destination import same_service_destination
+from api.services.security.secret_surfaces import SECRET_LEAF_NAMES
 from api.utils.url_security import validate_user_configured_service_url
 
 ROLES = ("llm", "stt", "tts", "realtime", "embeddings")
@@ -231,6 +236,54 @@ def _check_required_credentials(service):
                 and any(not item.strip() for item in value)
             ):
                 raise _invalid("Required credentials are missing")
+
+
+def _same_connection_destination(
+    role: str, provider: str, settings: Mapping[str, Any], other: Mapping[str, Any]
+) -> bool:
+    """Whether two sets of connection settings send the *role* service of *provider* to the same place.
+
+    Only the fields that service has count: an account's settings also hold those of its other services."""
+    fields = _schema(role, provider).model_fields
+
+    def section(values):
+        own = {key: value for key, value in values.items() if key in fields}
+        return {**own, "provider": fields["provider"].default}
+
+    return same_service_destination(role, section(settings), section(other))
+
+
+def _destination_changed(row, field: str, **texts) -> SecretDestinationChanged:
+    return SecretDestinationChanged(f"provider_connections:{row.uuid}.{field}", **texts)
+
+
+def connection_credential_updates(
+    row, updates: Mapping[str, Any], connection_settings: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The credential changes of an edit that leaves *row* with *connection_settings*.
+
+    AWS keys are one set: a new access key drops the stored session token unless one comes with it. An edit that moves
+    any service of the account must type every stored credential again (VOZ-N0-42); otherwise it raises
+    ``SecretDestinationChanged``, before anything sends the stored one to the new destination."""
+    updates = dict(updates)
+    access_key = updates.get("aws_access_key")
+    if access_key and access_key != row.credentials.get("aws_access_key"):
+        if row.credentials.get("aws_session_token"):
+            updates.setdefault("aws_session_token", None)
+    kept = [
+        field
+        for field in SECRET_LEAF_NAMES
+        if row.credentials.get(field) and field not in updates
+    ]
+    if kept and not all(
+        _same_connection_destination(
+            role, row.provider, connection_settings, row.connection_settings
+        )
+        for role in ROLES
+        if get_service_configuration(ServiceType[role.upper()], row.provider)
+    ):
+        raise _destination_changed(row, kept[0])
+    return updates
 
 
 async def _connection(organization_id, uuid, *, active_only=True):
@@ -658,7 +711,15 @@ def _build_service(role, provider, credentials, connection_settings, settings):
         raise _validation_failure(role, exc) from None
 
 
-async def hydrate_model_configuration_snapshot(organization_id, snapshot):
+async def hydrate_model_configuration_snapshot(
+    organization_id, snapshot, *, checked_sections: Collection[str] | None = None
+):
+    """The run's pinned models with the credentials its connections hold today.
+
+    A connection that moved since the run was prepared raises ``SecretDestinationChanged``: its key of today was typed
+    for another destination than the pinned one (VOZ-N0-42). *checked_sections* names the sections whose keys the
+    caller sends (None: all; ``llm`` includes its fallbacks). A change to the connection of any other section does not
+    refuse the run, and a moved one comes back without its secrets, so that they cannot be sent."""
     if snapshot.get("version") != 3 or snapshot.get("mode") not in {
         "pipeline",
         "realtime",
@@ -679,25 +740,42 @@ async def hydrate_model_configuration_snapshot(organization_id, snapshot):
         runtime_provider = _schema(role, row.provider).model_fields["provider"].default
         if runtime_provider != selection["provider"]:
             raise _invalid("Prepared provider does not match connection")
+        checked = checked_sections is None or role in checked_sections
+        secrets = [
+            field
+            for field in SECRET_LEAF_NAMES
+            if field in _schema(role, row.provider).model_fields
+            and row.credentials.get(field)
+        ]
+        moved = not _same_connection_destination(
+            role,
+            row.provider,
+            selection["connection_settings"],
+            row.connection_settings,
+        )
+        if moved and secrets and checked:
+            raise _destination_changed(
+                row,
+                secrets[0],
+                hint="start a new run: this one keeps the destination it was prepared with",
+            )
         credentials = deepcopy(row.credentials)
         index = selection.get("api_key_index")
         if index is not None:
             keys = credentials.get("api_key")
             keys = keys if isinstance(keys, list) else [keys]
-            if (
-                not isinstance(index, int)
-                or not 0 <= index < len(keys)
-                or not keys[index]
-            ):
+            if isinstance(index, int) and 0 <= index < len(keys) and keys[index]:
+                credentials["api_key"] = keys[index]
+            elif checked:
                 raise _invalid("Prepared credential selection is unavailable")
-            credentials["api_key"] = keys[index]
-        return _build_service(
+        service = _build_service(
             role,
             selection["provider"],
             credentials,
             selection["connection_settings"],
             selection["settings"],
         )
+        return service.model_copy(update=dict.fromkeys(secrets)) if moved else service
 
     for role, selection in snapshot.get("services", {}).items():
         services[role] = await hydrate_selection(role, selection)
