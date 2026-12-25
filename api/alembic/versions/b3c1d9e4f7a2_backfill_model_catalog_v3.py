@@ -543,6 +543,7 @@ def migrate(connection):
         "bindings": 0,
         "inherited": [],
         "organizations_without_default": [],
+        "workflows_without_v2": [],
     }
     configured = {
         row.organization_id
@@ -583,22 +584,25 @@ def migrate(connection):
             summary["organizations_without_default"].append(
                 (row.organization_id, str(exc))
             )
-    if not catalogs:
-        return summary
 
+    organizations_with_v2 = {row.organization_id for row in v2_rows}
     bindings = {"workflows": [], "workflow_definitions": []}
     legacy_rows = connection.execute(
         sa.text(_LEGACY_ROWS_SQL),
         {"full_key": FULL_OVERRIDE_KEY, "partial_key": PARTIAL_OVERRIDE_KEY},
     ).all()
     convertible, refused = {}, {}
+    without_v2 = {}  # An ordered set: a workflow has several rows.
     for row in legacy_rows:
         configuration = _as_object(row.configuration)
-        if (
-            row.organization_id not in catalogs
-            or configuration is None
-            or configuration.get(BINDING_KEY) is not None
+        if configuration is None or configuration.get(BINDING_KEY) is not None:
+            continue
+        if row.organization_id not in organizations_with_v2 and (
+            configuration.get(FULL_OVERRIDE_KEY)
+            or configuration.get(PARTIAL_OVERRIDE_KEY)
         ):
+            without_v2[row.organization_id, row.workflow_id] = None
+        if row.organization_id not in catalogs:
             continue
         try:
             services = _legacy_services(
@@ -614,6 +618,7 @@ def migrate(connection):
             convertible.setdefault(row.workflow_id, []).append(
                 (row, configuration, *services)
             )
+    summary["workflows_without_v2"] = list(without_v2)
     for workflow_id, reasons in refused.items():
         # One definition that cannot be converted keeps the whole workflow inheriting.
         summary["inherited"] += reasons + [
@@ -684,6 +689,11 @@ def upgrade() -> None:
         print(f"  organization {organization_id} has no default: {reason}")
     for kind, row_id, reason in summary["inherited"]:
         print(f"  {kind} {row_id} inherits the organization default: {reason}")
+    for organization_id, workflow_id in summary["workflows_without_v2"]:
+        print(
+            f"  workflow {workflow_id} keeps its inline settings unconverted: "
+            f"organization {organization_id} has no {V2_KEY} row"
+        )
 
 
 def downgrade() -> None:

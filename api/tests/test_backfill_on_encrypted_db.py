@@ -211,24 +211,26 @@ async def _seed(connection):
         )
         return rows[row][1]
 
-    async def organization(name, v2):
+    async def organization(name, v2=None):
         organization_id = await insert(
             name, "organizations", provider_id=f"backfill-{name}"
         )
-        await insert(
-            f"{name}.v2",
-            "organization_configurations",
-            organization_id=organization_id,
-            key="MODEL_CONFIGURATION_V2",
-            value=v2,
-        )
+        if v2:
+            await insert(
+                f"{name}.v2",
+                "organization_configurations",
+                organization_id=organization_id,
+                key="MODEL_CONFIGURATION_V2",
+                value=v2,
+            )
         return organization_id
 
-    async def workflow(organization_id, name, configurations):
+    async def workflow(organization_id, name, configurations, status="active"):
         return await insert(
             name,
             "workflows",
             organization_id=organization_id,
+            status=status,
             workflow_uuid=f"uuid-{name}",
             name=name,
             workflow_definition={},
@@ -296,6 +298,13 @@ async def _seed(connection):
     await workflow(
         invalid, "own-setup", {"model_configuration_v2_override": FULL_OVERRIDE}
     )
+
+    # Nothing to convert against: no V2 row.
+    without_v2 = await organization("without-v2")
+    orphan = await workflow(without_v2, "orphan", full)
+    await definition(orphan, "orphan.published", "published", full)
+    await workflow(without_v2, "orphan.archived", full, status="archived")
+    await workflow(without_v2, "orphan.empty", {"model_overrides": {}})
     return rows
 
 
@@ -616,6 +625,35 @@ async def test_a_workflow_with_one_unconvertible_definition_is_skipped_whole(
         f"workflow_definitions {draft} inherits the organization default: "
         "another_definition_is_unconvertible" in output
     )
+
+
+async def test_a_workflow_whose_organization_has_no_v2_row_is_named_once(
+    seeded, clear_run
+):
+    clear, rows = seeded
+    unconverted = [
+        line for line in clear_run[1].splitlines() if "MODEL_CONFIGURATION_V2" in line
+    ]
+    assert unconverted == [
+        f"  workflow {rows['orphan'][1]} keeps its inline settings unconverted: "
+        f"organization {rows['without-v2'][1]} has no MODEL_CONFIGURATION_V2 row"
+    ]
+
+    # Also when no organization has one.
+    async with _database("no_v2", clear) as database:
+        async with _connected(_url(database)) as connection:
+            await connection.execute(text("DELETE FROM organization_configurations"))
+            summary = await connection.run_sync(migration.migrate)
+    assert summary["workflows_without_v2"] == [
+        (rows[organization][1], rows[workflow][1])
+        for organization, workflow in (
+            ("byok", "sales"),
+            ("byok", "split"),
+            ("managed", "support"),
+            ("invalid", "own-setup"),
+            ("without-v2", "orphan"),
+        )
+    ]
 
 
 async def test_a_document_stored_as_a_json_string_stays_as_it_is(seeded):
