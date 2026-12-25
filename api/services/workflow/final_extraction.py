@@ -130,6 +130,17 @@ def _call_trace_parent_context(run) -> Any:
     return setup_langfuse_parent_context(run)
 
 
+def _record_failure(errors: list[str], exc: Exception, run_id: int) -> None:
+    errors.append(type(exc).__name__)
+    if isinstance(exc, MaskedSecretUnmatched):
+        logger.warning(
+            "Final extraction refused for run {}: {} ({})",
+            run_id,
+            exc.code,
+            exc.where,
+        )
+
+
 async def run_final_extraction(run_id: int, organization_id: int, token: str) -> None:
     run, run_org = await db_client.get_workflow_run_with_context(run_id)
     if run is None or run_org != organization_id:
@@ -146,16 +157,6 @@ async def run_final_extraction(run_id: int, organization_id: int, token: str) ->
     disposition_request: dict = {}
     errors: list[str] = []
     usage = InferenceUsage()
-
-    def failed(exc: Exception) -> None:
-        errors.append(type(exc).__name__)
-        if isinstance(exc, MaskedSecretUnmatched):
-            logger.warning(
-                "Final extraction refused for run {}: {} ({})",
-                run_id,
-                exc.code,
-                exc.where,
-            )
 
     async def with_llm(request, operation, *, cache_enabled=False):
         # Validate the pinned definition through the run's organization even
@@ -235,7 +236,7 @@ async def run_final_extraction(run_id: int, organization_id: int, token: str) ->
                         {key: value for key, value in result.items() if key in names}
                     )
                 except Exception as exc:  # noqa: BLE001 - preserve other nodes' results
-                    failed(exc)
+                    _record_failure(errors, exc, run_id)
             disposition_request = payload["disposition"]
             if disposition_request["options"] and has_user_turns(context):
                 options = [
@@ -252,7 +253,7 @@ async def run_final_extraction(run_id: int, organization_id: int, token: str) ->
                     ).extract(parent_context=parent_context, raise_on_error=True),
                 )
     except Exception as exc:  # noqa: BLE001 - persist failure before integrations
-        failed(exc)
+        _record_failure(errors, exc, run_id)
     status = "failed" if errors else "done"
     if errors:
         logger.warning("Final extraction failed for run {} ({})", run_id, errors[-1])
