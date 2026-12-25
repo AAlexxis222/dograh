@@ -8,11 +8,11 @@ import {
     updateCredentialApiV1CredentialsCredentialUuidPut,
 } from "@/client";
 import {
-    CreateCredentialRequest,
     CredentialResponse,
     WebhookCredentialType,
 } from "@/client/types.gen";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
     Dialog,
     DialogContent,
@@ -37,7 +37,7 @@ interface CreateCredentialDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     onSaved?: (credential: CredentialResponse) => void;
-    /** Saves this credential again instead of creating one. Its secret is never returned, so it is typed again. */
+    /** Edits this credential instead of creating one. Its secret is never returned, so replacing it means typing it again. */
     credential?: CredentialResponse;
 }
 
@@ -53,6 +53,14 @@ const SAVE_AGAIN_TEXT = {
     title: "Save Credential Again",
     description: "Type the secret again and the URL it may be sent to. Everything that uses this credential keeps using it.",
     submit: "Save",
+    submitting: "Saving...",
+    failure: "Failed to save credential",
+};
+
+const EDIT_TEXT = {
+    title: "Edit Credential",
+    description: "Update this credential. Changes apply everywhere it is used.",
+    submit: "Save Changes",
     submitting: "Saving...",
     failure: "Failed to save credential",
 };
@@ -114,6 +122,7 @@ function SecretFields({
                     <Input
                         id={`cred-${field.key}`}
                         type={field.isSecret ? "password" : "text"}
+                        autoComplete="off"
                         value={values[field.key] || ""}
                         onChange={(e) =>
                             onValuesChange((prev) => ({
@@ -142,61 +151,80 @@ function SecretFields({
     );
 }
 
-/** Creates the credential or, given a stored one, saves it again under the same uuid. */
-async function saveCredential(
-    body: CreateCredentialRequest,
-    accessToken: string,
-    stored?: CredentialResponse,
-) {
-    const headers = { Authorization: `Bearer ${accessToken}` };
-    if (stored) {
-        return updateCredentialApiV1CredentialsCredentialUuidPut({
-            headers,
-            path: { credential_uuid: stored.uuid },
-            body,
-        });
-    }
-    return createCredentialApiV1CredentialsPost({
-        headers,
-        body: { ...body, description: body.description || undefined },
-    });
+/** A credential with a secret and no allowed origin is never sent. One of type none has no secret. */
+const needsSavingAgain = (credential: CredentialResponse) =>
+    credential.credential_type !== "none" && !credential.allowed_origin;
+
+const dialogText = (credential?: CredentialResponse) => {
+    if (!credential) return CREATE_TEXT;
+    return needsSavingAgain(credential) ? SAVE_AGAIN_TEXT : EDIT_TEXT;
+};
+
+/** Whether the secret typed is one the server takes: every field, or for Basic Auth either of the two. */
+const isSecretComplete = (type: WebhookCredentialType, values: Record<string, string>) => {
+    const typed = getCredentialDataFields(type).map((field) => Boolean(values[field.key]?.trim()));
+    return type === "basic_auth" ? typed.some(Boolean) : typed.every(Boolean);
+};
+
+export function CreateCredentialDialog(props: CreateCredentialDialogProps) {
+    // Unmount the form on close so secrets and errors never survive reopening.
+    return props.open ? <CredentialDialogForm key={props.credential?.uuid ?? "new"} {...props} /> : null;
 }
 
-export function CreateCredentialDialog({
+function CredentialDialogForm({
     open,
     onOpenChange,
     onSaved,
     credential,
 }: CreateCredentialDialogProps) {
     const { getAccessToken } = useAuth();
-    const text = credential ? SAVE_AGAIN_TEXT : CREATE_TEXT;
-    const initialName = credential?.name ?? "";
-    const initialDescription = credential?.description ?? "";
-    const initialType = (credential?.credential_type ?? "bearer_token") as WebhookCredentialType;
+    const text = dialogText(credential);
 
-    const [name, setName] = useState(initialName);
-    const [description, setDescription] = useState(initialDescription);
-    const [credentialType, setCredentialType] = useState(initialType);
+    const [name, setName] = useState(credential?.name ?? "");
+    const [description, setDescription] = useState(credential?.description ?? "");
+    const [credentialType, setCredentialType] = useState(
+        (credential?.credential_type ?? "bearer_token") as WebhookCredentialType
+    );
     const [credentialData, setCredentialData] = useState<Record<string, string>>({});
     const [allowedOrigin, setAllowedOrigin] = useState("");
+    const [replaceAuthentication, setReplaceAuthentication] = useState(
+        credential !== undefined && needsSavingAgain(credential)
+    );
     const [isSaving, setIsSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
+    const fields = getCredentialDataFields(credentialType);
+    const needsAuthentication = !credential || replaceAuthentication;
+    const hasSecret = credentialType !== "none";
+    const canSave = Boolean(name.trim()) && (
+        !needsAuthentication || !hasSecret ||
+        (Boolean(allowedOrigin.trim()) && isSecretComplete(credentialType, credentialData))
+    );
+
     const handleSave = async () => {
-        if (!name.trim() || !allowedOrigin.trim()) return;
+        if (!canSave || isSaving) return;
 
         setIsSaving(true);
         setError(null);
 
         try {
-            const accessToken = await getAccessToken();
-            const response = await saveCredential({
-                name,
-                description,
+            const headers = { Authorization: `Bearer ${await getAccessToken()}` };
+            const metadata = { name: name.trim(), description: description.trim() };
+            const authentication = {
                 credential_type: credentialType,
-                credential_data: credentialData,
-                allowed_origin: allowedOrigin,
-            }, accessToken, credential);
+                credential_data: Object.fromEntries(fields.map(({ key }) => [key, credentialData[key] ?? ""])),
+                allowed_origin: hasSecret ? allowedOrigin : undefined,
+            };
+            const response = credential
+                ? await updateCredentialApiV1CredentialsCredentialUuidPut({
+                    headers,
+                    path: { credential_uuid: credential.uuid },
+                    body: { ...metadata, ...(replaceAuthentication ? authentication : {}) },
+                })
+                : await createCredentialApiV1CredentialsPost({
+                    headers,
+                    body: { ...metadata, ...authentication, description: metadata.description || undefined },
+                });
 
             if (response.error) {
                 setError(detailFromError(response.error, text.failure));
@@ -205,7 +233,7 @@ export function CreateCredentialDialog({
 
             if (response.data) {
                 onSaved?.(response.data);
-                handleClose();
+                onOpenChange(false);
             }
         } catch (err) {
             console.error(`${text.failure}:`, err);
@@ -217,40 +245,26 @@ export function CreateCredentialDialog({
         }
     };
 
-    const handleClose = () => {
-        onOpenChange(false);
-        // Reset form
-        setName(initialName);
-        setDescription(initialDescription);
-        setCredentialType(initialType);
-        setCredentialData({});
-        setAllowedOrigin("");
-        setError(null);
-    };
-
     const handleOpenChange = (newOpen: boolean) => {
-        if (!newOpen) {
-            setError(null);
-        }
-        onOpenChange(newOpen);
+        if (!isSaving) onOpenChange(newOpen);
     };
 
     return (
         <Dialog open={open} onOpenChange={handleOpenChange}>
-            <DialogContent className="sm:max-w-md">
+            <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
                 <DialogHeader>
                     <DialogTitle>{text.title}</DialogTitle>
                     <DialogDescription>{text.description}</DialogDescription>
                 </DialogHeader>
 
                 {error && (
-                    <div className="flex items-start gap-2 p-3 text-sm text-red-600 bg-red-50 border border-red-200 rounded-md">
+                    <div role="alert" className="flex items-start gap-2 p-3 text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-md">
                         <AlertCircle className="h-4 w-4 mt-0.5 flex-shrink-0" />
                         <span>{error}</span>
                     </div>
                 )}
 
-                <div className="space-y-4 py-4">
+                <fieldset disabled={isSaving} className="min-w-0 space-y-4 py-4">
                     <div className="grid gap-2">
                         <Label htmlFor="cred-name">Name *</Label>
                         <Input
@@ -272,18 +286,20 @@ export function CreateCredentialDialog({
                     </div>
 
                     <div className="grid gap-2">
-                        <Label>Credential Type</Label>
+                        <Label htmlFor="cred-type">Credential Type</Label>
                         <Select
+                            disabled={!!credential || isSaving}
                             value={credentialType}
                             onValueChange={(v) => {
                                 setCredentialType(v as WebhookCredentialType);
                                 setCredentialData({});
                             }}
                         >
-                            <SelectTrigger>
+                            <SelectTrigger id="cred-type" className="w-full">
                                 <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
+                                <SelectItem value="none">No Authentication</SelectItem>
                                 <SelectItem value="bearer_token">Bearer Token</SelectItem>
                                 <SelectItem value="api_key">API Key</SelectItem>
                                 <SelectItem value="basic_auth">Basic Auth</SelectItem>
@@ -292,26 +308,48 @@ export function CreateCredentialDialog({
                         </Select>
                     </div>
 
-                    <SecretFields
-                        fields={getCredentialDataFields(credentialType)}
-                        values={credentialData}
-                        onValuesChange={setCredentialData}
-                        allowedOrigin={allowedOrigin}
-                        onAllowedOriginChange={setAllowedOrigin}
-                    />
-                </div>
+                    {credential && hasSecret && (
+                        <div className="space-y-2">
+                            <div className="flex items-center gap-2">
+                                <Checkbox
+                                    id="replace-authentication"
+                                    checked={replaceAuthentication}
+                                    onCheckedChange={(checked) => {
+                                        setReplaceAuthentication(checked === true);
+                                        setCredentialData({});
+                                        setAllowedOrigin("");
+                                    }}
+                                />
+                                <Label htmlFor="replace-authentication">Replace authentication details</Label>
+                            </div>
+                            <p className="text-xs text-muted-foreground">
+                                Saved values are hidden. Leave this unchecked to keep them.
+                            </p>
+                        </div>
+                    )}
+
+                    {needsAuthentication && hasSecret && (
+                        <SecretFields
+                            fields={fields}
+                            values={credentialData}
+                            onValuesChange={setCredentialData}
+                            allowedOrigin={allowedOrigin}
+                            onAllowedOriginChange={setAllowedOrigin}
+                        />
+                    )}
+                </fieldset>
 
                 <DialogFooter>
                     <Button
                         variant="outline"
-                        onClick={handleClose}
+                        onClick={() => onOpenChange(false)}
                         disabled={isSaving}
                     >
                         Cancel
                     </Button>
                     <Button
                         onClick={handleSave}
-                        disabled={!name.trim() || !allowedOrigin.trim() || isSaving}
+                        disabled={!canSave || isSaving}
                     >
                         {isSaving ? (
                             <>

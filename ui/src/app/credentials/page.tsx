@@ -153,12 +153,12 @@ export default function CredentialsPage() {
                     )}
                 </PageSection>
             </PageLayout>
-            <CreateCredentialDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={(credential) => {
+            <CreateCredentialDialog open={createOpen} onOpenChange={setCreateOpen} onSaved={(credential) => {
                 setCredentials((current) => [credential, ...current]);
                 setSearch("");
                 toast.success("Credential created");
             }} />
-            <CreateCredentialDialog open={!!editTarget} credential={editTarget ?? undefined} onOpenChange={(open) => { if (!open) setEditTarget(null); }} onUpdated={(credential) => {
+            <CreateCredentialDialog open={!!editTarget} credential={editTarget ?? undefined} onOpenChange={(open) => { if (!open) setEditTarget(null); }} onSaved={(credential) => {
                 setCredentials((current) => current.map((item) => item.uuid === credential.uuid ? credential : item));
                 toast.success("Credential updated");
             }} />

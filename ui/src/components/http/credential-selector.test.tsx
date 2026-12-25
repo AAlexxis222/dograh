@@ -121,6 +121,7 @@ describe("CredentialSelector", () => {
 
         fireEvent.click(screen.getByRole("button", { name: "Add new credential" }));
         fireEvent.change(screen.getByLabelText("Name *"), { target: { value: "created" } });
+        fireEvent.change(screen.getByLabelText("Token"), { target: { value: "secret" } });
         fireEvent.change(screen.getByLabelText("Allowed URL *"), { target: { value: "https://api.example.com" } });
         fireEvent.click(screen.getByRole("button", { name: "Create" }));
 

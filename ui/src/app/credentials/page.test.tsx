@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createCredentialApiV1CredentialsPost, deleteCredentialApiV1CredentialsCredentialUuidDelete, listCredentialsApiV1CredentialsGet, updateCredentialApiV1CredentialsCredentialUuidPut } from "@/client";
 import type { CredentialResponse } from "@/client/types.gen";
+import { createUuid } from "@/lib/uuid";
 
 import CredentialsPage from "./page";
 
@@ -19,7 +20,7 @@ vi.mock("@/client", () => ({
 vi.mock("sonner", () => ({ toast: { success: vi.fn() } }));
 
 const credential: CredentialResponse = {
-    uuid: "crm", name: "CRM", description: "Customer records", credential_type: "api_key",
+    uuid: "crm", name: "CRM", description: "Customer records", credential_type: "api_key", allowed_origin: "https://api.example.com",
     created_at: "2026-10-06T12:00:00Z", updated_at: null,
 };
 
@@ -70,11 +71,12 @@ describe("credentials page", () => {
         fireEvent.click(await screen.findByRole("button", { name: "Add Your First Credential" }));
         fireEvent.change(screen.getByLabelText("Name *"), { target: { value: "CRM" } });
         fireEvent.change(screen.getByLabelText("Token"), { target: { value: "secret-token" } });
+        fireEvent.change(screen.getByLabelText("Allowed URL *"), { target: { value: "https://api.example.com" } });
         fireEvent.click(screen.getByRole("button", { name: "Create" }));
         expect(await screen.findByRole("heading", { name: "CRM" })).toBeDefined();
         expect(createCredentialApiV1CredentialsPost).toHaveBeenCalledWith({
             headers: { Authorization: "Bearer token" },
-            body: { name: "CRM", description: "", credential_type: "bearer_token", credential_data: { token: "secret-token" } },
+            body: { name: "CRM", credential_type: "bearer_token", credential_data: { token: "secret-token" }, allowed_origin: "https://api.example.com" },
         });
         expect(screen.queryByRole("dialog")).toBeNull();
         expect(screen.queryByText("secret-token")).toBeNull();
@@ -102,13 +104,16 @@ describe("credentials page", () => {
         render(<CredentialsPage />);
         fireEvent.click(await screen.findByRole("button", { name: "Edit CRM" }));
         fireEvent.click(screen.getByLabelText("Replace authentication details"));
-        fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "replacement-key" } });
+        const replacement = createUuid();
+        fireEvent.change(screen.getByLabelText("API Key"), { target: { value: replacement } });
         expect((screen.getByRole("button", { name: "Save Changes" }) as HTMLButtonElement).disabled).toBe(true);
         fireEvent.change(screen.getByLabelText("Header Name"), { target: { value: "X-API-Key" } });
+        expect((screen.getByRole("button", { name: "Save Changes" }) as HTMLButtonElement).disabled).toBe(true);
+        fireEvent.change(screen.getByLabelText("Allowed URL *"), { target: { value: "https://crm.example.com" } });
         fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
         expect((await screen.findByRole("alert")).textContent).toBe("Invalid API key");
         expect(updateCredentialApiV1CredentialsCredentialUuidPut).toHaveBeenCalledWith(expect.objectContaining({
-            body: { name: "CRM", description: "Customer records", credential_type: "api_key", credential_data: { header_name: "X-API-Key", api_key: "replacement-key" } },
+            body: { name: "CRM", description: "Customer records", credential_type: "api_key", credential_data: { header_name: "X-API-Key", api_key: replacement }, allowed_origin: "https://crm.example.com" },
         }));
         fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
         fireEvent.click(screen.getByRole("button", { name: "Edit CRM" }));

@@ -124,6 +124,7 @@ describe("CreateCredentialDialog creating a credential", () => {
         render(<CreateCredentialDialog open onOpenChange={onOpenChange} />);
 
         type("Name *", "CRM key");
+        type("Token", "secret");
         type("Allowed URL *", "ftp://example.com");
         fireEvent.click(button("Create"));
 
@@ -138,10 +139,42 @@ describe("CreateCredentialDialog creating a credential", () => {
         render(<CreateCredentialDialog open onOpenChange={vi.fn()} />);
 
         type("Name *", "CRM key");
+        type("Token", "secret");
         type("Allowed URL *", "https://api.example.com");
         fireEvent.click(button("Create"));
 
         await screen.findByText("Input should be a valid string");
+    });
+
+    it("asks for the whole secret, but takes either half of a Basic Auth one", async () => {
+        render(<CreateCredentialDialog open onOpenChange={vi.fn()} />);
+
+        type("Name *", "CRM key");
+        type("Allowed URL *", "https://api.example.com");
+        expect(button("Create").disabled).toBe(true);
+
+        await chooseType("API Key");
+        type("API Key", "secret");
+        expect(button("Create").disabled).toBe(true);
+
+        await chooseType("Basic Auth");
+        expect(button("Create").disabled).toBe(true);
+        type("Username", "ana");
+        fireEvent.click(button("Create"));
+        await waitFor(() => expect(mocks.createCredential).toHaveBeenCalledOnce());
+        expect(mocks.createCredential.mock.calls[0][0].body.credential_data).toEqual({ username: "ana", password: "" });
+    });
+
+    it("asks for no URL when there is nothing to send", async () => {
+        render(<CreateCredentialDialog open onOpenChange={vi.fn()} />);
+
+        type("Name *", "Public");
+        await chooseType("No Authentication");
+        expect(screen.queryByLabelText("Allowed URL *")).toBeNull();
+        fireEvent.click(button("Create"));
+
+        await waitFor(() => expect(mocks.createCredential).toHaveBeenCalledOnce());
+        expect(mocks.createCredential.mock.calls[0][0].body).toEqual({ name: "Public", credential_type: "none", credential_data: {} });
     });
 });
 
@@ -189,10 +222,48 @@ describe("CreateCredentialDialog saving a credential again", () => {
         mocks.updateCredential.mockResolvedValue({ error: {} });
         render(<CreateCredentialDialog open onOpenChange={onOpenChange} credential={stored} />);
 
+        type("Header Name", "X-API-Key");
+        type("API Key", "secret");
         type("Allowed URL *", "https://api.example.com");
         fireEvent.click(button("Save"));
 
         await screen.findByText("Failed to save credential");
         expect(onOpenChange).not.toHaveBeenCalled();
+    });
+});
+
+describe("CreateCredentialDialog editing a credential that has its allowed URL", () => {
+    const stored = { ...saved, description: "Production CRM" };
+
+    it("changes the name and the description without asking for the secret or the URL", async () => {
+        render(<CreateCredentialDialog open onOpenChange={vi.fn()} credential={stored} />);
+
+        expect(screen.queryByLabelText("Token")).toBeNull();
+        expect(screen.queryByLabelText("Allowed URL *")).toBeNull();
+        type("Name *", "Sales CRM");
+        type("Description", "");
+        fireEvent.click(button("Save Changes"));
+
+        await waitFor(() => expect(mocks.updateCredential).toHaveBeenCalledOnce());
+        expect(mocks.updateCredential.mock.calls[0][0].body).toStrictEqual({ name: "Sales CRM", description: "" });
+    });
+
+    it("asks for the allowed URL again when the secret is replaced", async () => {
+        render(<CreateCredentialDialog open onOpenChange={vi.fn()} credential={stored} />);
+
+        fireEvent.click(screen.getByLabelText("Replace authentication details"));
+        type("Token", "secret");
+        expect(button("Save Changes").disabled).toBe(true);
+        type("Allowed URL *", "https://crm.example.com");
+        fireEvent.click(button("Save Changes"));
+
+        await waitFor(() => expect(mocks.updateCredential).toHaveBeenCalledOnce());
+        expect(mocks.updateCredential.mock.calls[0][0].body).toEqual({
+            name: "CRM key",
+            description: "Production CRM",
+            credential_type: "bearer_token",
+            credential_data: { token: "secret" },
+            allowed_origin: "https://crm.example.com",
+        });
     });
 });
