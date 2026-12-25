@@ -359,9 +359,13 @@ async def test_failed_disposition_code_write_logs_its_length_not_the_end_call_re
         client = WorkflowClient()
     client.async_session = MagicMock(return_value=session)
 
-    text = await _logged_by(
-        client.add_call_disposition_code(7, END_CALL_REASON), level="TRACE"
-    )
+    async def failing_write():
+        # The error goes on to the caller, whose own log line is checked at the call end and in the worker
+        # (test_failed_disposition_code_write_at_call_end..., test_a_failed_completion_step...).
+        with pytest.raises(OperationalError):
+            await client.add_call_disposition_code(7, END_CALL_REASON)
+
+    text = await _logged_by(failing_write(), level="TRACE")
 
     # red today: "Failed to add disposition code 'caller Ada Lovelace (ada@example.com) asked to cancel' to workflow 7: ..."
     _assert_disposition_length_without_its_text(text)
