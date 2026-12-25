@@ -2106,6 +2106,10 @@ def create_llm_service_from_provider(
             ),
         )
     elif provider == ServiceProviders.HOPPER.value:
+        # Hopper has no row of its own, so only the shared knobs reach this plan.
+        _warn_dropped(
+            "settings", "llm._all", model, plan.settings, "Hopper takes no tuning"
+        )
         return OpenAILLMService(
             enable_direct_mode=enable_direct_mode,
             api_key=api_key,

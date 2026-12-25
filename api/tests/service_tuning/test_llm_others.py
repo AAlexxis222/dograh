@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from loguru import logger
 from openai import NOT_GIVEN
 
 from api.services.pipecat.service_factory import (
@@ -59,6 +60,27 @@ def test_dograh_llm_gets_temperature_only_when_tuned():
         )["temperature"]
         is NOT_GIVEN
     )
+
+
+def test_hopper_names_the_shared_knobs_it_drops():
+    # Hopper has no row, so ``llm._all`` is the only section that reaches it.
+    warnings = []
+    sink = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING")
+    try:
+        llm = create_llm_service_from_provider(
+            provider="hopper",
+            model="gemma-4-31b",
+            api_key="k",
+            temperature=0.3,
+            tuning={"llm": {"_all": {"settings": {"temperature": 0.7}}}},
+        )
+    finally:
+        logger.remove(sink)
+    assert chat_payload(llm)["temperature"] == 0.3
+    assert [w for w in warnings if w.startswith("service_tuning:")] == [
+        "service_tuning: llm._all.settings.temperature dropped for model "
+        "gemma-4-31b: Hopper takes no tuning"
+    ]
 
 
 def test_scope_extraction_opts_the_extraction_llm_in():
