@@ -1,5 +1,5 @@
 import type { ModelConfigurationOverride } from "@/client/types.gen";
-import type { WorkflowConfigurations } from "@/types/workflow-configurations";
+import type { ConfigurationPatch } from "@/lib/workflowConfigurationLeaves";
 
 import { configurationMode } from "./configuration";
 import type { ConfigurationSpec, NamedModelConfiguration, ProviderConnection, ServiceRole, ServiceSelection } from "./types";
@@ -38,8 +38,11 @@ export type WorkflowModelBinding =
     /** `baseUuid` is the configuration an older partial patch was layered on, if any. */
     | { kind: "custom"; spec: ConfigurationSpec; baseUuid: string | null };
 
+/** The keys of a workflow's configurations that decide its model. */
+export type WorkflowModelSettings = { model_configuration_override?: ModelConfigurationOverride | null; model_overrides?: unknown; model_configuration_v2_override?: unknown };
+
 export function describeWorkflowModel(
-    workflowConfigurations: { model_configuration_override?: ModelConfigurationOverride | null; model_overrides?: unknown; model_configuration_v2_override?: unknown },
+    workflowConfigurations: WorkflowModelSettings,
     { configurations, defaultUuid, connections }: { configurations: NamedModelConfiguration[]; defaultUuid: string | null; connections: ProviderConnection[] },
 ): WorkflowModelBinding {
     const override = workflowConfigurations.model_configuration_override;
@@ -141,12 +144,12 @@ export function followOverride(uuid: string | null): ModelConfigurationOverride 
     return uuid ? { model_configuration_uuid: uuid } : {};
 }
 
-/** Workflow configurations with the override replaced and retired inline keys dropped. */
-export function withOverride(workflowConfigurations: WorkflowConfigurations, override: ModelConfigurationOverride): WorkflowConfigurations {
-    const next: WorkflowConfigurations = { ...workflowConfigurations, model_configuration_override: override };
-    delete next.model_overrides;
-    delete next.model_configuration_v2_override;
-    return next;
+/** The save that replaces the override, whole, and drops the retired inline keys. */
+export function overridePatch(override: ModelConfigurationOverride): ConfigurationPatch {
+    return {
+        set: [{ path: ["model_configuration_override"], value: override }],
+        unset: [["model_overrides"], ["model_configuration_v2_override"]],
+    };
 }
 
 /** Chip-sized summary: the brain model and the voice the agent speaks with. */

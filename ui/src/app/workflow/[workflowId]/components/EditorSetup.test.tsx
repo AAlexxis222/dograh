@@ -28,15 +28,17 @@ const nodes = [{ id: "start", type: "start", position: { x: 0, y: 0 }, data: { p
 function renderSetup(view: EditorView, overrides: Partial<Parameters<typeof EditorSetup>[0]> = {}) {
     const onViewChange = vi.fn();
     const onSavingChange = vi.fn();
+    const reloadConfiguration = vi.fn(async () => true);
     const element = (activeView: EditorView) => <UnsavedChangesProvider><EditorSetup
         view={activeView} onViewChange={onViewChange} onSavingChange={onSavingChange} workflowId={12} workflowName="Agent" workflowUuid="agent-uuid" nodes={nodes} builderEnabled
-        workflowConfigurations={resolveWorkflowConfigurations(null)} templateContextVariables={{ customer_name: "Ada" }} dictionary=""
+        configurationState={resolveWorkflowConfigurations({ effective: {}, own: {}, base: {} })} configurationLoadError={null} reloadConfiguration={reloadConfiguration}
+        templateContextVariables={{ customer_name: "Ada" }}
         defaultCallDispositions={[]} defaultAnswerClassifierPrompt="" textChatInactivityTimeoutConstraints={null} widgetTextDefaults={null}
         saveWorkflowConfigurations={vi.fn(async () => undefined)} saveTemplateContextVariables={vi.fn(async () => undefined)} saveDictionary={vi.fn(async () => undefined)}
         {...overrides}
     /></UnsavedChangesProvider>;
     const result = render(element(view));
-    return { onViewChange, onSavingChange, setView: (next: EditorView) => result.rerender(element(next)) };
+    return { onViewChange, onSavingChange, reloadConfiguration, setView: (next: EditorView) => result.rerender(element(next)) };
 }
 
 const tab = (name: RegExp) => within(screen.getByRole("toolbar", { name: "Editor" })).getByRole("tab", { name });
@@ -103,11 +105,18 @@ describe("editor setup", () => {
     });
 
     it("waits for the configurations before offering the views that edit them", () => {
-        renderSetup("variables", { workflowConfigurations: null });
+        renderSetup("variables", { configurationState: null });
         expect(tab(/^Model/).hasAttribute("disabled")).toBe(true);
         expect(tab(/^Variables/).hasAttribute("disabled")).toBe(true);
         expect(tab(/^Settings/).hasAttribute("disabled")).toBe(true);
         expect(screen.queryByRole("region")).toBeNull();
+    });
+
+    it("says why the configurations did not load and offers to load them again", () => {
+        const { reloadConfiguration } = renderSetup("model", { configurationState: null, configurationLoadError: "Failed to load workflow configuration" });
+        expect(screen.getByRole("alert").textContent).toContain("Failed to load workflow configuration");
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+        expect(reloadConfiguration).toHaveBeenCalledOnce();
     });
 
     it("asks before leaving a view with unsaved settings", async () => {

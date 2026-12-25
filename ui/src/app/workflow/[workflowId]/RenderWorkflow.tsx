@@ -23,7 +23,6 @@ import { useWorkflowBuilderEnabled } from '@/components/workflow-builder/useWork
 import { useOnboarding } from '@/context/OnboardingContext';
 import { UnsavedChangesProvider, useUnsavedChangesContext } from '@/context/UnsavedChangesContext';
 import { detailFromError } from '@/lib/apiError';
-import { WorkflowConfigurations } from '@/types/workflow-configurations';
 
 import AddNodePanel from "../../../components/flow/AddNodePanel";
 import CustomEdge from "../../../components/flow/edges/CustomEdge";
@@ -62,7 +61,6 @@ interface RenderWorkflowProps {
         };
     };
     initialTemplateContextVariables?: Record<string, string>;
-    initialWorkflowConfigurations?: WorkflowConfigurations;
     initialVersionNumber?: number | null;
     initialVersionStatus?: string | null;
     initialSelectedVersion?: WorkflowVersionResponse;
@@ -91,7 +89,6 @@ function WorkflowEditor({
     openTesterOnLoad = false,
     initialFlow,
     initialTemplateContextVariables,
-    initialWorkflowConfigurations,
     initialVersionNumber,
     initialVersionStatus,
     initialSelectedVersion,
@@ -168,14 +165,16 @@ function WorkflowEditor({
         setIsAddNodePanelOpen,
         handleNodeSelect,
         saveWorkflow,
-        workflowConfigurations,
+        configurationState,
+        configurationLoadError,
+        reloadConfiguration,
         saveWorkflowConfigurations,
+        renameWorkflow,
         saveTemplateContextVariables,
         defaultCallDispositions,
         defaultAnswerClassifierPrompt,
         textChatInactivityTimeoutConstraints,
         widgetTextDefaults,
-        dictionary,
         saveDictionary,
         onConnect,
         onEdgesChange,
@@ -186,7 +185,6 @@ function WorkflowEditor({
         workflowId,
         initialFlow,
         initialTemplateContextVariables,
-        initialWorkflowConfigurations,
         createdVia: initialCreatedVia,
         user,
         onVersionSaved,
@@ -623,17 +621,6 @@ function WorkflowEditor({
         if (result) await applySavedVersion(result);
     }, [saveWorkflow, isViewingHistoricalVersion, builderBusy, applySavedVersion]);
 
-    const renameWorkflow = useCallback(async (newName: string) => {
-        // The header doesn't render the pencil until the page has mounted with
-        // initial data, so workflowConfigurations is non-null by the time this
-        // runs. Throw rather than silently sending fallback workflow configurations,
-        // which would overwrite the saved server-side config.
-        if (!workflowConfigurations) {
-            throw new Error("Workflow configurations not loaded");
-        }
-        await saveWorkflowConfigurations(workflowConfigurations, newName);
-    }, [saveWorkflowConfigurations, workflowConfigurations]);
-
     const updateTool = useCallback(
         (toolUuid: string, updater: (tool: ToolResponse) => ToolResponse) => {
             setTools((prev) =>
@@ -852,13 +839,14 @@ function WorkflowEditor({
                                     onBuilderSaved={handleBuilderSaved}
                                     onBuilderBusyChange={setBuilderBusy}
                                     nodes={nodes}
-                                    workflowConfigurations={workflowConfigurations}
+                                    configurationState={configurationState}
+                                    configurationLoadError={configurationLoadError}
+                                    reloadConfiguration={reloadConfiguration}
                                     defaultCallDispositions={defaultCallDispositions}
                                     defaultAnswerClassifierPrompt={defaultAnswerClassifierPrompt}
                                     textChatInactivityTimeoutConstraints={textChatInactivityTimeoutConstraints}
                                     widgetTextDefaults={widgetTextDefaults}
                                     templateContextVariables={templateContextVariables}
-                                    dictionary={dictionary}
                                     saveWorkflowConfigurations={saveWorkflowConfigurations}
                                     saveTemplateContextVariables={saveTemplateContextVariables}
                                     saveDictionary={saveDictionary}
@@ -951,7 +939,7 @@ export default React.memo(RenderWorkflow, (prevProps, nextProps) => {
         prevProps.workflowId === nextProps.workflowId &&
         prevProps.initialWorkflowName === nextProps.initialWorkflowName &&
         prevProps.user.id === nextProps.user.id
-        // Note: We intentionally don't compare initialFlow, initialTemplateContextVariables,
-        // or initialWorkflowConfigurations because they're only used for initialization
+        // Note: We intentionally don't compare initialFlow or initialTemplateContextVariables
+        // because they're only used for initialization
     );
 });

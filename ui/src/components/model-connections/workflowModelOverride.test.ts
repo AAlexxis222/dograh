@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveWorkflowConfigurations } from "@/types/workflow-configurations";
+import { applyConfigurationPatch } from "@/lib/workflowConfigurationLeaves";
 
 import type { ConfigurationSpec, NamedModelConfiguration, ProviderConnection } from "./types";
-import { applyModelPatch, customOverride, describeWorkflowModel, followOverride, isComplete, specFromPatch, splitOverride, summarizeConfiguration, withOverride } from "./workflowModelOverride";
+import { applyModelPatch, customOverride, describeWorkflowModel, followOverride, isComplete, overridePatch, specFromPatch, splitOverride, summarizeConfiguration } from "./workflowModelOverride";
 
 const connection = (uuid: string, name: string, provider: string): ProviderConnection =>
     ({ uuid, name, provider, connection_settings: {}, configured_credentials: ["api_key"], is_active: true, revision: 1 });
@@ -22,29 +22,29 @@ const context = { configurations, defaultUuid: "prod", connections };
 
 describe("describeWorkflowModel", () => {
     it("follows the organization default or a chosen configuration", () => {
-        expect(describeWorkflowModel(resolveWorkflowConfigurations(), context)).toMatchObject({ kind: "existing", isDefault: true, base: { uuid: "prod" } });
-        expect(describeWorkflowModel(resolveWorkflowConfigurations({ model_configuration_override: {} }), context)).toMatchObject({ kind: "existing", isDefault: true });
-        expect(describeWorkflowModel(resolveWorkflowConfigurations({ model_configuration_override: { model_configuration_uuid: "cheap" } }), context)).toMatchObject({ kind: "existing", isDefault: false, base: { uuid: "cheap" } });
+        expect(describeWorkflowModel({}, context)).toMatchObject({ kind: "existing", isDefault: true, base: { uuid: "prod" } });
+        expect(describeWorkflowModel({ model_configuration_override: {} }, context)).toMatchObject({ kind: "existing", isDefault: true });
+        expect(describeWorkflowModel({ model_configuration_override: { model_configuration_uuid: "cheap" } }, context)).toMatchObject({ kind: "existing", isDefault: false, base: { uuid: "cheap" } });
     });
 
     it("treats any patch as custom settings, layered over the base when there is one", () => {
-        const patched = describeWorkflowModel(resolveWorkflowConfigurations({ model_configuration_override: { model_configuration_uuid: "cheap", tts: { settings: { voice: "Rachel" } } } }), context);
+        const patched = describeWorkflowModel({ model_configuration_override: { model_configuration_uuid: "cheap", tts: { settings: { voice: "Rachel" } } } }, context);
         expect(patched.kind).toBe("custom");
         if (patched.kind === "custom") {
             expect(patched.spec.tts).toEqual({ provider_connection_uuid: "openai-a", settings: { voice: "Rachel" } });
             expect(patched.spec.llm).toEqual(cascade.llm);
         }
-        const standalone = describeWorkflowModel(resolveWorkflowConfigurations({ model_configuration_override: customOverride(cascade) }), { ...context, defaultUuid: null });
+        const standalone = describeWorkflowModel({ model_configuration_override: customOverride(cascade) }, { ...context, defaultUuid: null });
         expect(standalone.kind).toBe("custom");
         if (standalone.kind === "custom") expect(standalone.spec).toEqual(cascade);
     });
 
     it("reports unavailable, missing and legacy bindings", () => {
-        expect(describeWorkflowModel(resolveWorkflowConfigurations({ model_configuration_override: { model_configuration_uuid: "gone" } }), context)).toEqual({ kind: "unavailable", uuid: "gone" });
-        expect(describeWorkflowModel(resolveWorkflowConfigurations(), { ...context, defaultUuid: null })).toEqual({ kind: "none" });
-        expect(describeWorkflowModel(resolveWorkflowConfigurations({ model_overrides: { llm: { temperature: 0.4 } } }), context)).toEqual({ kind: "legacy" });
+        expect(describeWorkflowModel({ model_configuration_override: { model_configuration_uuid: "gone" } }, context)).toEqual({ kind: "unavailable", uuid: "gone" });
+        expect(describeWorkflowModel({}, { ...context, defaultUuid: null })).toEqual({ kind: "none" });
+        expect(describeWorkflowModel({ model_overrides: { llm: { temperature: 0.4 } } }, context)).toEqual({ kind: "legacy" });
         // A present override, even empty, supersedes retired inline keys.
-        expect(describeWorkflowModel(resolveWorkflowConfigurations({ model_overrides: { llm: { temperature: 0.4 } }, model_configuration_override: {} }), context)).toMatchObject({ kind: "existing", isDefault: true });
+        expect(describeWorkflowModel({ model_overrides: { llm: { temperature: 0.4 } }, model_configuration_override: {} }, context)).toMatchObject({ kind: "existing", isDefault: true });
     });
 });
 
@@ -103,13 +103,10 @@ describe("custom overrides", () => {
     it("builds follow overrides and applies them without touching other settings", () => {
         expect(followOverride(null)).toEqual({});
         expect(followOverride("cheap")).toEqual({ model_configuration_uuid: "cheap" });
-        const base = resolveWorkflowConfigurations({ dictionary: "net metering", model_overrides: { llm: { temperature: 0.4 } }, model_configuration_v2_override: { llm: {} } });
-        const next = withOverride(base, followOverride("cheap"));
-        expect(next.model_configuration_override).toEqual({ model_configuration_uuid: "cheap" });
-        expect(next.dictionary).toBe("net metering");
-        expect(next).not.toHaveProperty("model_overrides");
-        expect(next).not.toHaveProperty("model_configuration_v2_override");
-        expect(base).toHaveProperty("model_overrides");
+        const patch = overridePatch(followOverride("cheap"));
+        expect(patch.set).toEqual([{ path: ["model_configuration_override"], value: { model_configuration_uuid: "cheap" } }]);
+        const own = { dictionary: "net metering", model_overrides: { llm: { temperature: 0.4 } }, model_configuration_v2_override: { llm: {} } };
+        expect(applyConfigurationPatch(own, patch)).toEqual({ dictionary: "net metering", model_configuration_override: { model_configuration_uuid: "cheap" } });
     });
 
     it("summarizes brain model and voice per mode", () => {

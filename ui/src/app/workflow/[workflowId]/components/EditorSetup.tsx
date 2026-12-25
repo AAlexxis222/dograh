@@ -10,8 +10,8 @@ import { WorkflowModelPicker } from "@/components/model-connections/WorkflowMode
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WorkflowBuilder } from "@/components/workflow-builder/WorkflowBuilder";
 import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
-import { resolveWorkflowConfigurations } from "@/types/workflow-configurations";
 
+import { ConfigurationLoadError } from "../settings/components/ConfigurationLoadError";
 import { TemplateVariablesSection, WorkflowSettingsSections, type WorkflowSettingsState } from "../settings/WorkflowSettingsSections";
 
 export const EDITOR_VIEWS = ["builder", "canvas", "model", "variables", "settings"] as const;
@@ -46,6 +46,9 @@ export function describeVariables(variables: Record<string, string>, nodes: Flow
 
 const TAB = "h-7 gap-1.5 px-2.5 text-sm";
 const MODEL_SECTION = "models";
+// Hooks cannot be conditional; until the real configurations arrive the views
+// that need them are disabled, so this placeholder is never edited.
+const NO_CONFIGURATIONS = {};
 
 /**
  * The editor's view switcher and the views it switches between.
@@ -65,6 +68,9 @@ type EditorSetupProps = WorkflowSettingsState & {
     onViewChange: (view: EditorView) => void;
     /** A model edit is waiting to save or saving; the editor holds publishing and test calls until it lands. */
     onSavingChange?: (saving: boolean) => void;
+    /** Why the configurations could not be loaded; the views that edit them stay closed until they are. */
+    configurationLoadError: string | null;
+    reloadConfiguration: () => Promise<boolean>;
     workflowId: number;
     workflowName: string;
     workflowUuid?: string | null;
@@ -77,19 +83,16 @@ type EditorSetupProps = WorkflowSettingsState & {
     onBuilderBusyChange?: (busy: boolean) => void;
 };
 
-export function EditorSetup({ view, onViewChange, onSavingChange, workflowId, workflowName, workflowUuid, nodes, builderEnabled, builderDisabled, builderBusy, onBuilderSaved, onBuilderBusyChange, ...state }: EditorSetupProps) {
+export function EditorSetup({ view, onViewChange, onSavingChange, configurationLoadError, reloadConfiguration, workflowId, workflowName, workflowUuid, nodes, builderEnabled, builderDisabled, builderBusy, onBuilderSaved, onBuilderBusyChange, ...state }: EditorSetupProps) {
     // Keep the conversation and any in-flight turn mounted when changing tabs.
     const [builderOpened, setBuilderOpened] = useState(view === "builder");
     useEffect(() => { if (view === "builder") setBuilderOpened(true); }, [view]);
     const { confirmNavigate, dirtySections } = useUnsavedChangesContext();
-    const { workflowConfigurations, templateContextVariables, saveWorkflowConfigurations, saveTemplateContextVariables } = state;
-    // The configurations and variables arrive together; until then the
-    // views that edit them would start from empty forms.
-    const ready = workflowConfigurations != null;
-    // Hooks cannot be conditional; until the real configurations arrive the
-    // views that need them are disabled, so this placeholder is never saved.
-    const placeholder = useMemo(() => resolveWorkflowConfigurations(null), []);
-    const model = useWorkflowModelOverride({ workflowName, workflowConfigurations: workflowConfigurations ?? placeholder, onSave: saveWorkflowConfigurations });
+    const { configurationState, templateContextVariables, saveWorkflowConfigurations, saveTemplateContextVariables } = state;
+    // Until the configurations arrive the views that edit them would start
+    // from empty forms.
+    const ready = configurationState != null;
+    const model = useWorkflowModelOverride({ workflowName, workflowConfigurations: configurationState?.effective ?? NO_CONFIGURATIONS, onSave: saveWorkflowConfigurations });
     // Model edits the autosave cannot finish on its own would be lost on leaving the editor.
     useUnsavedChanges(MODEL_SECTION, model.dirty);
     const { pendingSave } = model;
@@ -126,6 +129,10 @@ export function EditorSetup({ view, onViewChange, onSavingChange, workflowId, wo
                 </Tabs>
             </div>
         </div>
+
+        {configurationLoadError && <div className="absolute inset-x-0 top-20 z-30 mx-auto w-full max-w-md px-4">
+            <ConfigurationLoadError message={configurationLoadError} onRetry={reloadConfiguration} />
+        </div>}
 
         {builderEnabled && builderOpened && <section aria-label="Agent builder" hidden={view !== "builder"} className="absolute inset-0 z-20 overflow-y-auto bg-background">
             <div className="mx-auto w-full max-w-[1500px] px-6 pb-10 pt-20">

@@ -103,7 +103,7 @@ export const buildConfigurationPatch = (
     effective: unknown,
     own: unknown,
     leaves: Array<{ path: LeafPath; value: unknown }>,
-    reverted: ReadonlySet<string>,
+    reverted: ReadonlySet<string> = new Set(),
 ): ConfigurationPatch => {
     const patch: ConfigurationPatch = { set: [], unset: [] };
     for (const { path, value } of leaves) {

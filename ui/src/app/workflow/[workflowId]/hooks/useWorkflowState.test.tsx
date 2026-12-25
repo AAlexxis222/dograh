@@ -50,10 +50,11 @@ const orgDefaultsResponse = {
 // validate-on-mount effect, so a fresh object per render would loop it.
 const user = { id: "u1" };
 
-const renderState = () => renderHook(() => useWorkflowState({
+const renderState = (props: Partial<Parameters<typeof useWorkflowState>[0]> = {}) => renderHook(() => useWorkflowState({
     initialWorkflowName: "W",
     workflowId: 42,
     user,
+    ...props,
 }));
 
 describe("useWorkflowState configuration provenance", () => {
@@ -204,9 +205,9 @@ describe("useWorkflowState configuration provenance", () => {
         const { result } = renderState();
         await waitFor(() => expect(result.current.configurationState).not.toBeNull());
         mocks.getEffective.mockResolvedValueOnce({ error: { detail: "boom" } });
-        await expect(act(() => result.current.saveWorkflowConfigurations(
+        await act(() => expect(result.current.saveWorkflowConfigurations(
             { set: [{ path: ["max_call_duration"], value: 900 }], unset: [] },
-        ))).rejects.toThrow(/reloading/);
+        )).rejects.toThrow(/reloading/));
         expect(mocks.updateWorkflow).toHaveBeenCalledTimes(1);
         expect(result.current.configurationState).toBeNull();
         expect(result.current.configurationLoadError).not.toBeNull();
@@ -239,6 +240,36 @@ describe("useWorkflowState configuration provenance", () => {
         expect(mocks.updateWorkflow.mock.calls[0][0].body)
             .toEqual({ name: "Renamed", workflow_definition: null });
         expect(useWorkflowStore.getState().workflowName).toBe("Renamed");
+    });
+
+    it("saves the dictionary as the only new leaf, and reports the version it landed in", async () => {
+        const onVersionSaved = vi.fn();
+        mocks.getEffective.mockResolvedValue({ data: { ...effectiveResponse, own: { max_call_duration: 900 } } });
+        mocks.updateWorkflow.mockResolvedValue({ data: { name: "W", version_number: 4, version_status: "draft" } });
+        const { result } = renderState({ onVersionSaved });
+        await waitFor(() => expect(result.current.configurationState).not.toBeNull());
+        await act(() => result.current.saveDictionary("net metering"));
+        expect(mocks.updateWorkflow.mock.calls[0][0].body.workflow_configurations)
+            .toEqual({ max_call_duration: 900, dictionary: "net metering" });
+        expect(onVersionSaved).toHaveBeenCalledExactlyOnceWith({ versionNumber: 4, versionStatus: "draft" });
+    });
+
+    // The model view sends a waiting edit as it unmounts, while the next editor
+    // is already resetting its own layers.
+    it("builds a save issued on leaving on this workflow's leaves, not on the next editor's", async () => {
+        const first = renderState();
+        await waitFor(() => expect(first.result.current.configurationState).not.toBeNull());
+        mocks.getEffective.mockResolvedValue({ data: { ...effectiveResponse, own: { dictionary: "other workflow" } } });
+        const { saveWorkflowConfigurations } = first.result.current;
+        first.unmount();
+        const next = renderState({ workflowId: 43 });
+        await act(() => saveWorkflowConfigurations({ set: [{ path: ["max_call_duration"], value: 900 }], unset: [] }, "W"));
+        expect(mocks.updateWorkflow).toHaveBeenCalledOnce();
+        expect(mocks.updateWorkflow.mock.calls[0][0]).toMatchObject({
+            path: { workflow_id: 42 },
+            body: { workflow_configurations: { dictionary: "mine", max_call_duration: 900 } },
+        });
+        expect(next.result.current.configurationState?.own).toEqual({ dictionary: "other workflow" });
     });
 
     it("refuses to save before the layers are loaded", async () => {

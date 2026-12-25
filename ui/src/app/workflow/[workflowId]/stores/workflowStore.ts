@@ -4,7 +4,6 @@ import { create } from 'zustand';
 
 import { WorkflowError } from '@/client/types.gen';
 import { FlowEdge, FlowNode } from '@/components/flow/types';
-import { WorkflowConfigurationState } from '@/types/workflow-configurations';
 
 interface HistoryState {
   nodes: FlowNode[];
@@ -34,9 +33,6 @@ interface WorkflowState {
 
   // Configuration
   templateContextVariables: Record<string, string>;
-  // Layered configuration (effective/own/base) with its own lifecycle:
-  // loaded and refreshed by useWorkflowState, never by initializeWorkflow.
-  configurationState: WorkflowConfigurationState | null;
 
   // ReactFlow instance reference
   rfInstance: ReactFlowInstance<FlowNode, FlowEdge> | null;
@@ -78,7 +74,6 @@ interface WorkflowActions {
   createdVia: string | null;
   setCreatedVia: (value: string | null) => void;
   setTemplateContextVariables: (variables: Record<string, string>) => void;
-  setConfigurationState: (state: WorkflowConfigurationState | null) => void;
 
   // UI state
   setIsDirty: (isDirty: boolean) => void;
@@ -139,7 +134,6 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   isAddNodePanelOpen: false,
   workflowValidationErrors: [],
   templateContextVariables: {},
-  configurationState: null,
   rfInstance: null,
 
   // Actions
@@ -365,10 +359,6 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     set({ templateContextVariables });
   },
 
-  setConfigurationState: (configurationState) => {
-    set({ configurationState });
-  },
-
   setIsDirty: (isDirty) => {
     set({ isDirty });
   },
@@ -431,7 +421,6 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       isAddNodePanelOpen: false,
       workflowValidationErrors: [],
       templateContextVariables: {},
-      configurationState: null,
       rfInstance: null,
     });
   },

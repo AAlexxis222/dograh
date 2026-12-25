@@ -64,7 +64,7 @@ describe('workflow version links', () => {
         });
         expect(editorProps().initialSelectedVersion.id).toBe(103);
         expect(editorProps().initialFlow.nodes).toEqual([{ id: 'v3' }]);
-        expect(editorProps().initialWorkflowConfigurations).toEqual({ max_call_duration: 300 });
+        expect(editorProps().initialSelectedVersion.workflow_configurations).toEqual({ max_call_duration: 300 });
         expect(editorProps().initialTemplateContextVariables).toEqual({ company: 'Version 3' });
         expect(editorProps().initialVersionStatus).toBe('draft');
     });

@@ -25,20 +25,30 @@ import { SETTINGS_DOCUMENTATION_URLS } from "@/constants/documentation";
 import { useOrgConfig } from "@/context/OrgConfigContext";
 import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
 import { useAudioPlayback } from "@/hooks/useAudioPlayback";
+import { detailFromError } from "@/lib/apiError";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import logger from "@/lib/logger";
 import {
+    buildConfigurationPatch,
+    type ConfigurationPatch,
+    getAtPath,
+    hasPath,
+    isDeepEqual,
+    isPatchEmpty,
+    type LeafPath,
+} from "@/lib/workflowConfigurationLeaves";
+import {
     type AmbientNoiseConfiguration,
     type CallDispositionOption,
+    coerceTurnStartStrategy,
     DEFAULT_TURN_START_MIN_WORDS,
     DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION,
     type ExternalPBXFieldMapping,
-    resolveWorkflowConfigurations,
     TURN_START_STRATEGY_OPTIONS,
     type TurnStartStrategy,
     type TurnStopStrategy,
     type VoicemailDetectionConfiguration,
-    type WorkflowConfigurations,
+    type WorkflowConfigurationState,
 } from "@/types/workflow-configurations";
 
 import { AnswerSupervisorFields, isVoicemailMessageMissing, readAnswerSupervisorSettings } from "../components/AnswerSupervisorFields";
@@ -58,6 +68,24 @@ import { PromptCachingSection } from "./components/PromptCachingSection";
 // ---------------------------------------------------------------------------
 
 const PUBLISH_WORKFLOW_REMINDER = "Publish the agent to apply the changes.";
+
+// A section save rejects with an Error the hook built (a backend detail, or one
+// of the "not loaded" / "saved but reload failed" states); anything else is a
+// raw API error shape.
+const saveErrorMessage = (error: unknown, fallback: string): string =>
+    error instanceof Error && error.message ? error.message : detailFromError(error, fallback);
+
+// Remount key for one section: it changes only when the server values that
+// section reads change (its effective values and whether each leaf is its own),
+// so a save in one section never re-seeds another section's unsaved edits.
+function sectionKey(configuration: WorkflowConfigurationState, paths: readonly LeafPath[]): string {
+    return JSON.stringify(
+        paths.map((path) => [
+            getAtPath(configuration.effective, path),
+            hasPath(configuration.own, path),
+        ]),
+    );
+}
 
 // Sidebar navigation items
 const NAV_ITEMS = [
@@ -235,53 +263,80 @@ function ReportSection({ workflowId }: { workflowId: number }) {
 
 const MAX_AMBIENT_NOISE_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 
+// Every configuration leaf this section owns. A save carries only the ones the
+// user edited, never the whole materialised document.
+const GENERAL_LEAVES = {
+    ambientEnabled: ["ambient_noise_configuration", "enabled"],
+    ambientVolume: ["ambient_noise_configuration", "volume"],
+    ambientStorageKey: ["ambient_noise_configuration", "storage_key"],
+    ambientStorageBackend: ["ambient_noise_configuration", "storage_backend"],
+    ambientOriginalFilename: ["ambient_noise_configuration", "original_filename"],
+    maxCallDuration: ["max_call_duration"],
+    maxUserIdleTimeout: ["max_user_idle_timeout"],
+    userTurnStopTimeout: ["user_turn_stop_timeout"],
+    smartTurnStopSecs: ["smart_turn_stop_secs"],
+    turnStartStrategy: ["turn_start_strategy"],
+    turnStartMinWords: ["turn_start_min_words"],
+    turnStopStrategy: ["turn_stop_strategy"],
+    contextCompactionEnabled: ["context_compaction_enabled"],
+    ttsCacheEnabled: ["tts_cache_enabled"],
+    callDispositions: ["call_dispositions"],
+    transcriptEndTimestamps: ["transcript_configuration", "include_end_timestamps"],
+    externalPbxFieldMappings: ["external_pbx_field_mappings"],
+    externalPbxLeadHeaders: ["external_pbx_lead_headers"],
+} as const satisfies Record<string, LeafPath>;
+
 function GeneralSection({
-    workflowConfigurations,
+    configuration,
     defaultCallDispositions,
     workflowName,
     workflowId,
     onSave,
 }: {
-    workflowConfigurations: WorkflowConfigurations;
+    configuration: WorkflowConfigurationState;
     defaultCallDispositions: CallDispositionOption[];
     workflowName: string;
     workflowId: number;
-    onSave: (configurations: WorkflowConfigurations, workflowName: string) => Promise<void>;
+    onSave: (patch: ConfigurationPatch, workflowName?: string) => Promise<void>;
 }) {
     const { externalPbxIntegrationsEnabled } = useOrgConfig();
+    const { effective, base } = configuration;
     const [name, setName] = useState(workflowName);
     const [ambientNoiseConfig, setAmbientNoiseConfig] = useState<AmbientNoiseConfiguration>(
-        workflowConfigurations.ambient_noise_configuration,
+        effective.ambient_noise_configuration,
     );
-    const [maxCallDuration, setMaxCallDuration] = useState(workflowConfigurations.max_call_duration);
-    const [maxUserIdleTimeout, setMaxUserIdleTimeout] = useState(workflowConfigurations.max_user_idle_timeout);
-    const [smartTurnStopSecs, setSmartTurnStopSecs] = useState(workflowConfigurations.smart_turn_stop_secs);
+    const [maxCallDuration, setMaxCallDuration] = useState(effective.max_call_duration);
+    const [maxUserIdleTimeout, setMaxUserIdleTimeout] = useState(effective.max_user_idle_timeout);
+    const [userTurnStopTimeout, setUserTurnStopTimeout] = useState<number | undefined>(
+        effective.user_turn_stop_timeout as number | undefined,
+    );
+    const [smartTurnStopSecs, setSmartTurnStopSecs] = useState(effective.smart_turn_stop_secs);
     const [turnStartStrategy, setTurnStartStrategy] = useState<TurnStartStrategy>(
-        workflowConfigurations.turn_start_strategy,
+        coerceTurnStartStrategy(effective.turn_start_strategy),
     );
     const [turnStartMinWords, setTurnStartMinWords] = useState(
-        workflowConfigurations.turn_start_min_words,
+        effective.turn_start_min_words,
     );
     const [turnStopStrategy, setTurnStopStrategy] = useState<TurnStopStrategy>(
-        workflowConfigurations.turn_stop_strategy,
+        effective.turn_stop_strategy,
     );
     const [contextCompactionEnabled, setContextCompactionEnabled] = useState(
-        workflowConfigurations.context_compaction_enabled,
+        effective.context_compaction_enabled,
     );
     const [ttsCacheEnabled, setTtsCacheEnabled] = useState(
-        workflowConfigurations.tts_cache_enabled,
+        effective.tts_cache_enabled,
     );
     const [callDispositionRows, setCallDispositionRows] = useState<CallDispositionRow[]>(
-        () => createCallDispositionRows(workflowConfigurations.call_dispositions),
+        () => createCallDispositionRows(effective.call_dispositions),
     );
     const [includeTranscriptEndTimestamps, setIncludeTranscriptEndTimestamps] = useState(
-        workflowConfigurations.transcript_configuration?.include_end_timestamps ?? false,
+        effective.transcript_configuration?.include_end_timestamps ?? false,
     );
     const [externalPbxFieldMappings, setExternalPbxFieldMappings] = useState<ExternalPBXFieldMapping[]>(
-        workflowConfigurations.external_pbx_field_mappings,
+        effective.external_pbx_field_mappings,
     );
     const [externalPbxLeadHeaders, setExternalPbxLeadHeaders] = useState<string[]>(
-        workflowConfigurations.external_pbx_lead_headers,
+        effective.external_pbx_lead_headers,
     );
     const [isSaving, setIsSaving] = useState(false);
     const [isUploadingAudio, setIsUploadingAudio] = useState(false);
@@ -301,6 +356,9 @@ function GeneralSection({
     );
     const externalPbxSettingsValid =
         externalPbxFieldMappingsValid && externalPbxLeadHeadersValid;
+    // Empty means "inherit"; any value present must satisfy the schema's gt=0.
+    const userTurnStopTimeoutValid =
+        userTurnStopTimeout === undefined || userTurnStopTimeout > 0;
     const normalizedCallDispositions = useMemo(
         () => normalizeCallDispositions(callDispositionRows),
         [callDispositionRows],
@@ -310,29 +368,58 @@ function GeneralSection({
         [callDispositionRows],
     );
 
-    const isDirty = useMemo(() => {
-        const initAmbient = workflowConfigurations.ambient_noise_configuration;
-        return (
-            name !== workflowName ||
-            JSON.stringify(ambientNoiseConfig) !== JSON.stringify(initAmbient) ||
-            maxCallDuration !== workflowConfigurations.max_call_duration ||
-            maxUserIdleTimeout !== workflowConfigurations.max_user_idle_timeout ||
-            smartTurnStopSecs !== workflowConfigurations.smart_turn_stop_secs ||
-            turnStartStrategy !== workflowConfigurations.turn_start_strategy ||
-            turnStartMinWords !== workflowConfigurations.turn_start_min_words ||
-            turnStopStrategy !== workflowConfigurations.turn_stop_strategy ||
-            contextCompactionEnabled !== workflowConfigurations.context_compaction_enabled ||
-            ttsCacheEnabled !== workflowConfigurations.tts_cache_enabled ||
-            JSON.stringify(normalizedCallDispositions) !==
-                JSON.stringify(workflowConfigurations.call_dispositions) ||
-            includeTranscriptEndTimestamps !==
-            (workflowConfigurations.transcript_configuration?.include_end_timestamps ?? false) ||
-            JSON.stringify(externalPbxFieldMappings) !==
-            JSON.stringify(workflowConfigurations.external_pbx_field_mappings) ||
-            JSON.stringify(externalPbxLeadHeaders) !==
-            JSON.stringify(workflowConfigurations.external_pbx_lead_headers)
-        );
-    }, [name, workflowName, ambientNoiseConfig, maxCallDuration, maxUserIdleTimeout, smartTurnStopSecs, turnStartStrategy, turnStartMinWords, turnStopStrategy, contextCompactionEnabled, ttsCacheEnabled, normalizedCallDispositions, includeTranscriptEndTimestamps, externalPbxFieldMappings, externalPbxLeadHeaders, workflowConfigurations]);
+    const leaves = useMemo(() => {
+        const list: Array<{ path: LeafPath; value: unknown }> = [
+            { path: GENERAL_LEAVES.ambientEnabled, value: ambientNoiseConfig.enabled },
+            { path: GENERAL_LEAVES.ambientVolume, value: ambientNoiseConfig.volume },
+            { path: GENERAL_LEAVES.ambientStorageKey, value: ambientNoiseConfig.storage_key },
+            { path: GENERAL_LEAVES.ambientStorageBackend, value: ambientNoiseConfig.storage_backend },
+            { path: GENERAL_LEAVES.ambientOriginalFilename, value: ambientNoiseConfig.original_filename },
+            { path: GENERAL_LEAVES.maxCallDuration, value: maxCallDuration },
+            { path: GENERAL_LEAVES.maxUserIdleTimeout, value: maxUserIdleTimeout },
+            { path: GENERAL_LEAVES.userTurnStopTimeout, value: userTurnStopTimeout },
+            { path: GENERAL_LEAVES.smartTurnStopSecs, value: smartTurnStopSecs },
+            { path: GENERAL_LEAVES.turnStartStrategy, value: turnStartStrategy },
+            { path: GENERAL_LEAVES.turnStartMinWords, value: turnStartMinWords },
+            { path: GENERAL_LEAVES.turnStopStrategy, value: turnStopStrategy },
+            { path: GENERAL_LEAVES.contextCompactionEnabled, value: contextCompactionEnabled },
+            { path: GENERAL_LEAVES.ttsCacheEnabled, value: ttsCacheEnabled },
+            { path: GENERAL_LEAVES.callDispositions, value: normalizedCallDispositions },
+            { path: GENERAL_LEAVES.transcriptEndTimestamps, value: includeTranscriptEndTimestamps },
+        ];
+        // Not inheritable and hidden while the integration is off: absent in the
+        // request means "unchanged" server-side (spec §18), so they only travel
+        // when edited here.
+        if (externalPbxIntegrationsEnabled) {
+            list.push(
+                { path: GENERAL_LEAVES.externalPbxFieldMappings, value: externalPbxFieldMappings },
+                { path: GENERAL_LEAVES.externalPbxLeadHeaders, value: externalPbxLeadHeaders.map((field) => field.trim()) },
+            );
+        }
+        return list;
+    }, [
+        ambientNoiseConfig,
+        maxCallDuration,
+        maxUserIdleTimeout,
+        userTurnStopTimeout,
+        smartTurnStopSecs,
+        turnStartStrategy,
+        turnStartMinWords,
+        turnStopStrategy,
+        contextCompactionEnabled,
+        ttsCacheEnabled,
+        normalizedCallDispositions,
+        includeTranscriptEndTimestamps,
+        externalPbxFieldMappings,
+        externalPbxLeadHeaders,
+        externalPbxIntegrationsEnabled,
+    ]);
+
+    const patch = useMemo(
+        () => buildConfigurationPatch(effective, configuration.own, leaves),
+        [effective, configuration.own, leaves],
+    );
+    const isDirty = name !== workflowName || !isPatchEmpty(patch);
 
     useUnsavedChanges("general", isDirty);
 
@@ -387,10 +474,19 @@ function GeneralSection({
         }
     };
 
+    // Removing an audio the workflow does not store cannot unset anything: the
+    // organization's audio keeps playing, so the control shows it again instead
+    // of an empty state that contradicts what the agent does.
     const handleRemoveCustomAudio = () => {
+        const baseAmbient = hasPath(configuration.own, GENERAL_LEAVES.ambientStorageKey)
+            ? undefined
+            : base.ambient_noise_configuration;
         setAmbientNoiseConfig((prev) => ({
             enabled: prev.enabled,
             volume: prev.volume,
+            storage_key: baseAmbient?.storage_key,
+            storage_backend: baseAmbient?.storage_backend,
+            original_filename: baseAmbient?.original_filename,
         }));
     };
 
@@ -398,28 +494,7 @@ function GeneralSection({
         setIsSaving(true);
         const callDispositionRowsAtSave = callDispositionRows;
         try {
-            await onSave(
-                {
-                    ...workflowConfigurations,
-                    ambient_noise_configuration: ambientNoiseConfig,
-                    max_call_duration: maxCallDuration,
-                    max_user_idle_timeout: maxUserIdleTimeout,
-                    smart_turn_stop_secs: smartTurnStopSecs,
-                    turn_start_strategy: turnStartStrategy,
-                    turn_start_min_words: turnStartMinWords,
-                    turn_stop_strategy: turnStopStrategy,
-                    context_compaction_enabled: contextCompactionEnabled,
-                    tts_cache_enabled: ttsCacheEnabled,
-                    call_dispositions: normalizedCallDispositions,
-                    transcript_configuration: {
-                        ...(workflowConfigurations.transcript_configuration ?? {}),
-                        include_end_timestamps: includeTranscriptEndTimestamps,
-                    },
-                    external_pbx_field_mappings: externalPbxFieldMappings,
-                    external_pbx_lead_headers: externalPbxLeadHeaders.map((field) => field.trim()),
-                },
-                name,
-            );
+            await onSave(patch, name);
             setCallDispositionRows((current) => (
                 current === callDispositionRowsAtSave
                     ? current.map((row, index) => ({
@@ -431,6 +506,7 @@ function GeneralSection({
             toast.success(`General settings saved. ${PUBLISH_WORKFLOW_REMINDER}`);
         } catch (error) {
             console.error("Failed to save general settings:", error);
+            toast.error(saveErrorMessage(error, "Failed to save general settings"));
         } finally {
             setIsSaving(false);
         }
@@ -816,6 +892,37 @@ function GeneralSection({
                             />
                             <p className="text-xs text-muted-foreground">Default: 10 seconds</p>
                         </div>
+                        <div className="space-y-2">
+                            <Label htmlFor="user_turn_stop_timeout" className="text-xs">
+                                User Turn Stop Timeout (seconds)
+                            </Label>
+                            <Input
+                                id="user_turn_stop_timeout"
+                                type="number"
+                                step={0.1}
+                                placeholder="Platform default"
+                                value={userTurnStopTimeout ?? ""}
+                                onChange={(e) => {
+                                    if (e.target.value !== "") {
+                                        setUserTurnStopTimeout(Number(e.target.value));
+                                        return;
+                                    }
+                                    // Emptying a leaf the workflow does not store cannot
+                                    // unset anything; show the inherited value instead.
+                                    setUserTurnStopTimeout(
+                                        hasPath(configuration.own, GENERAL_LEAVES.userTurnStopTimeout)
+                                            ? undefined
+                                            : getAtPath(base, GENERAL_LEAVES.userTurnStopTimeout) as number | undefined,
+                                    );
+                                }}
+                            />
+                            <p className="text-xs text-muted-foreground">
+                                Seconds of silence after which the user turn ends when no turn signal arrives. Leave empty to inherit.
+                            </p>
+                            {!userTurnStopTimeoutValid && (
+                                <p className="text-xs text-destructive">Must be greater than 0.</p>
+                            )}
+                        </div>
                     </div>
                 </div>
 
@@ -968,6 +1075,7 @@ function GeneralSection({
                         isSaving
                         || !isDirty
                         || !callDispositionsValid
+                        || !userTurnStopTimeoutValid
                         || (externalPbxIntegrationsEnabled && !externalPbxSettingsValid)
                     }
                 >
@@ -1127,6 +1235,7 @@ function DictionarySection({
             toast.success(`Dictionary saved. ${PUBLISH_WORKFLOW_REMINDER}`);
         } catch (error) {
             console.error("Failed to save dictionary:", error);
+            toast.error(saveErrorMessage(error, "Failed to save dictionary"));
         } finally {
             setIsSaving(false);
         }
@@ -1167,20 +1276,35 @@ function DictionarySection({
 // Section: Voicemail & Screening
 // ---------------------------------------------------------------------------
 
+const VOICEMAIL_ROOT = "voicemail_detection";
+
+// The form as the leaves it stores. While the workflow LLM is used the server
+// keeps the classifier model stored before, and the form says nothing about it.
+const voicemailLeaves = (form: VoicemailDetectionConfiguration): Record<string, unknown> => ({
+    ...readAnswerSupervisorSettings(form),
+    enabled: form.enabled,
+    use_workflow_llm: form.use_workflow_llm,
+    system_prompt: form.system_prompt,
+    ...(form.use_workflow_llm ? { provider: undefined, model: undefined, api_key: undefined } : {
+        provider: form.provider || "openai",
+        model: form.model || "gpt-4.1",
+        api_key: form.api_key,
+    }),
+});
+
 function VoicemailSection({
-    workflowConfigurations,
+    configuration,
     defaultAnswerClassifierPrompt,
-    workflowName,
     onSave,
 }: {
-    workflowConfigurations: WorkflowConfigurations;
+    configuration: WorkflowConfigurationState;
     defaultAnswerClassifierPrompt: string;
-    workflowName: string;
-    onSave: (configurations: WorkflowConfigurations, workflowName: string) => Promise<void>;
+    onSave: (patch: ConfigurationPatch, workflowName?: string) => Promise<void>;
 }) {
+    const voicemailDetection = configuration.effective.voicemail_detection;
     const getConfig = (): VoicemailDetectionConfiguration => ({
         ...DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION,
-        ...workflowConfigurations.voicemail_detection,
+        ...voicemailDetection,
     });
 
     const [enabled, setEnabled] = useState(getConfig().enabled);
@@ -1202,54 +1326,51 @@ function VoicemailSection({
     const [answerSettings, setAnswerSettings] = useState(readAnswerSupervisorSettings(getConfig()));
     const [isSaving, setIsSaving] = useState(false);
 
-    const isDirty = useMemo(() => {
-        const init = {
+    // Store only instructions that differ from the built-in text, so a workflow
+    // that never customized them keeps following platform updates instead of
+    // freezing today's copy. Clearing the box reverts to them.
+    const trimmedPrompt = systemPrompt.trim();
+    const customPrompt = trimmedPrompt && trimmedPrompt !== defaultAnswerClassifierPrompt.trim()
+        ? trimmedPrompt
+        : undefined;
+    const nextPrompt = promptEdited ? customPrompt : savedPrompt;
+
+    // Only the leaves that differ from what the form was opened with: an
+    // inherited one stays inherited, and an untouched key stays as stored.
+    const patch = useMemo(() => {
+        const init: VoicemailDetectionConfiguration = {
             ...DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION,
-            ...workflowConfigurations.voicemail_detection,
+            ...voicemailDetection,
         };
-        return (
-            enabled !== init.enabled ||
-            useWorkflowLlm !== init.use_workflow_llm ||
-            provider !== (init.provider || "openai") ||
-            model !== (init.model || "gpt-4.1") ||
-            apiKey !== (init.api_key || "") ||
-            // Showing the built-in text is not a change; editing it is. Match the
-            // prefill's truthiness test, or a stored "" reads as dirty on load.
-            systemPrompt !== (init.system_prompt || defaultAnswerClassifierPrompt) ||
-            JSON.stringify(answerSettings) !== JSON.stringify(readAnswerSupervisorSettings(init))
-        );
-    }, [enabled, useWorkflowLlm, provider, model, apiKey, systemPrompt, defaultAnswerClassifierPrompt, answerSettings, workflowConfigurations]);
+        const before = voicemailLeaves(init);
+        const after = voicemailLeaves({
+            ...answerSettings,
+            enabled,
+            use_workflow_llm: useWorkflowLlm,
+            provider,
+            model,
+            api_key: apiKey === (init.api_key || "") ? init.api_key : apiKey,
+            system_prompt: nextPrompt,
+        });
+        const edited = Object.entries(after)
+            .filter(([leaf, value]) => !isDeepEqual(value, before[leaf]))
+            .map(([leaf, value]) => ({ path: [VOICEMAIL_ROOT, leaf], value }));
+        return buildConfigurationPatch({ [VOICEMAIL_ROOT]: before }, configuration.own, edited);
+    }, [enabled, useWorkflowLlm, provider, model, apiKey, nextPrompt, answerSettings, voicemailDetection, configuration.own]);
+    const isDirty = !isPatchEmpty(patch);
 
     useUnsavedChanges("voicemail", isDirty);
 
     const handleSave = async () => {
         setIsSaving(true);
         try {
-            const voicemailConfig: VoicemailDetectionConfiguration = {
-                ...answerSettings,
-                enabled,
-                use_workflow_llm: useWorkflowLlm,
-                provider: useWorkflowLlm ? undefined : provider,
-                model: useWorkflowLlm ? undefined : model,
-                api_key: useWorkflowLlm ? undefined : apiKey,
-                // Persist only instructions that differ from the built-in text, so a
-                // workflow that never customized them keeps following platform updates
-                // instead of freezing today's copy. Clearing the box reverts to them.
-                system_prompt:
-                    systemPrompt.trim() &&
-                        systemPrompt.trim() !== defaultAnswerClassifierPrompt.trim()
-                        ? systemPrompt.trim()
-                        : undefined,
-            };
-            await onSave(
-                { ...workflowConfigurations, voicemail_detection: voicemailConfig },
-                workflowName,
-            );
-            setSystemPrompt(voicemailConfig.system_prompt || defaultAnswerClassifierPrompt);
+            await onSave(patch);
+            setSystemPrompt(nextPrompt || defaultAnswerClassifierPrompt);
             setPromptEdited(false);
             toast.success(`Voicemail settings saved. ${PUBLISH_WORKFLOW_REMINDER}`);
         } catch (error) {
             console.error("Failed to save voicemail settings:", error);
+            toast.error(saveErrorMessage(error, "Failed to save voicemail settings"));
         } finally {
             setIsSaving(false);
         }
@@ -1403,13 +1524,12 @@ function AgentUuidSection({ workflowUuid }: { workflowUuid: string }) {
 /** The slice of editor state the sections read and write. */
 export type WorkflowSettingsState = Pick<
     ReturnType<typeof useWorkflowState>,
-    | "workflowConfigurations"
+    | "configurationState"
     | "defaultCallDispositions"
     | "defaultAnswerClassifierPrompt"
     | "textChatInactivityTimeoutConstraints"
     | "widgetTextDefaults"
     | "templateContextVariables"
-    | "dictionary"
     | "saveWorkflowConfigurations"
     | "saveTemplateContextVariables"
     | "saveDictionary"
@@ -1428,13 +1548,12 @@ export function WorkflowSettingsSections({
     workflowName,
     workflowUuid,
     hide = [],
-    workflowConfigurations,
+    configurationState,
     defaultCallDispositions,
     defaultAnswerClassifierPrompt,
     textChatInactivityTimeoutConstraints,
     widgetTextDefaults,
     templateContextVariables,
-    dictionary,
     saveWorkflowConfigurations,
     saveTemplateContextVariables,
     saveDictionary,
@@ -1449,10 +1568,7 @@ export function WorkflowSettingsSections({
     );
     const [activeSection, setActiveSection] = useState(navItems[0]?.id ?? "general");
     const show = (id: string) => !hide.includes(id);
-    const resolved = workflowConfigurations
-        ? resolveWorkflowConfigurations(workflowConfigurations)
-        : null;
-    const ready = resolved !== null;
+    const ready = configurationState !== null;
 
     // Intersection observer for the active nav link. The sections only exist
     // once the configurations have resolved, so observe from then.
@@ -1481,11 +1597,12 @@ export function WorkflowSettingsSections({
             <div className="flex gap-8">
                 {/* Sections */}
                 <div className="min-w-0 flex-1 space-y-8">
-                    {resolved && (
+                    {configurationState && (
                         <>
                             {show("general") && (
                                 <GeneralSection
-                                    workflowConfigurations={resolved}
+                                    key={sectionKey(configurationState, Object.values(GENERAL_LEAVES))}
+                                    configuration={configurationState}
                                     defaultCallDispositions={defaultCallDispositions}
                                     workflowName={workflowName}
                                     workflowId={workflowId}
@@ -1495,7 +1612,7 @@ export function WorkflowSettingsSections({
 
                             {show("models") && (
                                 <WorkflowModelConfiguration
-                                    workflowConfigurations={resolved}
+                                    workflowConfigurations={configurationState.effective}
                                     workflowName={workflowName}
                                     onSave={saveWorkflowConfigurations}
                                 />
@@ -1508,14 +1625,20 @@ export function WorkflowSettingsSections({
                                 />
                             )}
 
-                            {show("dictionary") && <DictionarySection dictionary={dictionary} onSave={saveDictionary} />}
-                            {show("prompt-caching") && <PromptCachingSection workflowConfigurations={resolved} onSave={value => saveWorkflowConfigurations(value, workflowName)} />}
+                            {show("dictionary") && (
+                                <DictionarySection
+                                    key={sectionKey(configurationState, [["dictionary"]])}
+                                    dictionary={configurationState.effective.dictionary ?? ""}
+                                    onSave={saveDictionary}
+                                />
+                            )}
+                            {show("prompt-caching") && <PromptCachingSection workflowConfigurations={configurationState.effective} onSave={saveWorkflowConfigurations} />}
 
                             {show("voicemail") && (
                                 <VoicemailSection
+                                    key={sectionKey(configurationState, [[VOICEMAIL_ROOT]])}
                                     defaultAnswerClassifierPrompt={defaultAnswerClassifierPrompt}
-                                    workflowConfigurations={resolved}
-                                    workflowName={workflowName}
+                                    configuration={configurationState}
                                     onSave={saveWorkflowConfigurations}
                                 />
                             )}
@@ -1574,13 +1697,13 @@ export function WorkflowSettingsSections({
             </div>
 
             {/* Dialogs for complex sections */}
-            {resolved && (
+            {configurationState && (
                 <EmbedDialog
                     open={isEmbedDialogOpen}
                     onOpenChange={setIsEmbedDialogOpen}
                     workflowId={workflowId}
                     workflowName={workflowName}
-                    workflowConfigurations={resolved}
+                    configuration={configurationState}
                     textChatInactivityTimeoutConstraints={textChatInactivityTimeoutConstraints}
                     widgetTextDefaults={widgetTextDefaults}
                     onSaveWorkflowConfigurations={saveWorkflowConfigurations}

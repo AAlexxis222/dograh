@@ -1,8 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { resolveWorkflowConfigurations } from "@/types/workflow-configurations";
-
 import { PromptCachingSection } from "./PromptCachingSection";
 
 const mocks = vi.hoisted(() => ({
@@ -18,7 +16,7 @@ beforeEach(() => {
 
 describe("prompt caching settings", () => {
     it("offers only an off-by-default switch and save button", () => {
-        render(<PromptCachingSection workflowConfigurations={resolveWorkflowConfigurations()} onSave={vi.fn()} />);
+        render(<PromptCachingSection workflowConfigurations={{}} onSave={vi.fn()} />);
         const toggle = screen.getByRole("switch", { name: "Optimize prompt caching" });
         expect(toggle.getAttribute("aria-checked")).toBe("false");
         expect((screen.getByRole("button", { name: "Save Prompt Settings" }) as HTMLButtonElement).disabled).toBe(true);
@@ -31,36 +29,37 @@ describe("prompt caching settings", () => {
         expect(screen.queryByRole("button", { name: "Compare on recent calls" })).toBeNull();
     });
 
-    it("saves the opt-in while preserving existing prompt configuration", async () => {
+    it("saves only the opt-in, and drops the retired caching switch", async () => {
         const save = vi.fn().mockResolvedValue(undefined);
-        render(<PromptCachingSection workflowConfigurations={resolveWorkflowConfigurations({
+        render(<PromptCachingSection workflowConfigurations={{
             prompt_variables: { mode: "inline", include_weekday: false, call_context_note: "Existing custom instructions" },
-            prompt_caching: { explicit: false },
-        })} onSave={save} />);
+        }} onSave={save} />);
         fireEvent.click(screen.getByRole("switch", { name: "Optimize prompt caching" }));
         await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save Prompt Settings" })); });
-        expect(save.mock.calls[0][0]).toMatchObject({ prompt_variables: { mode: "call_context", include_weekday: false, call_context_note: "Existing custom instructions" } });
-        expect(save.mock.calls[0][0]).not.toHaveProperty("prompt_caching");
+        expect(save).toHaveBeenCalledExactlyOnceWith({
+            set: [{ path: ["prompt_variables", "mode"], value: "call_context" }],
+            unset: [["prompt_caching"]],
+        });
     });
 
     it("turns optimization off using the same switch", async () => {
         const save = vi.fn().mockResolvedValue(undefined);
-        render(<PromptCachingSection workflowConfigurations={resolveWorkflowConfigurations({ prompt_variables: { mode: "call_context" } })} onSave={save} />);
+        render(<PromptCachingSection workflowConfigurations={{ prompt_variables: { mode: "call_context" } }} onSave={save} />);
         fireEvent.click(screen.getByRole("switch", { name: "Optimize prompt caching" }));
         await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save Prompt Settings" })); });
-        expect(save.mock.calls[0][0]).toMatchObject({ prompt_variables: { mode: "inline" } });
+        expect(save.mock.calls[0][0].set).toEqual([{ path: ["prompt_variables", "mode"], value: "inline" }]);
     });
 
     it("requires auth before changing settings", () => {
         mocks.auth = { loading: true, user: null };
-        render(<PromptCachingSection workflowConfigurations={resolveWorkflowConfigurations()} onSave={vi.fn()} />);
+        render(<PromptCachingSection workflowConfigurations={{}} onSave={vi.fn()} />);
         expect((screen.getByRole("switch", { name: "Optimize prompt caching" }) as HTMLButtonElement).disabled).toBe(true);
         expect((screen.getByRole("button", { name: "Save Prompt Settings" }) as HTMLButtonElement).disabled).toBe(true);
     });
 
     it("shows a save error and clears it on a successful retry", async () => {
         const save = vi.fn().mockRejectedValueOnce(new Error("Network failed")).mockResolvedValue(undefined);
-        render(<PromptCachingSection workflowConfigurations={resolveWorkflowConfigurations()} onSave={save} />);
+        render(<PromptCachingSection workflowConfigurations={{}} onSave={save} />);
         fireEvent.click(screen.getByRole("switch", { name: "Optimize prompt caching" }));
         await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save Prompt Settings" })); });
         expect(screen.getByRole("alert").textContent).toContain("Could not save prompt settings");

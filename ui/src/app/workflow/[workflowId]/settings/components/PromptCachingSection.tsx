@@ -9,11 +9,12 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useUnsavedChanges } from "@/context/UnsavedChangesContext";
 import { useAuth } from "@/lib/auth";
+import type { ConfigurationPatch } from "@/lib/workflowConfigurationLeaves";
 import type { WorkflowConfigurations } from "@/types/workflow-configurations";
 
 export function PromptCachingSection({ workflowConfigurations, onSave }: {
-    workflowConfigurations: WorkflowConfigurations;
-    onSave: (value: WorkflowConfigurations) => Promise<void>;
+    workflowConfigurations: Pick<WorkflowConfigurations, "prompt_variables">;
+    onSave: (patch: ConfigurationPatch) => Promise<void>;
 }) {
     const { user, loading: authLoading } = useAuth();
     const [enabled, setEnabled] = useState(workflowConfigurations.prompt_variables?.mode === "call_context");
@@ -26,15 +27,11 @@ export function PromptCachingSection({ workflowConfigurations, onSave }: {
         setSaving(true);
         setError(null);
         try {
-            const configurations: WorkflowConfigurations = {
-                ...workflowConfigurations,
-                prompt_variables: {
-                    ...workflowConfigurations.prompt_variables,
-                    mode: enabled ? "call_context" : "inline",
-                },
-            };
-            delete configurations.prompt_caching;
-            await onSave(configurations);
+            await onSave({
+                set: [{ path: ["prompt_variables", "mode"], value: enabled ? "call_context" : "inline" }],
+                // Retired switch: a workflow saved before may still store it.
+                unset: [["prompt_caching"]],
+            });
             toast.success("Prompt settings saved. Publish the agent to apply them to new calls.");
         } catch { setError("Could not save prompt settings"); }
         finally { setSaving(false); }

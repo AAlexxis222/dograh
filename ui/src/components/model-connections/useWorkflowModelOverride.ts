@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { WorkflowConfigurations } from "@/types/workflow-configurations";
+import type { ModelConfigurationOverride } from "@/client/types.gen";
+import type { ConfigurationPatch } from "@/lib/workflowConfigurationLeaves";
 
 import { cleanConfiguration, emptyConfiguration } from "./configuration";
 import type { ConfigurationSpec } from "./types";
 import { useModelConnections } from "./useModelConnections";
-import { customOverride, describeWorkflowModel, followOverride, isComplete, summarizeConfiguration, withOverride } from "./workflowModelOverride";
+import { customOverride, describeWorkflowModel, followOverride, isComplete, overridePatch, summarizeConfiguration, type WorkflowModelSettings } from "./workflowModelOverride";
 
 const SAVE_DELAY_MS = 400;
 
@@ -22,8 +23,8 @@ const SAVE_DELAY_MS = 400;
  */
 export function useWorkflowModelOverride({ workflowName, workflowConfigurations, onSave }: {
     workflowName: string;
-    workflowConfigurations: WorkflowConfigurations;
-    onSave: (configurations: WorkflowConfigurations, workflowName: string) => Promise<void>;
+    workflowConfigurations: WorkflowModelSettings;
+    onSave: (patch: ConfigurationPatch, workflowName?: string) => Promise<void>;
 }) {
     const connections = useModelConnections();
     const { catalog, configurations, defaultUuid } = connections;
@@ -36,16 +37,13 @@ export function useWorkflowModelOverride({ workflowName, workflowConfigurations,
     const [pending, setPending] = useState<ConfigurationSpec | null>(null);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const latest = useRef<{ configurations: WorkflowConfigurations; workflowName: string; spec: ConfigurationSpec | null }>({
-        configurations: workflowConfigurations, workflowName, spec: null,
-    });
+    const latest = useRef<{ workflowName: string; spec: ConfigurationSpec | null }>({ workflowName, spec: null });
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const queue = useRef<Promise<unknown>>(Promise.resolve());
     const mounted = useRef(true);
     // The preset the agent followed before custom settings were started, so
     // leaving them returns there.
     const origin = useRef<string | null>(null);
-    latest.current.configurations = workflowConfigurations;
     latest.current.workflowName = workflowName;
 
     const view: "existing" | "custom" = customizing || binding.kind === "custom" ? "custom" : "existing";
@@ -57,11 +55,11 @@ export function useWorkflowModelOverride({ workflowName, workflowConfigurations,
 
     // Saves are serialized so a later edit can never be overtaken by an
     // earlier request's response. Resolves to whether the save succeeded.
-    const persist = useCallback((next: WorkflowConfigurations): Promise<boolean> => {
+    const persist = useCallback((override: ModelConfigurationOverride): Promise<boolean> => {
         const run = async () => {
             if (mounted.current) { setSaving(true); setError(null); }
             try {
-                await onSave(next, latest.current.workflowName);
+                await onSave(overridePatch(override), latest.current.workflowName);
                 return true;
             } catch (cause) {
                 if (mounted.current) setError(cause instanceof Error ? cause.message : "Failed to save model settings");
@@ -81,7 +79,7 @@ export function useWorkflowModelOverride({ workflowName, workflowConfigurations,
         // An incomplete spec waits for the user; it is never sent.
         if (!spec || !catalog || !isComplete(spec)) return;
         latest.current.spec = null;
-        const ok = await persist(withOverride(latest.current.configurations, customOverride(cleanConfiguration(spec, catalog, connections.connections))));
+        const ok = await persist(customOverride(cleanConfiguration(spec, catalog, connections.connections)));
         // A failed edit stays waiting: it is shown with the error, counts as
         // unsaved, and is retried on the next change or on leaving.
         if (!ok && latest.current.spec === null) latest.current.spec = spec;
@@ -136,7 +134,7 @@ export function useWorkflowModelOverride({ workflowName, workflowConfigurations,
         setCustomizing(false);
         setError(null);
         if (binding.kind !== "custom") return;
-        await persist(withOverride(latest.current.configurations, followOverride(origin.current ?? binding.baseUuid)));
+        await persist(followOverride(origin.current ?? binding.baseUuid));
     }, [binding, clearWaiting, persist]);
 
     /** Follow a preset (null for the organization default), dropping custom settings. */
@@ -145,7 +143,7 @@ export function useWorkflowModelOverride({ workflowName, workflowConfigurations,
         setCustomizing(false);
         const followed = binding.kind === "existing" ? (binding.isDefault ? null : binding.base.uuid) : undefined;
         if (followed === uuid) return;
-        await persist(withOverride(latest.current.configurations, followOverride(uuid)));
+        await persist(followOverride(uuid));
     }, [binding, clearWaiting, persist]);
 
     const incomplete = configuration !== null && !isComplete(configuration);

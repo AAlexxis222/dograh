@@ -13,9 +13,9 @@ import { Button } from "@/components/ui/button";
 import { UnsavedChangesProvider, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
 import { useAuth } from "@/lib/auth";
 import logger from "@/lib/logger";
-import { type WorkflowConfigurations } from "@/types/workflow-configurations";
 
 import { useWorkflowState } from "../hooks/useWorkflowState";
+import { ConfigurationLoadError } from "./components/ConfigurationLoadError";
 import { WorkflowSettingsSections } from "./WorkflowSettingsSections";
 
 // ---------------------------------------------------------------------------
@@ -112,21 +112,11 @@ function WorkflowSettingsInner({
         [workflow],
     );
 
-    const initialWorkflowConfigurations = useMemo(
-        () => (
-            workflow.workflow_configurations
-                ? (workflow.workflow_configurations as WorkflowConfigurations)
-                : undefined
-        ),
-        [workflow],
-    );
-
     const state = useWorkflowState({
         initialWorkflowName: workflow.name,
         workflowId,
         initialFlow,
         initialTemplateContextVariables,
-        initialWorkflowConfigurations,
         user,
     });
     const workflowName = state.workflowName || workflow.name;
@@ -149,17 +139,19 @@ function WorkflowSettingsInner({
             </header>
 
             <PageShell className="max-w-5xl px-6">
+                {state.configurationLoadError && (
+                    <ConfigurationLoadError message={state.configurationLoadError} onRetry={state.reloadConfiguration} />
+                )}
                 <WorkflowSettingsSections
                     workflowId={workflowId}
                     workflowName={workflowName}
                     workflowUuid={workflow.workflow_uuid}
-                    workflowConfigurations={state.workflowConfigurations}
+                    configurationState={state.configurationState}
                     defaultCallDispositions={state.defaultCallDispositions}
                     defaultAnswerClassifierPrompt={state.defaultAnswerClassifierPrompt}
                     textChatInactivityTimeoutConstraints={state.textChatInactivityTimeoutConstraints}
                     widgetTextDefaults={state.widgetTextDefaults}
                     templateContextVariables={state.templateContextVariables}
-                    dictionary={state.dictionary}
                     saveWorkflowConfigurations={state.saveWorkflowConfigurations}
                     saveTemplateContextVariables={state.saveTemplateContextVariables}
                     saveDictionary={state.saveDictionary}

@@ -4,16 +4,17 @@ import { Brain } from "lucide-react";
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useUnsavedChanges } from "@/context/UnsavedChangesContext";
-import type { WorkflowConfigurations } from "@/types/workflow-configurations";
+import type { ConfigurationPatch } from "@/lib/workflowConfigurationLeaves";
 
 import { useWorkflowModelOverride } from "./useWorkflowModelOverride";
+import type { WorkflowModelSettings } from "./workflowModelOverride";
 import { WorkflowModelPicker } from "./WorkflowModelPicker";
 
 /** The settings-page card: the full editor on the workflow's override. */
 export function WorkflowModelConfiguration({ workflowConfigurations, workflowName, onSave }: {
-    workflowConfigurations: WorkflowConfigurations;
+    workflowConfigurations: WorkflowModelSettings;
     workflowName: string;
-    onSave: (configurations: WorkflowConfigurations, workflowName: string) => Promise<void>;
+    onSave: (patch: ConfigurationPatch, workflowName?: string) => Promise<void>;
 }) {
     const model = useWorkflowModelOverride({ workflowName, workflowConfigurations, onSave });
     // Edits the autosave cannot finish on its own would be lost on leaving.

@@ -2,12 +2,13 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UnsavedChangesProvider } from "@/context/UnsavedChangesContext";
-import { resolveWorkflowConfigurations, type WorkflowConfigurations } from "@/types/workflow-configurations";
+import { applyConfigurationPatch, type ConfigurationPatch, type SparseDocument } from "@/lib/workflowConfigurationLeaves";
 
 import { selectedMode, selectOption, selectOptions, servicePanel } from "./test-helpers";
 import type { ConfigurationSpec, ModelConnectionCatalog, NamedModelConfiguration, ProviderConnection } from "./types";
 import { useModelConnections } from "./useModelConnections";
 import { WorkflowModelConfiguration } from "./WorkflowModelConfiguration";
+import type { WorkflowModelSettings } from "./workflowModelOverride";
 
 vi.mock("./useModelConnections", () => ({ useModelConnections: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ useAuth: () => ({ user: { id: "user" }, loading: false }) }));
@@ -29,16 +30,20 @@ const configurations: NamedModelConfiguration[] = [
     { uuid: "Support", name: "Support", is_active: true, revision: 1, configuration: spec("model-b", "Bob") },
 ];
 
-type SaveHandler = (configurations: WorkflowConfigurations, workflowName: string) => Promise<void>;
+type SaveHandler = (patch: ConfigurationPatch, workflowName?: string) => Promise<void>;
 
-function renderCard(overrides: Parameters<typeof resolveWorkflowConfigurations>[0] = {}) {
+function renderCard(overrides: WorkflowModelSettings = {}) {
     const onSave = vi.fn<SaveHandler>(async () => undefined);
-    const card = (workflowConfigurations: WorkflowConfigurations) =>
+    const card = (workflowConfigurations: SparseDocument) =>
         <UnsavedChangesProvider><WorkflowModelConfiguration workflowName="Agent" onSave={onSave} workflowConfigurations={workflowConfigurations} /></UnsavedChangesProvider>;
-    const workflowConfigurations = resolveWorkflowConfigurations({ dictionary: "customer name", ...overrides });
+    const workflowConfigurations: SparseDocument = { dictionary: "customer name", ...overrides };
     const { rerender } = render(card(workflowConfigurations));
-    const saveAt = (index: number) => onSave.mock.calls[index] as [WorkflowConfigurations, string];
-    return { onSave, workflowConfigurations, saveAt, rerender: (next: WorkflowConfigurations) => rerender(card(next)) };
+    /** The document the workflow stores after the save, and the name sent with it. */
+    const saveAt = (index: number): [SparseDocument, string | undefined] => {
+        const [patch, name] = onSave.mock.calls[index];
+        return [applyConfigurationPatch(workflowConfigurations, patch), name];
+    };
+    return { onSave, saveAt, rerender: (next: SparseDocument) => rerender(card(next)) };
 }
 
 const tab = (name: string) => screen.getByRole("tab", { name });
@@ -77,6 +82,8 @@ describe("workflow model configuration", () => {
         const { onSave, saveAt } = renderCard({ model_overrides: { llm: { temperature: 0.4 } }, model_configuration_override: {} });
         selectOption("Configuration", "Support");
         await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+        // Nothing but the model settings travels: the rest of the document stays inherited.
+        expect(onSave.mock.calls[0][0].set.map(({ path }) => path)).toEqual([["model_configuration_override"]]);
         const [saved, name] = saveAt(0);
         expect(name).toBe("Agent");
         expect(saved.model_configuration_override).toEqual({ model_configuration_uuid: "Support" });
