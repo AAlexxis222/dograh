@@ -97,6 +97,38 @@ async def _capture_call_event(
         logger.exception(f"Background PostHog capture failed for '{event}'")
 
 
+async def _save_run_logs(
+    workflow_run_id: int,
+    in_memory_logs_buffer: InMemoryLogsBuffer,
+    integration_logs: dict[str, object],
+) -> None:
+    """Save the transcript and the integrations' logs of a finished call."""
+    logs_update: dict[str, object] = {}
+    if not in_memory_logs_buffer.is_empty:
+        try:
+            feedback_events = in_memory_logs_buffer.get_events()
+            logs_update["realtime_feedback_events"] = feedback_events
+            logger.debug(
+                f"Saved {len(feedback_events)} feedback events to workflow run logs"
+            )
+        except Exception as e:
+            logger.error(f"Error saving realtime feedback logs: {e}")
+    else:
+        logger.info("Logs buffer is empty, skipping save")
+
+    logs_update.update(integration_logs)
+
+    if logs_update:
+        try:
+            await db_client.update_workflow_run(
+                run_id=workflow_run_id,
+                logs=logs_update,
+            )
+        except Exception as e:
+            # The failed write's parameters hold the transcript.
+            logger.error(f"Error saving workflow run logs: {type(e).__name__}")
+
+
 def register_event_handlers(
     task: PipelineWorker,
     transport,
@@ -588,30 +620,7 @@ def register_event_handlers(
 
         # A write of its own: losing the transcript must not lose the completion
         # above, nor the uploads and the job below.
-        logs_update: dict[str, object] = {}
-        if not in_memory_logs_buffer.is_empty:
-            try:
-                feedback_events = in_memory_logs_buffer.get_events()
-                logs_update["realtime_feedback_events"] = feedback_events
-                logger.debug(
-                    f"Saved {len(feedback_events)} feedback events to workflow run logs"
-                )
-            except Exception as e:
-                logger.error(f"Error saving realtime feedback logs: {e}")
-        else:
-            logger.info("Logs buffer is empty, skipping save")
-
-        logs_update.update(integration_logs)
-
-        if logs_update:
-            try:
-                await db_client.update_workflow_run(
-                    run_id=workflow_run_id,
-                    logs=logs_update,
-                )
-            except Exception as e:
-                # The failed write's parameters hold the transcript.
-                logger.error(f"Error saving workflow run logs: {type(e).__name__}")
+        await _save_run_logs(workflow_run_id, in_memory_logs_buffer, integration_logs)
 
         # Upload artifacts straight from the in-memory buffers so nothing has
         # to cross a process/host boundary via temp files. Must complete
