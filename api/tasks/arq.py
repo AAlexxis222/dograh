@@ -3,7 +3,11 @@
 import ssl
 from urllib.parse import urlparse
 
-from api.constants import REDIS_URL, TEXT_CHAT_INACTIVITY_SWEEP_INTERVAL_MINUTES
+from api.constants import (
+    ENABLE_WORKFLOW_BUILDER,
+    REDIS_URL,
+    TEXT_CHAT_INACTIVITY_SWEEP_INTERVAL_MINUTES,
+)
 
 # Setup logging - this is now idempotent and safe to call multiple times
 from api.logging_config import setup_logging
@@ -123,7 +127,7 @@ class WorkerSettings:
     on_startup = startup
     on_shutdown = shutdown
     functions = [
-        func(process_builder_run, timeout=900),
+        *([func(process_builder_run, timeout=900)] if ENABLE_WORKFLOW_BUILDER else []),
         run_integrations_post_workflow_run,
         func(process_workflow_completion, timeout=300),
         sync_campaign_source,
@@ -134,7 +138,18 @@ class WorkerSettings:
         finalize_completed_text_chat,
     ]
     cron_jobs = [
-        cron(sweep_builder_runs, minute=set(range(60)), second=45, run_at_startup=True),
+        *(
+            [
+                cron(
+                    sweep_builder_runs,
+                    minute=set(range(60)),
+                    second=45,
+                    run_at_startup=True,
+                )
+            ]
+            if ENABLE_WORKFLOW_BUILDER
+            else []
+        ),
         cron(
             sweep_workflow_completions,
             minute=set(range(0, 60, 15)),

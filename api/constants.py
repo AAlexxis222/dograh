@@ -168,6 +168,11 @@ LOG_ROTATION_SIZE = os.getenv("LOG_ROTATION_SIZE", "100 MB")
 LOG_RETENTION = os.getenv("LOG_RETENTION", "7 days")
 LOG_COMPRESSION = os.getenv("LOG_COMPRESSION", "gz")
 ENABLE_TELEMETRY = os.getenv("ENABLE_TELEMETRY", "false").lower() == "true"
+# Dograh's chat builder, off in the fork (VOZ-SYNC-R11). The UI container reads
+# the same variable.
+ENABLE_WORKFLOW_BUILDER = (
+    os.getenv("ENABLE_WORKFLOW_BUILDER", "false").lower() == "true"
+)
 
 
 def _get_version() -> str:

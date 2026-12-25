@@ -15,7 +15,7 @@ from api.services.workflow.builder_runtime import execution
 
 
 @pytest.fixture(name="builder_execution")
-async def builder_execution(monkeypatch):
+async def builder_execution(monkeypatch, workflow_builder_enabled):
     rows, events, tasks, locked = {}, {}, [], set()
 
     def matches(row, scope):
