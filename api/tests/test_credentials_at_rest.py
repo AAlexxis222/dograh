@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.inspection import inspect
 
 from api.db import models as m
+from api.db.model_connection_client import ModelCatalogConflict, ModelCatalogNotFound
 from api.enums import UserConfigurationKey
 from api.services.security import credential_box
 from api.services.security.secret_surfaces import SURFACES
@@ -544,6 +545,166 @@ async def test_selected_org_values_are_plaintext_whatever_key_is_asked(
         await db_session.get_configuration_values(ctx["org"].id, list(documents))
         == documents
     )
+
+
+# --- reads and writes that leave the tokens closed (HANDLED in test_credentials_at_rest_guard.py) -----------------
+
+
+async def _named_configuration(db_session, org_id):
+    connection = await db_session.create_provider_connection(
+        org_id,
+        name="p",
+        provider="openai",
+        credentials={"api_key": CANARY},
+        connection_settings={},
+    )
+    selection = {"provider_connection_uuid": connection.uuid, "settings": {}}
+    return await db_session.create_named_model_configuration(
+        org_id,
+        name="n",
+        configuration={
+            "version": 3,
+            "mode": "pipeline",
+            **{role: selection for role in ("llm", "tts", "stt")},
+        },
+    )
+
+
+def _bound(uuid):
+    """A workflow configuration with every registered secret in it and a reference to a model configuration."""
+    return {
+        **DOCUMENTS[("workflow_definitions", "workflow_configurations", None)],
+        "model_configuration_override": {"model_configuration_uuid": str(uuid)},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holder", ["default", "workflow", "draft", "campaign"])
+async def test_a_reference_beside_encrypted_keys_blocks_archiving(
+    holder, master_key, ctx, db_session, async_session
+):
+    org, workflow = ctx["org"], ctx["workflow"]
+    named = await _named_configuration(db_session, org.id)
+    if holder == "default":
+        await db_session.set_default_named_model_configuration(org.id, named.uuid)
+    elif holder == "workflow":
+        workflow.workflow_configurations = _bound(named.uuid)
+    else:
+        definition = m.WorkflowDefinitionModel(
+            workflow_id=workflow.id,
+            status="draft" if holder == "draft" else "archived",
+            workflow_json={},
+            workflow_configurations=_bound(named.uuid),
+        )
+        async_session.add(definition)
+        await async_session.flush()
+    if holder == "campaign":
+        variant = {"workflow_id": workflow.id, "workflow_definition_id": definition.id}
+        async_session.add(
+            m.CampaignModel(
+                name="c",
+                organization_id=org.id,
+                workflow_id=workflow.id,
+                created_by=ctx["user"].id,
+                source_id="test",
+                state="paused",
+                orchestrator_metadata={
+                    "traffic_split": {"variants": [{**variant, "weight": 100}]}
+                },
+            )
+        )
+    await async_session.flush()
+    if holder != "default":
+        table, row = (
+            ("workflows", workflow)
+            if holder == "workflow"
+            else ("workflow_definitions", definition)
+        )
+        raw = await _raw(async_session, table, "workflow_configurations", row.id)
+        assert CANARY not in raw and TOKEN.search(raw), raw
+    reason = {"default": "default", "campaign": "campaign"}.get(holder, "active")
+    with pytest.raises(ModelCatalogConflict, match=reason):
+        await db_session.archive_named_model_configuration(org.id, named.uuid)
+
+
+@pytest.mark.asyncio
+async def test_activating_a_workflow_checks_the_reference_beside_encrypted_keys(
+    master_key, ctx, db_session, async_session
+):
+    org, workflow = ctx["org"], ctx["workflow"]
+    named = await _named_configuration(db_session, org.id)
+    await db_session.archive_named_model_configuration(org.id, named.uuid)
+    workflow.status = "archived"
+    definition = m.WorkflowDefinitionModel(
+        workflow_id=workflow.id,
+        status="draft",
+        workflow_json={},
+        workflow_configurations=_bound(named.uuid),
+    )
+    async_session.add(definition)
+    await async_session.flush()
+    raw = await _raw(
+        async_session, "workflow_definitions", "workflow_configurations", definition.id
+    )
+    assert CANARY not in raw and TOKEN.search(raw), raw
+
+    with pytest.raises(ModelCatalogNotFound):
+        await db_session.update_workflow_status(workflow.id, "active", org.id)
+    await db_session.restore_named_model_configuration(org.id, named.uuid)
+    active = await db_session.update_workflow_status(workflow.id, "active", org.id)
+    assert active.status == "active"
+
+
+@pytest.mark.asyncio
+async def test_renaming_a_recording_keeps_every_token_byte_for_byte(
+    master_key, ctx, db_session, async_session
+):
+    org, user = ctx["org"], ctx["user"]
+    # The alias is the id of the master key, so every token holds it: only "RECORDING_ID: <alias>" may change.
+    old, new = "k1", "renamed"
+    recording = m.WorkflowRecordingModel(
+        recording_id=old,
+        organization_id=org.id,
+        transcript="Hello",
+        storage_key="hello.wav",
+        storage_backend="s3",
+        created_by=user.id,
+    )
+
+    def graph(document, alias):
+        prompt = {"data": {"prompt": f"Play RECORDING_ID: {alias}"}}
+        return {**document, "nodes": [prompt, *document["nodes"]]}
+
+    rows = {}
+    for table, column in (
+        ("workflows", "workflow_definition"),
+        ("workflow_definitions", "workflow_json"),
+    ):
+        document = DOCUMENTS[(table, column, None)]
+        rows[table, column] = (
+            build_row(ctx, table, column, graph(document, old), None),
+            document,
+        )
+    async_session.add_all([recording, *(row for row, _document in rows.values())])
+    await async_session.flush()
+    before = {
+        place: await _raw(async_session, *place, row.id)
+        for place, (row, _document) in rows.items()
+    }
+
+    assert await db_session.update_recording_id(recording.id, new, org.id)
+
+    for place, (row, document) in rows.items():
+        raw = await _raw(async_session, *place, row.id)
+        tokens = [match.group() for match in TOKEN.finditer(before[place])]
+        assert tokens and all(old in token for token in tokens)
+        assert [match.group() for match in TOKEN.finditer(raw)] == tokens
+        assert CANARY not in raw
+        assert raw == before[place].replace(
+            f"RECORDING_ID: {old}", f"RECORDING_ID: {new}"
+        )
+        loaded = await _reload(async_session, row)
+        assert getattr(loaded, place[1]) == graph(document, new)
 
 
 # --- no key, unreadable tokens, inbound routing -------------------------------------------------------------------
