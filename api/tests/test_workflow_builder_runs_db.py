@@ -2,6 +2,7 @@
 
 import asyncio
 from importlib import import_module
+from secrets import token_hex
 from uuid import uuid4
 
 import pytest
@@ -9,6 +10,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import Column, Integer, MetaData, Table, text
+from sqlalchemy.exc import NoResultFound
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from api.db.builder_run_client import BuilderRunClient
@@ -165,13 +167,58 @@ async def test_atomic_receipts_prevent_duplicate_create_and_replayed_update(run_
     replay = await run_client.update_tool(
         first.tool_uuid, 1, name="First edit", operation_id=edit
     )
-    assert replay.name == "First edit"
+    # Not applied again: the replay is the tool as it is now.
+    assert replay.name == "Later edit"
     # Read directly without eager-loading the intentionally minimal users fixture.
     async with run_client.async_session() as session:
         current = await session.get(ToolModel, first.id)
         assert current.name == "Later edit"
     with pytest.raises(ValueError):
         await run_client.get_tool_mutation_receipt(id, 2)
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_keeps_no_header_and_the_replay_reads_the_tool_again(
+    run_client,
+):
+    header, later = token_hex(12), token_hex(12)
+
+    def definition(value):
+        return {"type": "http_api", "config": {"headers": {"X-Key": value}}}
+
+    create, edit = str(uuid4()), str(uuid4())
+    tool = await run_client.create_tool(
+        1, 3, "CRM", definition(header), operation_id=create
+    )
+    await run_client.update_tool(
+        tool.tool_uuid, 1, definition=definition(header), operation_id=edit
+    )
+    async with run_client.engine.connect() as connection:
+        receipts = await connection.scalars(
+            text("SELECT row_to_json(r)::text FROM tool_mutation_receipts r")
+        )
+        stored = receipts.all()
+    assert len(stored) == 2
+    assert not [receipt for receipt in stored if header in receipt]
+
+    await run_client.update_tool(tool.tool_uuid, 1, definition=definition(later))
+    for operation in (create, edit):
+        replay = await run_client.get_tool_mutation_receipt(operation, 1)
+        assert replay.id == tool.id and replay.tool_uuid == tool.tool_uuid
+        assert replay.definition == definition(later)
+    assert await run_client.get_tool_mutation_receipt(str(uuid4()), 1) is None
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_whose_tool_is_gone_is_an_error_not_a_new_operation(run_client):
+    operation = str(uuid4())
+    args = (1, 3, "CRM", {"type": "calculator"})
+    await run_client.create_tool(*args, operation_id=operation)
+    async with run_client.engine.begin() as connection:
+        await connection.execute(text("DELETE FROM tools"))
+    with pytest.raises(NoResultFound):
+        await run_client.create_tool(*args, operation_id=operation)
+    assert await run_client.get_tools_for_organization(1) == []
 
 
 @pytest.mark.asyncio

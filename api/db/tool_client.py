@@ -25,28 +25,18 @@ async def _mutation_receipt(session, operation_id, organization_id):
         return None
     if receipt.organization_id != organization_id:
         raise ValueError("Operation belongs to another organization")
-    values = dict(receipt.result)
-    for key in ("created_at", "updated_at"):
-        if values.get(key):
-            values[key] = datetime.fromisoformat(values[key])
-    return ToolModel(**values)
+    return await session.get_one(ToolModel, receipt.result["id"])
 
 
 def _save_receipt(session, operation_id, tool):
+    """Names the tool and copies nothing of it: its definition holds headers in clear once loaded."""
     if operation_id is None:
         return
-    result = {
-        column.name: getattr(tool, column.name)
-        for column in ToolModel.__table__.columns
-    }
-    for key in ("created_at", "updated_at"):
-        if result.get(key):
-            result[key] = result[key].isoformat()
     session.add(
         ToolMutationReceiptModel(
             operation_id=operation_id,
             organization_id=tool.organization_id,
-            result=result,
+            result={"id": tool.id},
         )
     )
 
@@ -55,7 +45,7 @@ class ToolClient(BaseDBClient):
     """Client for managing tools (organization-scoped, UUID-referenced)."""
 
     async def get_tool_mutation_receipt(self, operation_id: str, organization_id: int):
-        """Return an already committed result before rechecking external references."""
+        """The tool, as it is now, of an operation already committed; read before rechecking external references."""
         async with self.async_session() as session:
             return await _mutation_receipt(session, operation_id, organization_id)
 
