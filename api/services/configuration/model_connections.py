@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import HTTPException
+from loguru import logger
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
@@ -719,7 +720,8 @@ async def hydrate_model_configuration_snapshot(
     A connection that moved since the run was prepared raises ``SecretDestinationChanged``: its key of today was typed
     for another destination than the pinned one (VOZ-N0-42). *checked_sections* names the sections whose keys the
     caller sends (None: all; ``llm`` includes its fallbacks). A change to the connection of any other section does not
-    refuse the run, and a moved one comes back without its secrets, so that they cannot be sent."""
+    refuse the run: if it moved, or no longer has the pinned key, the section comes back without its secrets, so that
+    they cannot be sent."""
     if snapshot.get("version") != 3 or snapshot.get("mode") not in {
         "pipeline",
         "realtime",
@@ -737,16 +739,12 @@ async def hydrate_model_configuration_snapshot(
                 organization_id, uuid, active_only=False
             )
         row = connections[uuid]
-        runtime_provider = _schema(role, row.provider).model_fields["provider"].default
-        if runtime_provider != selection["provider"]:
+        fields = _schema(role, row.provider).model_fields
+        if fields["provider"].default != selection["provider"]:
             raise _invalid("Prepared provider does not match connection")
         checked = checked_sections is None or role in checked_sections
-        secrets = [
-            field
-            for field in SECRET_LEAF_NAMES
-            if field in _schema(role, row.provider).model_fields
-            and row.credentials.get(field)
-        ]
+        secret_fields = [field for field in SECRET_LEAF_NAMES if field in fields]
+        secrets = [field for field in secret_fields if row.credentials.get(field)]
         moved = not _same_connection_destination(
             role,
             row.provider,
@@ -759,6 +757,7 @@ async def hydrate_model_configuration_snapshot(
                 secrets[0],
                 hint="start a new run: this one keeps the destination it was prepared with",
             )
+        lost_because = "it moved" if moved and secrets else None
         credentials = deepcopy(row.credentials)
         index = selection.get("api_key_index")
         if index is not None:
@@ -768,6 +767,9 @@ async def hydrate_model_configuration_snapshot(
                 credentials["api_key"] = keys[index]
             elif checked:
                 raise _invalid("Prepared credential selection is unavailable")
+            else:
+                lost_because = lost_because or "its pinned key is gone"
+                credentials["api_key"] = "unavailable"  # lets it build; blanked below
         service = _build_service(
             role,
             selection["provider"],
@@ -775,7 +777,15 @@ async def hydrate_model_configuration_snapshot(
             selection["connection_settings"],
             selection["settings"],
         )
-        return service.model_copy(update=dict.fromkeys(secrets)) if moved else service
+        if lost_because is None:
+            return service
+        logger.warning(
+            "Section {} of a prepared run goes without its secrets: provider_connections:{} changed ({})",
+            role,
+            row.uuid,
+            lost_because,
+        )
+        return service.model_copy(update=dict.fromkeys(secret_fields))
 
     for role, selection in snapshot.get("services", {}).items():
         services[role] = await hydrate_selection(role, selection)

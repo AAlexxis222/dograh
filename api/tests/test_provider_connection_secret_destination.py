@@ -329,9 +329,54 @@ async def test_an_llm_only_caller_is_not_refused_for_a_shorter_stt_key_pool(cata
     run, rows = await _pinned_byok_run(catalog, stt_keys=["stt-a", "stt-b"])
     run.model_configuration_snapshot["services"]["stt"]["api_key_index"] = 1
     rows.stt.credentials = {"api_key": "stt-c"}
-    assert (await _hydrate(run, ("llm",))).llm.api_key == "llm-key"
+    hydrated = await _hydrate(run, ("llm",))
+    assert hydrated.llm.api_key == "llm-key"
+    assert hydrated.stt.get_all_api_keys() == []
     with pytest.raises(HTTPException, match="credential selection is unavailable"):
         await _hydrate(run, None)
+
+
+async def test_an_llm_only_caller_is_not_refused_for_a_realtime_key_that_is_gone(
+    catalog,
+):
+    llm, realtime = connection("openai", keys="llm-key"), connection("google")
+    catalog(llm)
+    catalog(realtime)
+    configuration = {
+        "version": 3,
+        "mode": "realtime",
+        "llm": {"provider_connection_uuid": llm.uuid, "settings": {}},
+        "realtime": {"provider_connection_uuid": realtime.uuid, "settings": {}},
+    }
+    resolved = await service.resolve_inline_model_configuration(1, configuration)
+    run = SimpleNamespace(model_configuration_snapshot=resolved.snapshot)
+    # The edit accepts it: the account's TTS and STT sign in with ``credentials``, its realtime service cannot.
+    realtime.credentials = {"credentials": OWN}
+    hydrated = await _hydrate(run, ("llm",))
+    assert hydrated.llm.api_key == "llm-key"
+    assert hydrated.realtime.get_all_api_keys() == []
+    with pytest.raises(HTTPException, match="credential selection is unavailable"):
+        await _hydrate(run, None)
+
+
+async def test_an_unchecked_section_that_loses_its_secrets_is_logged_by_name(catalog):
+    run, rows = await _pinned_byok_run(catalog)
+    lines: list[str] = []
+    sink = logger.add(
+        lambda message: lines.append(str(message)),
+        format="{message}",
+        level="WARNING",
+    )
+    try:
+        await _hydrate(run, ("llm",))
+        assert lines == []
+        _move(rows.stt)
+        await _hydrate(run, ("llm",))
+    finally:
+        logger.remove(sink)
+    [line] = lines
+    assert f"provider_connections:{rows.stt.uuid}" in line and "stt" in line
+    assert OWN not in line and "attacker.example" not in line
 
 
 @pytest.mark.parametrize("moved", ["llm", "fallback"])
