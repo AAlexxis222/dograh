@@ -43,7 +43,9 @@ async def get_effective_ai_model_configuration_for_run(
     all): only those refuse a connection that moved since the run was pinned.
 
     A run that predates pinning (historical QA, old text-chat sessions) falls
-    back to resolving its definition's configuration.
+    back to resolving its definition's configuration. The catalog binding is
+    read from the definition whatever ``workflow_configurations`` says: a
+    document frozen before the catalog does not hold it.
     """
     from api.services.configuration.ai_model_configuration import (
         get_effective_ai_model_configuration_for_workflow,
@@ -57,8 +59,8 @@ async def get_effective_ai_model_configuration_for_run(
         return await hydrate_model_configuration_snapshot(
             organization_id, snapshot, checked_sections=checked_sections
         )
-    if workflow_configurations is None:
-        definition = getattr(workflow_run, "definition", None)
+    definition = getattr(workflow_run, "definition", None)
+    if definition is not None:
         stored = getattr(definition, "workflow_configurations", None) or {}
         workflow_configurations = {
             WORKFLOW_MODEL_CONFIGURATION_OVERRIDE_KEY: get_workflow_model_override(

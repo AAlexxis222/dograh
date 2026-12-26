@@ -98,6 +98,29 @@ async def test_resolve_pins_api_over_workflow_once_and_reuses_the_pin(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "document",
+    [
+        None,
+        {"max_call_duration": 60},
+        {"model_configuration_override": {"llm": {"settings": {"temperature": 0.9}}}},
+    ],
+    ids=["no_document", "frozen_without_the_binding", "another_binding"],
+)
+async def test_an_unpinned_run_uses_its_definitions_binding_whatever_the_document(
+    catalog, run_state, document
+):
+    catalog(connection("openai"), default=True)
+    run_state.definition.workflow_configurations = {
+        "model_configuration_override": {"llm": {"settings": {"temperature": 0.77}}}
+    }
+    effective = await service.get_effective_ai_model_configuration_for_run(
+        organization_id=1, workflow_run=run_state, workflow_configurations=document
+    )
+    assert effective.llm.temperature == 0.77
+
+
+@pytest.mark.asyncio
 async def test_concurrent_resolution_executes_whatever_was_stored_first(
     catalog, run_state
 ):
