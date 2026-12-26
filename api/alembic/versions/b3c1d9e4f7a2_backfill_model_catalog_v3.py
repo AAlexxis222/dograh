@@ -665,6 +665,30 @@ def _opened_v2_value(row):
     return value
 
 
+def _organization_default(catalog, row, mode, sections):
+    """Register the default of an organization; a URL with a secret in its own document stops the upgrade."""
+    try:
+        return catalog.configuration(mode, sections, "Organization default")
+    except UrlWithSecret as exc:
+        raise _Abort(
+            "connection_url_carries_a_secret",
+            f"organization_configurations:{row.id}:value",
+            f"the {exc} of organization {row.organization_id} has user info, a query or a fragment, "
+            "and the catalog stores connection URLs in clear",
+            "save that URL without them in the release that still runs (a token belongs in the "
+            "key of the service), then run the upgrade again",
+        ) from None
+
+
+def _why_it_inherits(row, exc):
+    if isinstance(exc, UrlWithSecret):
+        return (
+            f"connection_url_carries_a_secret ({exc} of workflow {row.workflow_id}, "
+            f"organization {row.organization_id})"
+        )
+    return str(exc)
+
+
 def _withdraw_refused_workflows(convertible, refused):
     """Take the refused workflows out of convertible; return why each of their rows inherits.
 
@@ -721,19 +745,10 @@ def migrate(connection):
         catalogs[row.organization_id] = catalog
         try:
             mode, sections = sections_from_v2(_opened_v2_value(row))
-            defaults[row.organization_id] = catalog.configuration(
-                mode, sections, "Organization default"
+            defaults[row.organization_id] = _organization_default(
+                catalog, row, mode, sections
             )
             organization_services[row.organization_id] = (mode, sections)
-        except UrlWithSecret as exc:
-            raise _Abort(
-                "connection_url_carries_a_secret",
-                f"organization_configurations:{row.id}:value",
-                f"the {exc} of organization {row.organization_id} has user info, a query or a fragment, "
-                "and the catalog stores connection URLs in clear",
-                "save that URL without them in the release that still runs (a token belongs in the "
-                "key of the service), then run the upgrade again",
-            ) from None
         except Unconvertible as exc:
             summary["organizations_without_default"].append(
                 (row.organization_id, str(exc))
@@ -764,14 +779,8 @@ def migrate(connection):
                 organization_services.get(row.organization_id),
             )
         except Unconvertible as exc:
-            reason = str(exc)
-            if isinstance(exc, UrlWithSecret):
-                reason = (
-                    f"connection_url_carries_a_secret ({reason} of workflow "
-                    f"{row.workflow_id}, organization {row.organization_id})"
-                )
             refused.setdefault((row.kind, row.workflow_id), []).append(
-                (row.kind, row.row_id, reason)
+                (row.kind, row.row_id, _why_it_inherits(row, exc))
             )
             continue
         if services:
