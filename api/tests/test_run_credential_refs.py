@@ -19,6 +19,7 @@ from api.services.configuration.cascade import (
 )
 from api.services.configuration.credential_refs import (
     REDACTED,
+    CredentialRedacted,
     CredentialRefUnresolved,
     CredentialValueRefused,
     credential_ref,
@@ -211,6 +212,43 @@ def test_a_live_secret_the_definition_lost_still_fails_closed(gone):
         run_config_with_credentials(run)
 
     assert f"effective_configurations:{gone}." in raised.value.where
+
+
+def _run_redacting(*roots: str) -> SimpleNamespace:
+    """A historic run whose definition no longer held the secrets under *roots* when references replaced values."""
+    document = _secrets_document()
+    held = {key: value for key, value in document.items() if key not in roots}
+    return SimpleNamespace(
+        id=9,
+        definition_id=42,
+        effective_configurations=to_credential_refs(document, held, 42),
+        definition=SimpleNamespace(workflow_configurations=held),
+    )
+
+
+def test_a_redacted_leaf_of_a_retired_model_key_does_not_break_the_run():
+    run = _run_redacting("model_overrides", "model_configuration_v2_override")
+    assert run.effective_configurations["model_overrides"]["llm"]["api_key"] == REDACTED
+
+    resolved = run_config_with_credentials(run)
+
+    assert REDACTED not in json.dumps(resolved)
+    assert resolved["model_overrides"]["llm"] == {"provider": "openai"}
+    assert resolved["model_configuration_v2_override"]["byok"] == {
+        "stt": {},
+        "fallbacks": [{"provider": "a"}],
+    }
+    live = _secrets_document()
+    for key in ("voicemail_detection", "service_tuning"):
+        assert resolved[key] == live[key]
+
+
+@pytest.mark.parametrize("live", ["voicemail_detection", "service_tuning"])
+def test_a_redacted_live_secret_still_fails_closed(live):
+    with pytest.raises(CredentialRedacted) as raised:
+        run_config_with_credentials(_run_redacting("model_overrides", live))
+
+    assert f"effective_configurations:{live}." in raised.value.where
 
 
 def test_only_the_retired_model_keys_hold_a_secret_the_cascade_passes_through():
