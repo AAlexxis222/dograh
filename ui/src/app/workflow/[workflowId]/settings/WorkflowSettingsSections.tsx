@@ -58,7 +58,7 @@ import {
     normalizeCallDispositions,
     validateCallDispositionRows,
 } from "./components/CallDispositionEditor";
-import { GENERAL_LEAVES, generalPatch, hasGeneralEdits, isUserTurnStopTimeoutValid, UnsavedChangesHint, useAgentName, UserTurnStopTimeoutField } from "./components/generalEdits";
+import { EmptyNameError, GENERAL_LEAVES, generalPatch, hasGeneralEdits, isUserTurnStopTimeoutValid, UnsavedChangesHint, useAgentName, UserTurnStopTimeoutField } from "./components/generalEdits";
 import { PromptCachingSection } from "./components/PromptCachingSection";
 import { classifierPromptToStore, VOICEMAIL_ROOT, voicemailPatch } from "./components/voicemailLeaves";
 
@@ -259,7 +259,7 @@ function GeneralSection({
 }) {
     const { externalPbxIntegrationsEnabled } = useOrgConfig();
     const { effective, base } = configuration;
-    const { name, editedName, setName, followCurrentName } = useAgentName(workflowName);
+    const { name, editedName, isNameValid, setName, followCurrentName } = useAgentName(workflowName);
     const [ambientNoiseConfig, setAmbientNoiseConfig] = useState<AmbientNoiseConfiguration>(
         effective.ambient_noise_configuration,
     );
@@ -323,7 +323,7 @@ function GeneralSection({
         () => validateCallDispositionRows(callDispositionRows).isValid,
         [callDispositionRows],
     );
-    const fieldsValid = [callDispositionsValid, userTurnStopTimeoutValid].every(Boolean);
+    const fieldsValid = [isNameValid, callDispositionsValid, userTurnStopTimeoutValid].every(Boolean);
 
     const patch = generalPatch(configuration, externalPbxIntegrationsEnabled, {
         ambientEnabled: ambientNoiseConfig.enabled,
@@ -460,6 +460,7 @@ function GeneralSection({
                         onChange={(e) => setName(e.target.value)}
                         placeholder="Enter Agent name"
                     />
+                    <EmptyNameError isNameValid={isNameValid} />
                 </div>
 
                 <Separator />

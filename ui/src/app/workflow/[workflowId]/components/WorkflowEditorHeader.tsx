@@ -29,6 +29,7 @@ import { useSidebar } from "@/components/ui/sidebar";
 import { useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
 import { copyTextToClipboard } from "@/lib/clipboard";
 
+import { EMPTY_NAME_ERROR } from "../settings/components/generalEdits";
 import { PublishWorkflowPopover } from "./PublishWorkflowPopover";
 
 interface WorkflowEditorHeaderProps {
@@ -177,7 +178,7 @@ export const WorkflowEditorHeader = ({
         if (rename.kind !== "editing") return;
         const trimmed = rename.draft.trim();
         if (trimmed.length === 0) {
-            setRename({ ...rename, error: "Name cannot be empty" });
+            setRename({ ...rename, error: EMPTY_NAME_ERROR });
             return;
         }
         if (trimmed === workflowName) {

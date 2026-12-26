@@ -91,6 +91,13 @@ export type GeneralForm = Record<keyof typeof GENERAL_LEAVES, unknown>;
 // when edited here.
 const EXTERNAL_PBX_KEYS = ["externalPbxFieldMappings", "externalPbxLeadHeaders"];
 
+/** Why a rename is refused, in the header and in this form. */
+export const EMPTY_NAME_ERROR = "Name cannot be empty";
+
+export function EmptyNameError({ isNameValid }: { isNameValid: boolean }) {
+    return isNameValid ? null : <p className="text-xs text-destructive" role="alert">{EMPTY_NAME_ERROR}</p>;
+}
+
 /**
  * The agent name in the form. It follows the current one until the user types
  * another: a rename made in the editor's header shows in the field, and a save,
@@ -101,6 +108,7 @@ export function useAgentName(workflowName: string) {
     return {
         name: edited ?? workflowName,
         editedName: edited ?? undefined,
+        isNameValid: edited === null || edited.trim() !== "",
         setName: (name: string) => setEdited(name === workflowName ? null : name),
         followCurrentName: () => setEdited(null),
     };
