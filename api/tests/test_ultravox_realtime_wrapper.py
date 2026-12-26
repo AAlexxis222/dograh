@@ -14,9 +14,17 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection
-from websockets.exceptions import ConnectionClosedError, InvalidURI
+from websockets.datastructures import Headers
+from websockets.exceptions import (
+    ConnectionClosedError,
+    InvalidStatus,
+    InvalidURI,
+    SecurityError,
+)
 from websockets.frames import Close
+from websockets.http11 import Response
 
+from api.errors.failure import describe_exception, extract_http_status
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import UltravoxRealtimeLLMConfiguration
 from api.services.pipecat.realtime.ultravox_realtime import (
@@ -110,18 +118,51 @@ async def test_initial_context_connects_without_replay():
     assert service._connect_call.await_args.kwargs["agent_speaks_first"] is True
 
 
+def _refused_url(join_url):
+    return InvalidURI(join_url, "refused")
+
+
+def _refused_handshake(join_url):
+    # Web servers commonly name the path they refuse in the body.
+    body = f"Cannot GET {join_url.removeprefix('wss://voice.ultravox.test')}"
+    return InvalidStatus(Response(403, "Forbidden", Headers(), body.encode()))
+
+
+def _refused_redirect(join_url):
+    error = SecurityError(f"cannot follow redirect to non-secure URI {join_url}")
+    error.__cause__ = _refused_handshake(join_url)
+    return error
+
+
+def _everything_an_exception_can_tell(exc):
+    """The text, attributes and server response of ``exc`` and of each exception it links to."""
+    pending, told = [exc], []
+    while pending:
+        link = pending.pop()
+        if link is not None:
+            told += [describe_exception(link), repr(link), repr(vars(link))]
+            pending += [link.__cause__, link.__context__]
+    return "\n".join(told)
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("refused", [False, True])
-async def test_the_join_url_of_a_call_is_never_reported(refused):
+@pytest.mark.parametrize(
+    ("refusal", "status"),
+    [
+        (None, None),
+        (_refused_url, None),
+        (_refused_handshake, 403),
+        (_refused_redirect, None),
+    ],
+)
+async def test_the_join_url_of_a_call_is_never_reported(refusal, status):
     # The URL is the only credential of the call: whoever has it can join.
     path = secrets.token_hex(16)
     join_url = f"wss://voice.ultravox.test/calls/{path}"
     service = _make_service()
     service._start_one_shot_call = AsyncMock(return_value=join_url)
     service.create_task = lambda task: task.close()
-    connect = AsyncMock(
-        side_effect=InvalidURI(join_url, "refused") if refused else None
-    )
+    connect = AsyncMock(side_effect=refusal(join_url) if refusal else None)
     lines: list[str] = []
     sink = logger.add(lines.append, level="TRACE", format="{message}")
     try:
@@ -136,9 +177,13 @@ async def test_the_join_url_of_a_call_is_never_reported(refused):
     connect.assert_awaited_once_with(join_url)
     assert any("voice.ultravox.test" in line for line in lines)
     assert not [line for line in lines if path in line]
-    errors = [args.args[0] for args in service.push_error.await_args_list]
-    assert len(errors) == refused
-    assert not [error for error in errors if path in error]
+    errors = [call.args for call in service.push_error.await_args_list]
+    assert len(errors) == (refusal is not None)
+    for message, exception in errors:
+        assert path not in message
+        assert path not in _everything_an_exception_can_tell(exception)
+        # What classifies the failure stays.
+        assert extract_http_status(exception) == status
 
 
 @pytest.mark.asyncio
