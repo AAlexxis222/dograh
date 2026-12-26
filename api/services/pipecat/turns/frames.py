@@ -1,6 +1,6 @@
 """Frames private to the hybrid turn processors."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pipecat.frames.frames import (
     DataFrame,
@@ -13,9 +13,9 @@ from pipecat.frames.frames import (
 class TranscriptionReplaceFrame(DataFrame, UninterruptibleFrame):
     """The STT rewrote a transcript the absorber already promoted.
 
-    Handled by ``HybridUserAggregator``: the pending user aggregation is replaced by
-    ``text`` instead of being appended to (spec §6.1.1 branch 2, D-11). Not a
-    ``TranscriptionFrame`` on purpose — the stock aggregator would concatenate it.
+    Handled by ``HybridUserAggregator``: what the pending user aggregation holds of that STT
+    turn is replaced by ``text`` instead of being appended to (spec §6.1.1 branch 2, D-11).
+    Not a ``TranscriptionFrame`` on purpose — the stock aggregator would concatenate it.
 
     Uninterruptible because the interim it corrects is already in the aggregation: an
     interruption empties the processing queue of everything else (``FrameQueue.reset``),
@@ -27,13 +27,21 @@ class TranscriptionReplaceFrame(DataFrame, UninterruptibleFrame):
     user_id: str
     timestamp: str
     finalized: bool = True
+    stt_turn: int = field(kw_only=True)  # only the text of this turn is replaced
 
     def __str__(self):
         return f"{self.name}(user: {self.user_id}, text: [{self.text}])"
 
 
 @dataclass
-class HeldTranscriptionFrame(TranscriptionFrame, UninterruptibleFrame):
+class SttTurnTranscriptionFrame(TranscriptionFrame):
+    """Text that a later ``TranscriptionReplaceFrame`` of the same STT turn may replace."""
+
+    stt_turn: int = field(kw_only=True)
+
+
+@dataclass
+class HeldTranscriptionFrame(SttTurnTranscriptionFrame, UninterruptibleFrame):
     """A final the absorber held back and is now releasing (D-13).
 
     Uninterruptible because the local turn start that releases it makes the aggregator
@@ -49,7 +57,7 @@ class HeldTranscriptionFrame(TranscriptionFrame, UninterruptibleFrame):
 
 
 @dataclass
-class PromotedTranscriptionFrame(TranscriptionFrame, UninterruptibleFrame):
+class PromotedTranscriptionFrame(SttTurnTranscriptionFrame, UninterruptibleFrame):
     """The last interim, promoted on the local VAD stop (``finalized=False``).
 
     Uninterruptible for the same reason as ``HeldTranscriptionFrame``: the absorber books

@@ -36,6 +36,7 @@ pause mid-sentence, either loses the tail or opens a ghost turn.
 import asyncio
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import count
 
 from loguru import logger
 
@@ -70,6 +71,8 @@ from pipecat.utils.time import time_now_iso8601
 
 @dataclass
 class FluxTurn:
+    # Names the turn on its frames, so that a replace takes away only its own text.
+    number: int = field(default_factory=count().__next__, init=False)
     last_interim: str | None = None
     # Longest interim text of this Flux turn, the reference a late interim must extend.
     high_water: str | None = None
@@ -152,6 +155,7 @@ class TurnSignalAbsorberProcessor(FrameProcessor):
                 src.user_id if src else "",
                 time_now_iso8601(),
                 finalized=False,
+                stt_turn=turn.number,
             ),
             FrameDirection.DOWNSTREAM,
         )
@@ -215,6 +219,7 @@ class TurnSignalAbsorberProcessor(FrameProcessor):
             language=frame.language,
             result=frame.result,
             finalized=frame.finalized,
+            stt_turn=turn.number,
         )
         if self._hold_s == 0:
             await self._release_held_as_message(held, direction, turn)
@@ -310,7 +315,11 @@ class TurnSignalAbsorberProcessor(FrameProcessor):
             # D-11: the promoted text is still pending in the open local turn.
             await self._forward(
                 TranscriptionReplaceFrame(
-                    frame.text, frame.user_id, frame.timestamp, finalized=False
+                    frame.text,
+                    frame.user_id,
+                    frame.timestamp,
+                    finalized=False,
+                    stt_turn=turn.number,
                 ),
                 FrameDirection.DOWNSTREAM,
             )
@@ -395,7 +404,9 @@ class TurnSignalAbsorberProcessor(FrameProcessor):
             # replace it, never concatenate.
             self.stats["rewrite_replaced"] += 1
             await self._forward(
-                TranscriptionReplaceFrame(text, frame.user_id, frame.timestamp),
+                TranscriptionReplaceFrame(
+                    text, frame.user_id, frame.timestamp, stt_turn=turn.number
+                ),
                 direction,
             )
             turn.emitted = text
