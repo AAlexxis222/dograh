@@ -13,7 +13,8 @@ override or partial model_overrides get a named configuration of their own
 model_configuration_override binding. Rows without inline settings get no
 binding, which the application reads as "inherit the organization default". The
 workflows row of an archived workflow and the historical definitions no campaign
-pins are left untouched.
+pins are left untouched; the output counts those that hold settings of their own,
+by workflow, because a run still open on one now inherits the organization default.
 
 The conversion is a frozen copy of the application's V2 compile and
 credential split at this revision, operating on raw JSON, so the migration
@@ -55,6 +56,7 @@ import json
 import os
 import re
 import uuid
+from collections import Counter
 from urllib.parse import urlsplit
 
 import sqlalchemy as sa
@@ -147,7 +149,8 @@ _REQUIRED = {"pipeline": ("llm", "stt", "tts"), "realtime": ("llm", "realtime")}
 
 # The draft and the published version of every workflow, archived ones included: campaigns and inbound calls run them
 # without a look at the status. Also every version a campaign pins, a completed one too: it can be redialled with the
-# same split. No run reads the workflows row, so there the archived ones are skipped.
+# same split. Those are in_use; the other versions are read only to count them. No run reads the workflows row, so there
+# the archived ones are skipped.
 _LEGACY_ROWS_SQL = """
 SELECT w.organization_id,
        w.id AS workflow_id,
@@ -155,7 +158,8 @@ SELECT w.organization_id,
        'workflows' AS kind,
        w.id AS row_id,
        w.workflow_configurations::text AS configuration,
-       true AS on_its_own
+       true AS on_its_own,
+       true AS in_use
 FROM workflows w
 WHERE w.status <> 'archived'
   AND jsonb_exists_any(COALESCE(w.workflow_configurations, '{}')::jsonb,
@@ -167,19 +171,19 @@ SELECT w.organization_id,
        'workflow_definitions',
        d.id,
        d.workflow_configurations::text,
-       d.status = 'archived'
+       d.status = 'archived',
+       (d.status = 'draft'
+        OR (d.status = 'published' AND d.is_current)
+        OR (w.organization_id, to_jsonb(d.id)) IN (
+            SELECT c.organization_id, pins.definition_id
+            FROM campaigns c
+            CROSS JOIN LATERAL jsonb_path_query(
+                c.orchestrator_metadata::jsonb,
+                '$.traffic_split.variants[*].workflow_definition_id'
+            ) AS pins(definition_id)))
 FROM workflow_definitions d
 JOIN workflows w ON w.id = d.workflow_id
-WHERE (d.status = 'draft'
-       OR (d.status = 'published' AND d.is_current)
-       OR (w.organization_id, to_jsonb(d.id)) IN (
-           SELECT c.organization_id, pins.definition_id
-           FROM campaigns c
-           CROSS JOIN LATERAL jsonb_path_query(
-               c.orchestrator_metadata::jsonb,
-               '$.traffic_split.variants[*].workflow_definition_id'
-           ) AS pins(definition_id)))
-  AND jsonb_exists_any(COALESCE(d.workflow_configurations, '{}')::jsonb,
+WHERE jsonb_exists_any(COALESCE(d.workflow_configurations, '{}')::jsonb,
                        ARRAY[:full_key, :partial_key])
 ORDER BY 1, 2, 4, 5
 """
@@ -773,6 +777,7 @@ def migrate(connection):
         "inherited": [],
         "organizations_without_default": [],
         "workflows_without_v2": [],
+        "archived_unconverted": [],
     }
     configured = {
         row.organization_id
@@ -817,14 +822,20 @@ def migrate(connection):
     ).all()
     convertible, refused = {}, {}
     without_v2 = {}  # An ordered set: a workflow has several rows.
+    archived_unconverted = Counter()  # By workflow.
     for row in legacy_rows:
         configuration = _as_object(row.configuration)
         if configuration is None or configuration.get(BINDING_KEY) is not None:
             continue
-        if row.organization_id not in organizations_with_v2 and (
+        has_settings = bool(
             configuration.get(FULL_OVERRIDE_KEY)
             or configuration.get(PARTIAL_OVERRIDE_KEY)
-        ):
+        )
+        if not row.in_use:
+            if has_settings:
+                archived_unconverted[row.workflow_id] += 1
+            continue
+        if row.organization_id not in organizations_with_v2 and has_settings:
             without_v2[row.organization_id, row.workflow_id] = None
         if row.organization_id not in catalogs:
             continue
@@ -843,6 +854,7 @@ def migrate(connection):
                 (row, configuration, *services)
             )
     summary["workflows_without_v2"] = list(without_v2)
+    summary["archived_unconverted"] = list(archived_unconverted.items())
     summary["inherited"] += _withdraw_refused_workflows(convertible, refused)
     for row, configuration, mode, sections in (
         found for rows in convertible.values() for found in rows
@@ -921,6 +933,11 @@ def upgrade() -> None:
         print(
             f"  workflow {workflow_id} keeps its inline settings unconverted: "
             f"organization {organization_id} has no {V2_KEY} row"
+        )
+    for workflow_id, versions in summary["archived_unconverted"]:
+        print(
+            f"  workflow {workflow_id} has {versions} archived version(s) that no campaign pins, with settings of "
+            "their own left unconverted: a run still open on one inherits the organization default"
         )
 
 
