@@ -1350,11 +1350,13 @@ def create_stt_service(
 def _dialogue_plan(plan, model: str):
     """The part of an ElevenLabs plan a Text-to-Dialogue model can take.
 
-    The ``tts.elevenlabs`` row describes the text-to-speech service: the two
-    constructor arguments of its own and any setting Dialogue does not declare
-    are dropped and logged, so none of them lands in ``extra``.
+    The ``tts.elevenlabs`` row describes the text-to-speech service: of its
+    constructor arguments Dialogue takes only ``reconnect_on_error``. The others
+    and any setting Dialogue does not declare are dropped and logged, so none of
+    them lands in ``extra``.
     """
-    dropped_ctor = plan.ctor.keys() & {"auto_mode", "enable_ssml_parsing"}
+    row = SPECS[("tts", "elevenlabs")]
+    dropped_ctor = plan.ctor.keys() & (row.ctor_allowed - {"reconnect_on_error"})
     accepted = ElevenLabsDialogueTTSSettings.__dataclass_fields__.keys() - {"extra"}
     for section, names in (
         ("ctor", dropped_ctor),
@@ -1389,12 +1391,7 @@ def _warn_dropped_flux_tts(plan) -> None:
 
 def _elevenlabs_tts_ctor(plan) -> dict:
     """The constructor arguments of ElevenLabs TTS that a run can tune."""
-    ctor = {"reconnect_on_error": plan.ctor.get("reconnect_on_error", False)}
-    if "auto_mode" in plan.ctor:
-        ctor["auto_mode"] = plan.ctor["auto_mode"]
-    if "enable_ssml_parsing" in plan.ctor:
-        ctor["enable_ssml_parsing"] = plan.ctor["enable_ssml_parsing"]
-    return ctor
+    return {"reconnect_on_error": False, **_tts_provider_ctor(plan)}
 
 
 def _cartesia_tts_settings(
