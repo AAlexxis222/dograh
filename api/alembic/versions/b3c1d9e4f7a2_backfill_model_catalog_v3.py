@@ -721,8 +721,10 @@ def _organization_default(catalog, row, mode, sections):
             f"organization_configurations:{row.id}:value",
             f"the {exc} of organization {row.organization_id} has user info, a query or a fragment, "
             "and the catalog stores connection URLs in clear",
-            "save that URL without them in the release that still runs (a token belongs in the "
-            "key of the service), then run the upgrade again",
+            "save that URL without them in the previous release (a token belongs in the key of the service), "
+            "then run the upgrade again. The earlier revisions of this upgrade are already committed, so "
+            "that release starts only with RUN_MIGRATIONS_ON_START=false in the environment of its api "
+            "container, or on the dump taken before the upgrade once it is restored",
         ) from None
 
 
