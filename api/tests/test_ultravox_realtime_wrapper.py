@@ -1,8 +1,10 @@
 import json
+import secrets
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, call, patch
 
 import pytest
+from loguru import logger
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import (
@@ -12,7 +14,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection
-from websockets.exceptions import ConnectionClosedError
+from websockets.exceptions import ConnectionClosedError, InvalidURI
 from websockets.frames import Close
 
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
@@ -106,6 +108,37 @@ async def test_initial_context_connects_without_replay():
     service._connect_call.assert_awaited_once()
     assert service._connect_call.await_args.kwargs["greeting_text"] is None
     assert service._connect_call.await_args.kwargs["agent_speaks_first"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [False, True])
+async def test_the_join_url_of_a_call_is_never_reported(refused):
+    # The URL is the only credential of the call: whoever has it can join.
+    path = secrets.token_hex(16)
+    join_url = f"wss://voice.ultravox.test/calls/{path}"
+    service = _make_service()
+    service._start_one_shot_call = AsyncMock(return_value=join_url)
+    service.create_task = lambda task: task.close()
+    connect = AsyncMock(
+        side_effect=InvalidURI(join_url, "refused") if refused else None
+    )
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="TRACE", format="{message}")
+    try:
+        with patch(
+            "api.services.pipecat.realtime.ultravox_realtime.websocket_client.connect",
+            connect,
+        ):
+            await service._connect_call(greeting_text=None, agent_speaks_first=True)
+    finally:
+        logger.remove(sink)
+
+    connect.assert_awaited_once_with(join_url)
+    assert any("voice.ultravox.test" in line for line in lines)
+    assert not [line for line in lines if path in line]
+    errors = [args.args[0] for args in service.push_error.await_args_list]
+    assert len(errors) == refused
+    assert not [error for error in errors if path in error]
 
 
 @pytest.mark.asyncio
