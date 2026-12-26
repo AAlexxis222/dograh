@@ -68,7 +68,7 @@ For one run, all selected Dograh services must share a service key. You can keep
 
 Create and edit configurations in **Models**. For a variation, duplicate a named configuration there and select it in your workflow. Override individual fields such as temperature or voice through the API trigger for a single run.
 
-If an existing workflow has custom model settings, they remain in use until you explicitly select and save a named configuration or the organization default. Workflow settings show that existing override without offering individual field editing.
+If an existing workflow still has custom model settings saved before named configurations existed, they are no longer used: its calls run on the organization default until you choose a named configuration or switch to **Custom**. Workflow settings show a notice on such a workflow.
 
 A named selection follows edits to that configuration for future runs. A run that has already started keeps its saved settings and credential selection.
 
