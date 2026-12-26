@@ -323,6 +323,7 @@ function GeneralSection({
         () => validateCallDispositionRows(callDispositionRows).isValid,
         [callDispositionRows],
     );
+    const fieldsValid = [callDispositionsValid, userTurnStopTimeoutValid].every(Boolean);
 
     const patch = generalPatch(configuration, externalPbxIntegrationsEnabled, {
         ambientEnabled: ambientNoiseConfig.enabled,
@@ -969,9 +970,9 @@ function GeneralSection({
                     onClick={handleSave}
                     disabled={
                         isSaving
+                        || isUploadingAudio
                         || !isDirty
-                        || !callDispositionsValid
-                        || !userTurnStopTimeoutValid
+                        || !fieldsValid
                         || (externalPbxIntegrationsEnabled && !externalPbxSettingsValid)
                     }
                 >
