@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode, urlparse, urlunparse
 
 import aiohttp
+from azure.cognitiveservices.speech import PropertyId, SpeechConfig
 from fastapi import HTTPException
 from loguru import logger
 
@@ -124,15 +125,15 @@ from api.services.security.egress_guard import EgressTarget, ServiceHostUnresolv
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameProcessorSetup
 from pipecat.services.assemblyai.stt import (
-    AssemblyAISTTService,
-    AssemblyAISTTSettings,
-    is_u3_pro_model,
+    AssemblyAISTTService as BaseAssemblyAISTTService,
 )
+from pipecat.services.assemblyai.stt import AssemblyAISTTSettings, is_u3_pro_model
 from pipecat.services.aws.llm import AWSBedrockLLMService, AWSBedrockLLMSettings
 from pipecat.services.azure.llm import AzureLLMService as BaseAzureLLMService
 from pipecat.services.azure.llm import AzureLLMSettings
 from pipecat.services.azure.realtime.llm import AzureRealtimeLLMSettings
-from pipecat.services.azure.stt import AzureSTTService, AzureSTTSettings
+from pipecat.services.azure.stt import AzureSTTService as BaseAzureSTTService
+from pipecat.services.azure.stt import AzureSTTSettings
 from pipecat.services.azure.tts import AzureTTSService, AzureTTSSettings
 from pipecat.services.camb.tts import CambTTSService, CambTTSSettings
 from pipecat.services.cartesia.stt import CartesiaSTTService, CartesiaSTTSettings
@@ -196,7 +197,9 @@ from pipecat.services.openai._constants import OPENAI_SAMPLE_RATE
 from pipecat.services.openai.base_llm import OpenAILLMSettings
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMSettings
 from pipecat.services.openai.stt import (
-    OpenAIRealtimeSTTService,
+    OpenAIRealtimeSTTService as BaseOpenAIRealtimeSTTService,
+)
+from pipecat.services.openai.stt import (
     OpenAIRealtimeSTTSettings,
     OpenAISTTService,
     OpenAISTTSettings,
@@ -209,7 +212,8 @@ from pipecat.services.openrouter.llm import OpenRouterLLMSettings
 from pipecat.services.rime.tts import RimeTTSService, RimeTTSSettings
 from pipecat.services.sarvam.llm import SarvamLLMService as BaseSarvamLLMService
 from pipecat.services.sarvam.llm import SarvamLLMSettings
-from pipecat.services.sarvam.stt import SarvamSTTService, SarvamSTTSettings
+from pipecat.services.sarvam.stt import SarvamSTTService as BaseSarvamSTTService
+from pipecat.services.sarvam.stt import SarvamSTTSettings
 from pipecat.services.sarvam.tts import SarvamTTSService, SarvamTTSSettings
 from pipecat.services.smallest.stt import SmallestSTTService, SmallestSTTSettings
 from pipecat.services.smallest.tts import SmallestTTSService, SmallestTTSSettings
@@ -414,6 +418,73 @@ class SarvamLLMService(OpenAISpokenToolCallMixin, BaseSarvamLLMService):
 
 class SpeachesLLMService(OpenAISpokenToolCallMixin, BaseSpeachesLLMService):
     """Speaches streaming service with spoken-tool recovery."""
+
+
+class _ReconnectToUnsetMixin:
+    """For an STT whose live update cannot say that a setting goes back to unset.
+
+    The provider keeps the last value for as long as the connection lasts, so
+    unsetting one of these opens a new connection.
+    """
+
+    _unset_by_reconnecting: frozenset[str]
+
+    async def _update_settings(self, delta: STTSettings) -> dict[str, Any]:
+        changed = await super()._update_settings(delta)
+        if any(
+            getattr(self._settings, name) is None
+            for name in changed.keys() & self._unset_by_reconnecting
+        ):
+            await self._disconnect()
+            await self._connect()
+        return changed
+
+
+class AssemblyAISTTService(_ReconnectToUnsetMixin, BaseAssemblyAISTTService):
+    _unset_by_reconnecting = frozenset({"agent_context"})
+
+
+class OpenAIRealtimeSTTService(_ReconnectToUnsetMixin, BaseOpenAIRealtimeSTTService):
+    _unset_by_reconnecting = frozenset({"delay", "noise_reduction", "prompt"})
+
+
+class SarvamSTTService(_ReconnectToUnsetMixin, BaseSarvamSTTService):
+    _unset_by_reconnecting = frozenset({"high_vad_sensitivity"})
+
+
+class AzureSTTService(BaseAzureSTTService):
+    """Azure STT that connects without a setting that went back to unset.
+
+    Pipecat writes each setting into the SDK config it connects with and skips
+    a None, so the config would keep the value from before.
+    """
+
+    def _apply_profanity(self) -> None:
+        self._forget_unset(
+            self._settings.profanity, PropertyId.SpeechServiceResponse_ProfanityOption
+        )
+        super()._apply_profanity()
+
+    def _apply_segmentation_silence_timeout(self) -> None:
+        self._forget_unset(
+            self._settings.segmentation_silence_timeout_ms,
+            PropertyId.Speech_SegmentationSilenceTimeoutMs,
+        )
+        super()._apply_segmentation_silence_timeout()
+
+    def _forget_unset(self, value: Any, written_as: PropertyId) -> None:
+        """Build the config again, without ``written_as``, when ``value`` is unset."""
+        old = self._speech_config
+        if value is not None or not old.get_property(written_as):
+            return
+        # The SDK can overwrite a property but not remove it.
+        self._speech_config = SpeechConfig(
+            subscription=old.subscription_key,
+            region=old.region,
+            speech_recognition_language=old.speech_recognition_language,
+        )
+        super()._apply_profanity()
+        super()._apply_segmentation_silence_timeout()
 
 
 class DograhGoogleLLMService(
