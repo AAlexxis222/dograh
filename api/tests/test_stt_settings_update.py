@@ -422,6 +422,22 @@ def test_a_transfer_leaves_an_untuned_agent_the_settings_of_an_untuned_call(
     assert set(never_tuned) <= {"turn_detection_mode"}, "add a value to _TUNED_VALUES"
 
 
+def test_asking_for_an_update_twice_gives_the_same_one():
+    config = registry.DeepgramSTTConfiguration(
+        api_key="test-key", model="flux-general-multi"
+    )
+    stt = service_factory.create_stt_service(
+        SimpleNamespace(stt=config),
+        SimpleNamespace(transport_in_sample_rate=16000),
+        tuning={"stt": {"deepgram": {"settings": {"eot_threshold": 0.9}}}},
+    )
+    first, second = (
+        service_factory.get_stt_settings_update(stt, config, config) for _ in range(2)
+    )
+    assert first.eot_threshold == 0.7
+    assert second.given_fields() == first.given_fields()
+
+
 @pytest.mark.asyncio
 async def test_ink_2_reconnects_only_when_a_tuned_setting_changes():
     config = registry.CartesiaSTTConfiguration(
