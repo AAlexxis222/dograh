@@ -65,6 +65,12 @@ from api.services.pipecat.agent_runtime_factory import AgentRuntimeFactory
             {"language": "pt"},
         ),
         (
+            "OpenAISTTConfiguration",
+            "OpenAISTTService",
+            {"language": "pt"},
+            {"language": "pt"},
+        ),
+        (
             "HuggingFaceSTTConfiguration",
             "HuggingFaceSTTService",
             {"return_timestamps": True},

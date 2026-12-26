@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from loguru import logger
 from pipecat.services.settings import NOT_GIVEN
 
+from api.services.configuration.registry import OpenAISTTConfiguration
 from api.services.pipecat.service_factory import (
     create_realtime_llm_service,
     create_stt_service,
@@ -378,6 +379,19 @@ def test_openai_segmented_stt_sends_the_configured_language():
     # The service seeds ``Language.EN`` (openai/stt.py:120), so without this a
     # Spanish call was transcribed as English.
     assert _openai_segmented_stt("es").language == "es"
+
+
+@pytest.mark.parametrize("api", ["segments", "realtime"])
+def test_openai_stt_transcribes_in_the_language_of_a_saved_configuration(api):
+    # The tests above hand the factory a stand-in; the saved model is what
+    # decides whether a language set in the form exists at all.
+    config = OpenAISTTConfiguration(api_key="test-key", language="pt")
+    service = create_stt_service(
+        SimpleNamespace(stt=config),
+        audio_config(),
+        tuning={"stt": {"openai": {"options": {"api": api}}}},
+    )
+    assert service._settings.language == "pt"
 
 
 def test_control_openai_segmented_stt_without_language_is_unchanged():
