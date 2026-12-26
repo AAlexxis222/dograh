@@ -9,10 +9,10 @@ A run's configuration is read through two seams. ``cascade.run_config_without_cr
 ``WorkflowRunClient.get_workflow_run_config_without_credentials`` hand out the document as stored, references
 included, for readers that need no credential (timeouts, PBX field mappings): a reference that no longer resolves
 cannot break them. ``cascade.run_config_with_credentials`` resolves every credential against the pinned definition and
-fails closed (VOZ-AC-B0-28 shape): ``CredentialRefUnresolved`` on a reference that no longer resolves (one under a
-retired model key, which a save drops and nothing reads, is left out instead),
-``CredentialRedacted`` on a ``REDACTED`` leaf, rather than handing a provider a placeholder. A plain value (a run
-frozen before the redaction migration) passes through until the contraction.
+fails closed (VOZ-AC-B0-28 shape): ``CredentialRefUnresolved`` on a reference that no longer resolves,
+``CredentialRedacted`` on a ``REDACTED`` leaf, rather than handing a provider a placeholder. Either one under a retired
+model key, which a save drops and nothing reads, is left out instead. A plain value (a run frozen before the redaction
+migration) passes through until the contraction.
 
 ``check_no_credential_values`` is the invariant of a new run snapshot (``CredentialValueRefused``): run creation
 enforces it, and the store repeats it for a creator that bypasses run creation.
@@ -165,11 +165,10 @@ def resolve_credential_refs(
     """Copy of ``frozen`` with every reference replaced by the pinned definition's value at the same path.
 
     ``pinned`` returns that definition's document and is called only when a reference is present, so a run without
-    one never touches its definition. Plain values are returned as they are; a ``REDACTED`` leaf raises, the value
-    it stood for is gone.
+    one never touches its definition. Plain values are returned as they are.
 
-    A reference that does not resolve raises, except under ``unread_roots``, the root keys whose secrets no reader
-    uses: there the leaf is left out."""
+    A ``REDACTED`` leaf, whose value is gone, and a reference that does not resolve raise, except under
+    ``unread_roots``, the root keys whose secrets no reader uses: there the leaf is left out."""
     resolved = copy.deepcopy(frozen)
     if not isinstance(resolved, dict):
         return resolved
@@ -177,7 +176,10 @@ def resolve_credential_refs(
     for path, container, key, value in _live_secret_leaves(resolved):
         where = f"workflow_runs:{run_id}:effective_configurations:{'.'.join(map(str, path))}"
         if value == REDACTED:
-            raise CredentialRedacted(where)
+            if path[0] not in unread_roots:
+                raise CredentialRedacted(where)
+            del container[key]
+            continue
         match = _REF.fullmatch(value) if isinstance(value, str) else None
         if match is None:
             continue
