@@ -33,7 +33,9 @@ from pipecat.utils.types import assert_given
 class DograhOpenAIResponsesLLMService(OpenAIResponsesHttpLLMService):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        # pipecat's own table of thinking defaults never decides; the matrix does.
+        # The override below decides on every request. Only pipecat's own hook
+        # reads this flag: it keeps pipecat's table off should the hook be
+        # renamed again and the override stop applying.
         self._settings.use_provider_thinking_default = True
         self._response_text = ""
         self._pending_node_transition_function_calls: list[FunctionCallFromLLM] = []
