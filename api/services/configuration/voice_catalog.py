@@ -13,7 +13,12 @@ from api.services.configuration.voice_catalog_adapters import (
     VoiceQuery,
     create_voice_catalog,
 )
-from api.services.security.egress_guard import EgressTarget, check_service_url
+from api.services.security.egress_guard import (
+    EgressBlocked,
+    EgressTarget,
+    RefusalKind,
+    check_service_url,
+)
 
 
 def _listing_failed(name: str) -> HTTPException:
@@ -71,7 +76,9 @@ async def get_connection_voices(
             target = await asyncio.to_thread(
                 check_service_url, catalog.url, field="base_url"
             )
-    except ValueError:
+    except ValueError as exc:
+        if isinstance(exc, EgressBlocked) and exc.kind is RefusalKind.UNRESOLVED:
+            raise _listing_failed(name) from None
         raise HTTPException(
             status_code=400, detail=f"Invalid {name} connection base URL"
         ) from None
