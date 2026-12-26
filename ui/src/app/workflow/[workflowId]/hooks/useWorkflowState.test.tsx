@@ -200,16 +200,38 @@ describe("useWorkflowState configuration provenance", () => {
         expect(result.current.configurationLoadError).toBeNull();
     });
 
-    it("rejects when the re-read after a successful PUT fails", async () => {
+    it.each([
+        ["layers", mocks.getEffective, () => Promise.resolve({ error: { detail: "boom" } })],
+        ["organization defaults", mocks.getOrgDefaults, () => Promise.resolve({ error: { detail: "boom" } })],
+        ["network", mocks.getEffective, () => Promise.reject(new Error("offline"))],
+    ])("rejects when the re-read after a successful PUT fails (%s), keeps the forms open and builds the next save on what landed", async (_part, request, failure) => {
         const { result } = renderState();
         await waitFor(() => expect(result.current.configurationState).not.toBeNull());
-        mocks.getEffective.mockResolvedValueOnce({ error: { detail: "boom" } });
+        request.mockImplementationOnce(failure);
         await act(() => expect(result.current.saveWorkflowConfigurations(
             { set: [{ path: ["max_call_duration"], value: 900 }], unset: [] },
         )).rejects.toThrow(/reloading/));
         expect(mocks.updateWorkflow).toHaveBeenCalledTimes(1);
+        expect(result.current.configurationState?.own).toEqual({ dictionary: "mine" });
+        expect(result.current.configurationLoadError).toBeNull();
+        await act(() => result.current.saveDictionary("net metering"));
+        expect(mocks.updateWorkflow.mock.lastCall![0].body.workflow_configurations)
+            .toEqual({ dictionary: "net metering", max_call_duration: 900 });
+    });
+
+    it("says why the settings are closed when a reload was asked for and the re-read of a save fails", async () => {
+        const { result } = renderState();
+        await waitFor(() => expect(result.current.configurationState).not.toBeNull());
+        let answer: (value: unknown) => void = () => {};
+        mocks.updateWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+        let saved: Promise<void> = Promise.resolve();
+        await act(async () => { saved = result.current.saveDictionary("net metering"); });
+        mocks.getEffective.mockReturnValueOnce(new Promise(() => {}));
+        act(() => { void result.current.reloadConfiguration(); });
+        mocks.getEffective.mockResolvedValueOnce({ error: { detail: "boom" } });
+        await act(async () => { answer({ data: {} }); await expect(saved).rejects.toThrow(/reloading/); });
         expect(result.current.configurationState).toBeNull();
-        expect(result.current.configurationLoadError).not.toBeNull();
+        expect(result.current.configurationLoadError).toBe("boom");
     });
 
     it("leaves own untouched when the PUT fails and does not block the next save", async () => {

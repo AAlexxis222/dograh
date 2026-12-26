@@ -11,6 +11,7 @@ import { EditorSetup, type EditorView } from "./EditorSetup";
 // parts of other features replaced.
 const mocks = vi.hoisted(() => ({
     update: vi.fn(),
+    getEffective: vi.fn(),
     specs: { specs: [] as never[], bySpecName: new Map<string, never>(), loading: true },
     layers: {
         effective: {
@@ -23,7 +24,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@/client", async (original) => ({
     ...(await original<object>()),
-    getWorkflowEffectiveConfigurationApiV1WorkflowWorkflowIdConfigurationEffectiveGet: vi.fn(async () => ({ data: mocks.layers })),
+    getWorkflowEffectiveConfigurationApiV1WorkflowWorkflowIdConfigurationEffectiveGet: mocks.getEffective,
     getWorkflowConfigurationEffectiveDefaultsApiV1OrganizationsWorkflowConfigurationEffectiveDefaultsGet: vi.fn(async () => ({
         data: { default_call_dispositions: [], text_chat_inactivity_timeout_constraints: null, widget_text_defaults: null },
     })),
@@ -73,6 +74,7 @@ const lastSave = () => mocks.update.mock.calls.at(-1)?.[0].body;
 beforeEach(() => {
     useWorkflowStore.getState().clearStore();
     mocks.update.mockReset().mockResolvedValue({ data: {} });
+    mocks.getEffective.mockReset().mockResolvedValue({ data: mocks.layers });
 });
 afterEach(cleanup);
 
@@ -126,6 +128,18 @@ it("cannot save General with a turn stop timeout the API refuses", async () => {
         fireEvent.change(screen.getByLabelText("User Turn Stop Timeout (seconds)"), { target: { value: seconds } });
         expect(saveButton.disabled).toBe(disabled);
     }
+});
+
+it("keeps what was typed in another section when the re-read after a General save fails", async () => {
+    await open("settings", "Agent Name", true);
+    const words = () => screen.getByPlaceholderText(/^Enter words/) as HTMLTextAreaElement;
+    fireEvent.change(words(), { target: { value: "net metering" } });
+    await click(screen.getByLabelText("Use Ambient Noise"));
+    mocks.getEffective.mockResolvedValueOnce({ error: { detail: "boom" } });
+    await click(screen.getByText("Save General Settings"));
+    expect(words().value).toBe("net metering");
+    await click(screen.getByText("Save Dictionary"));
+    expect(lastSave().workflow_configurations).toEqual({ ambient_noise_configuration: { enabled: true }, dictionary: "net metering" });
 });
 
 it("takes no edits in General while it saves, since the save re-seeds the form", async () => {
