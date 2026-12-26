@@ -15,6 +15,7 @@ from api.db.models import (
     CampaignModel,
     OrganizationConfigurationModel,
     WorkflowDefinitionModel,
+    WorkflowModel,
 )
 from api.schemas.model_connections import CONNECTION_FIELDS
 from api.services.configuration.registry import REGISTRY
@@ -46,7 +47,7 @@ def _v2(**sections):
     }
 
 
-def _row(kind, row_id, configurations, workflow_id=WORKFLOW):
+def _row(kind, row_id, configurations, workflow_id=WORKFLOW, archived=False):
     return SimpleNamespace(
         organization_id=ORGANIZATION,
         workflow_id=workflow_id,
@@ -54,6 +55,7 @@ def _row(kind, row_id, configurations, workflow_id=WORKFLOW):
         kind=kind,
         row_id=row_id,
         configuration=json.dumps(configurations),
+        on_its_own=archived or kind == "workflows",
     )
 
 
@@ -213,6 +215,45 @@ def test_a_discarded_draft_on_the_workflows_row_does_not_unbind_the_published_de
     assert connection.models_of("workflows", WORKFLOW) is None
     assert f"workflows {WORKFLOW} " in output and reason in output
     assert f"workflow_definitions {PUBLISHED} " not in output
+
+
+@pytest.mark.parametrize("refused", ["archived", "published"])
+def test_a_pinned_archived_version_and_the_live_ones_convert_apart(
+    monkeypatch, capsys, refused
+):
+    converts, cannot = {"model": "gpt-4.1-mini"}, {"base_url": OTHER_HOST}
+    archived, live = (cannot, converts) if refused == "archived" else (converts, cannot)
+    connection = _Connection(
+        _v2(),
+        _row(
+            "workflow_definitions",
+            60,
+            {"model_overrides": {"llm": archived}},
+            archived=True,
+        ),
+        _row(
+            "workflow_definitions",
+            61,
+            {"model_overrides": {"llm": converts}},
+            archived=True,
+        ),
+        _definition(PUBLISHED, llm=live),
+        _definition(DRAFT, llm=converts),
+    )
+
+    output = _upgrade(monkeypatch, capsys, connection)
+
+    bound = {
+        row_id
+        for row_id in (60, 61, PUBLISHED, DRAFT)
+        if connection.models_of("workflow_definitions", row_id)
+    }
+    named = 60 if refused == "archived" else PUBLISHED
+    assert bound == ({61, PUBLISHED, DRAFT} if refused == "archived" else {60, 61})
+    assert (
+        f"workflow_definitions {named} inherits the organization default: "
+        "override_moves_organization_secret" in output
+    )
 
 
 def test_a_refused_definition_withdraws_its_siblings_and_not_the_workflows_row(
@@ -472,11 +513,11 @@ def test_it_knows_the_connection_fields_each_provider_requires():
     }
 
 
-# --- Archived versions a campaign pins, on real SQL ------------------------------------------------------------------
+# --- Every version a campaign can still run, on real SQL ------------------------------------------------------------------
 
 
 class _Pinned:
-    """An organization with two archived versions of one workflow that keep an inline override, and its campaigns."""
+    """An organization with one workflow whose versions keep an inline override, and its campaigns."""
 
     def __init__(self, session, context):
         self.session, self.context = session, context
@@ -520,11 +561,15 @@ class _Pinned:
         return "model_configuration_override" in version.workflow_configurations
 
 
-def _split(*definition_ids):
+def _split(*definition_ids, workflow_id=None):
     return {
         "traffic_split": {
             "variants": [
-                {"workflow_definition_id": definition_id, "weight": 10}
+                {
+                    "workflow_id": workflow_id,
+                    "workflow_definition_id": definition_id,
+                    "weight": 10,
+                }
                 for definition_id in definition_ids
             ]
         }
@@ -545,20 +590,11 @@ async def pinned(async_session):
     return seed
 
 
-@pytest.mark.parametrize(
-    ("state", "can_dial"),
-    [
-        ("created", True),
-        ("syncing", True),
-        ("running", True),
-        ("paused", True),
-        ("completed", False),
-        ("failed", False),
-    ],
-)
+# A completed campaign is redialled with the versions of its split.
+@pytest.mark.parametrize("state", ["created", "running", "paused", "completed"])
 @pytest.mark.parametrize("workflow_status", ["active", "archived"])
-async def test_an_archived_version_converts_only_while_a_campaign_that_can_dial_pins_it(
-    pinned, state, can_dial, workflow_status
+async def test_an_archived_version_converts_only_if_a_campaign_pins_it(
+    pinned, state, workflow_status
 ):
     pinned.workflow.status = workflow_status
     in_use = await pinned.version(llm={"model": "gpt-4.1-mini"})
@@ -567,8 +603,38 @@ async def test_an_archived_version_converts_only_while_a_campaign_that_can_dial_
 
     await pinned.migrate()
 
-    assert await pinned.is_bound(in_use) is can_dial
+    assert await pinned.is_bound(in_use)
     assert not await pinned.is_bound(left_alone)
+
+
+@pytest.mark.parametrize("used_by", ["workflow", "split", None])
+async def test_the_published_version_of_an_archived_workflow_converts_if_a_campaign_uses_it(
+    pinned, async_session, used_by
+):
+    pinned.workflow.status = "archived"
+    published = await pinned.version("published", llm={"model": "gpt-4.1-mini"})
+    draft = await pinned.version("draft", llm={"model": "gpt-4.1-nano"})
+    if used_by == "workflow":
+        await pinned.campaign("completed", {})
+    elif used_by == "split":
+        elsewhere = await pinned.add(
+            WorkflowModel(
+                name="other",
+                user_id=pinned.context["user"].id,
+                organization_id=pinned.workflow.organization_id,
+            )
+        )
+        campaign = await pinned.campaign(
+            "running", _split(None, workflow_id=pinned.workflow.id)
+        )
+        campaign.workflow_id = elsewhere.id
+        await async_session.flush()
+
+    await pinned.migrate()
+
+    assert await pinned.is_bound(published) is (used_by is not None)
+    # No campaign runs a draft.
+    assert not await pinned.is_bound(draft)
 
 
 async def test_a_campaign_of_another_organization_or_without_a_split_pins_nothing(
@@ -585,18 +651,19 @@ async def test_a_campaign_of_another_organization_or_without_a_split_pins_nothin
     assert not await pinned.is_bound(version)
 
 
-async def test_a_pinned_version_that_cannot_be_converted_is_named(pinned):
+async def test_a_pinned_version_that_cannot_be_converted_is_named_and_withdraws_nobody(
+    pinned,
+):
     version = await pinned.version(llm={"base_url": OTHER_HOST})
     published = await pinned.version("published", llm={"model": "gpt-4.1-mini"})
     await pinned.campaign("running", _split(version.id))
 
     summary = await pinned.migrate()
 
-    named = {
-        row_id: reason
-        for kind, row_id, reason in summary["inherited"]
-        if kind == "workflow_definitions"
-    }
-    assert named[version.id] == "override_moves_organization_secret"
-    # The rule among the definitions of a workflow counts this one too.
-    assert named[published.id] == "another_definition_is_unconvertible"
+    assert (
+        "workflow_definitions",
+        version.id,
+        "override_moves_organization_secret",
+    ) in summary["inherited"]
+    assert not await pinned.is_bound(version)
+    assert await pinned.is_bound(published)
