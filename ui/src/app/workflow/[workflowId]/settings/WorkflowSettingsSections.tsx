@@ -1036,6 +1036,7 @@ export function TemplateVariablesSection({
             toast.success(`Template variables saved. ${PUBLISH_WORKFLOW_REMINDER}`);
         } catch (error) {
             console.error("Failed to save variables:", error);
+            toast.error(saveErrorMessage(error, "Failed to save template variables"));
         } finally {
             setIsSaving(false);
         }
