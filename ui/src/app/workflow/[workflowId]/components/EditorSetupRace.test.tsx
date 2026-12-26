@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
     layers: {
         effective: {
             max_call_duration: 600, ambient_noise_configuration: { enabled: false, volume: 0.3 },
+            turn_start_strategy: "default", transcript_configuration: { include_end_timestamps: false },
             call_dispositions: [], external_pbx_field_mappings: [], external_pbx_lead_headers: [],
         },
         own: {}, base: {}, warnings: [],
@@ -46,10 +47,11 @@ const flow = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 0 } };
 const stored = { customer: "Ada", city: "Madrid" };
 
 function Editor({ view }: { view: EditorView }) {
-    const state = useWorkflowState({
+    const { renameWorkflow, ...state } = useWorkflowState({
         initialWorkflowName: "Clinic bot", workflowId: 7, initialFlow: flow, initialTemplateContextVariables: stored, user,
     });
     return <UnsavedChangesProvider>
+        <button onClick={() => void renameWorkflow("Dental bot")}>Rename in the header</button>
         <EditorSetup view={view} onViewChange={() => {}} workflowId={7} {...state} nodes={[]} />
     </UnsavedChangesProvider>;
 }
@@ -65,6 +67,7 @@ async function open(view: EditorView, label: string, catalogFirst: boolean) {
 }
 
 const click = (target: HTMLElement) => act(async () => { fireEvent.click(target); });
+const nameField = () => screen.getByLabelText("Agent Name") as HTMLInputElement;
 const lastSave = () => mocks.update.mock.calls.at(-1)?.[0].body;
 
 beforeEach(() => {
@@ -84,9 +87,34 @@ describe.each([true, false])("with the node catalog answering first: %s", (catal
 
     it("saving General keeps the agent name", async () => {
         await open("settings", "Agent Name", catalogFirst);
-        expect((screen.getByLabelText("Agent Name") as HTMLInputElement).value).toBe("Clinic bot");
+        expect(nameField().value).toBe("Clinic bot");
         await click(screen.getByLabelText("Use Ambient Noise"));
         await click(screen.getByText("Save General Settings"));
         expect([undefined, "Clinic bot"]).toContain(lastSave().name);
+    });
+});
+
+describe("the agent name in General", () => {
+    it("follows a rename made in the header, and a later General save keeps it", async () => {
+        await open("settings", "Agent Name", true);
+        await click(screen.getByText("Rename in the header"));
+        expect(nameField().value).toBe("Dental bot");
+        expect(screen.queryByText("Unsaved changes")).toBeNull();
+        await click(screen.getByLabelText("Use Ambient Noise"));
+        await click(screen.getByText("Save General Settings"));
+        expect(lastSave().workflow_configurations).toEqual({ ambient_noise_configuration: { enabled: true } });
+        expect([undefined, "Dental bot"]).toContain(lastSave().name);
+        expect(useWorkflowStore.getState().workflowName).toBe("Dental bot");
+    });
+
+    it("is saved when edited there, and follows the header again afterwards", async () => {
+        await open("settings", "Agent Name", true);
+        fireEvent.change(nameField(), { target: { value: "Vet bot" } });
+        await click(screen.getByText("Save General Settings"));
+        expect(lastSave()).toEqual({ name: "Vet bot", workflow_definition: null });
+        expect(useWorkflowStore.getState().workflowName).toBe("Vet bot");
+        expect(screen.queryByText("Unsaved changes")).toBeNull();
+        await click(screen.getByText("Rename in the header"));
+        expect(nameField().value).toBe("Dental bot");
     });
 });
