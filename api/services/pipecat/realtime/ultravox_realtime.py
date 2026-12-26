@@ -24,10 +24,12 @@ from loguru import logger
 from pydantic import Field
 from websockets.exceptions import ConnectionClosed
 
+from api.errors.failure import origins_only
 from api.services.pipecat.realtime.conversation import (
     RealtimeConversationMixin,
     opening_request,
 )
+from api.services.pipecat.service_urls import endpoint_host
 from pipecat.frames.frames import (
     Frame,
     LLMMessagesAppendFrame,
@@ -322,17 +324,20 @@ class DograhUltravoxRealtimeLLMService(
                 f"system_prompt_sha256={prompt_hash})"
             )
             join_url = await self._start_one_shot_call(params)
-            logger.info(f"Joining Ultravox Realtime call via URL: {join_url}")
+            # The join URL is the only credential of the call: a log says its host.
+            logger.info(f"Joining Ultravox Realtime call on {endpoint_host(join_url)}")
             self._socket = await websocket_client.connect(join_url)
             self._receive_task = self.create_task(self._receive_messages())
             self._call_started = False
         except Exception as e:
+            # The websocket library quotes a URL it refuses, whole.
+            reason = origins_only(str(e))
             logger.error(
                 f"{self}: Ultravox call creation/join failed "
-                f"for tools={tool_names}: {e}"
+                f"for tools={tool_names}: {reason}"
             )
             await self.push_error(
-                f"Failed to connect to Ultravox: {e}",
+                f"Failed to connect to Ultravox: {reason}",
                 e,
                 force_treat_as_permanent=True,
             )
