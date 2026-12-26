@@ -62,6 +62,14 @@ export const deleteAtPath = (doc: SparseDocument, path: LeafPath): SparseDocumen
     return { ...doc, [head]: nextChild };
 };
 
+/**
+ * Remount key for one settings section: it changes only when the server values
+ * that section reads change (its effective values and whether each leaf is its
+ * own), so a save in one section never re-seeds another section's unsaved edits.
+ */
+export const sectionKey = (configuration: { effective: unknown; own: unknown }, paths: readonly LeafPath[]): string =>
+    JSON.stringify(paths.map((path) => [getAtPath(configuration.effective, path), hasPath(configuration.own, path)]));
+
 export const collectLeafPaths = (doc: unknown, prefix: LeafPath = []): LeafPath[] => {
     if (!isRecord(doc)) return prefix.length ? [prefix] : [];
     return Object.entries(doc).flatMap(([key, value]) =>
