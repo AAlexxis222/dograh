@@ -118,3 +118,12 @@ describe("the agent name in General", () => {
         expect(nameField().value).toBe("Dental bot");
     });
 });
+
+it("takes no edits in General while it saves, since the save re-seeds the form", async () => {
+    await open("settings", "Agent Name", true);
+    await click(screen.getByLabelText("Use Ambient Noise"));
+    expect(nameField().closest("[inert]")).toBeNull();
+    mocks.update.mockReturnValueOnce(new Promise(() => {}));
+    await click(screen.getByText("Save General Settings"));
+    expect(nameField().closest("[inert]")).not.toBeNull();
+});

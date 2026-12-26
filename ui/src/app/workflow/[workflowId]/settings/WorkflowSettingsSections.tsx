@@ -452,7 +452,7 @@ function GeneralSection({
                     <a href={SETTINGS_DOCUMENTATION_URLS.general} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">Learn more <ExternalLink className="h-3 w-3" /></a>
                 </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-6">
+            <CardContent inert={isSaving} className="space-y-6">
                 {/* Agent Name */}
                 <div className="space-y-2">
                     <Label htmlFor="workflow_name" className="text-sm font-medium">Agent Name</Label>
@@ -1154,7 +1154,7 @@ function DictionarySection({
                     industry terms. May incur extra cost depending on provider.
                 </CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent inert={isSaving}>
                 <Textarea
                     placeholder="Enter words separated by comma (e.g. billing department, tretinoin)"
                     value={dictionaryValue}
@@ -1280,7 +1280,7 @@ function VoicemailSection({
                     </span>
                 </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4">
+            <CardContent inert={isSaving} className="space-y-4">
                 <div className="flex items-center space-x-2 rounded-md border bg-muted/20 p-2">
                     <Switch id="voicemail-enabled" checked={enabled} onCheckedChange={setEnabled} />
                     <Label htmlFor="voicemail-enabled">Enable voicemail and screening handling</Label>
