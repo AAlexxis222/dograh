@@ -13,7 +13,7 @@ from api.services.configuration.voice_catalog_adapters import (
     VoiceQuery,
     create_voice_catalog,
 )
-from api.utils.url_security import validate_user_configured_service_url
+from api.services.security.egress_guard import EgressTarget, check_service_url
 
 
 async def get_connection_voices(
@@ -51,6 +51,8 @@ async def get_connection_voices(
         raise HTTPException(
             status_code=400, detail=f"Add an API key to the {name} connection"
         )
+    # Where the listing connects: without a URL (a static catalog) there is no request to guard.
+    target = EgressTarget()
     try:
         catalog = create_voice_catalog(
             provider,
@@ -58,8 +60,9 @@ async def get_connection_voices(
             base_url=connection.connection_settings.get("base_url"),
         )
         if catalog.url:
-            await asyncio.to_thread(
-                validate_user_configured_service_url, catalog.url, field_name="base_url"
+            # Every page and listing of a catalog is on this URL's host, and the client reaches no other.
+            target = await asyncio.to_thread(
+                check_service_url, catalog.url, field="base_url"
             )
     except ValueError:
         raise HTTPException(
@@ -69,7 +72,7 @@ async def get_connection_voices(
     try:
         async with (
             asyncio.timeout(30),
-            httpx.AsyncClient(timeout=10, follow_redirects=False) as client,
+            target.httpx_client(timeout=10) as client,
         ):
             voices = await catalog.voices(
                 client, VoiceQuery(model, language, q, gender, accent)
