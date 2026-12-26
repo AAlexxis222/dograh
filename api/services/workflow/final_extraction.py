@@ -4,7 +4,6 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from fastapi import HTTPException
 from loguru import logger
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.services.openai.base_llm import BaseOpenAILLMService
@@ -26,11 +25,11 @@ from api.services.configuration.run_model_configuration import (
     get_effective_ai_model_configuration_for_run,
 )
 from api.services.managed_model_services import MPS_CORRELATION_ID_CONTEXT_KEY
+from api.services.pipecat.extraction_llm import RETRY_DELAYS, retry_unresolved_host
 from api.services.pipecat.fallback_llm import FallbackLLMProcessor
 from api.services.pipecat.service_factory import create_llm_service
 from api.services.pipecat.tracing_config import build_remote_parent_context
 from api.services.pipecat.usage_metrics import InferenceUsage
-from api.services.security.egress_guard import EgressBlocked, RefusalKind
 from api.services.workflow.conversation_history import (
     build_conversation_history,
     has_user_turns,
@@ -47,7 +46,6 @@ from api.services.workflow.qa.tracing import setup_langfuse_parent_context
 
 FINAL_EXTRACTION_BUDGET_SECONDS = 60.0
 EXTRACTION_ATTEMPT_TIMEOUT_SECONDS = 15.0
-RETRY_DELAYS = (2.0, 5.0)
 
 
 async def _close_llm(llm: Any) -> None:
@@ -95,26 +93,6 @@ async def _create_llm(user_config, correlation_id):
 
         task.add_done_callback(close_late_client)
         raise
-
-
-def _host_unresolved(exc: HTTPException) -> bool:
-    """Whether the build was refused only because the provider's host did not resolve."""
-    refusal = exc.__cause__
-    return isinstance(refusal, EgressBlocked) and refusal.kind is RefusalKind.UNRESOLVED
-
-
-async def _create_llm_when_host_resolves(user_config, correlation_id):
-    """The URL check resolves the provider's host while the client is built, so a failed
-    lookup gets here the attempts a network error gets in the request. Any other build
-    failure is final."""
-    for delay in RETRY_DELAYS:
-        try:
-            return await _create_llm(user_config, correlation_id)
-        except HTTPException as exc:
-            if not _host_unresolved(exc):
-                raise
-        await asyncio.sleep(delay)
-    return await _create_llm(user_config, correlation_id)
 
 
 async def _retry(
@@ -201,9 +179,8 @@ async def run_final_extraction(run_id: int, organization_id: int, token: str) ->
             )
         else:
             raise ValueError("Transferred agent has no model snapshot")
-        llm = await _create_llm_when_host_resolves(
-            config, (run.initial_context or {}).get(MPS_CORRELATION_ID_CONTEXT_KEY)
-        )
+        correlation_id = (run.initial_context or {}).get(MPS_CORRELATION_ID_CONTEXT_KEY)
+        llm = await retry_unresolved_host(lambda: _create_llm(config, correlation_id))
         try:
             configure = getattr(llm, "configure_inference", None)
             if configure:

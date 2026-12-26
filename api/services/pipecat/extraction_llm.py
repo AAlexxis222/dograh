@@ -1,12 +1,43 @@
-"""The LLM a visit extracts variables with: one it already has, or a client of its own."""
+"""The LLM a visit extracts variables with: one it already has, or a client of its own.
+And the retry of the client builds that run after the call."""
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
+
+from fastapi import HTTPException
 
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import ServiceProviders
 from api.services.pipecat.service_factory import create_llm_service
 from api.services.pipecat.service_tuning import llm_tuning_applies
-from api.services.security.egress_guard import build_resolving_service_hosts
+from api.services.security.egress_guard import (
+    EgressBlocked,
+    RefusalKind,
+    build_resolving_service_hosts,
+)
+
+RETRY_DELAYS = (2.0, 5.0)
+
+
+def _host_unresolved(exc: HTTPException) -> bool:
+    """Whether the build was refused only because the provider's host did not resolve."""
+    refusal = exc.__cause__
+    return isinstance(refusal, EgressBlocked) and refusal.kind is RefusalKind.UNRESOLVED
+
+
+async def retry_unresolved_host[T](build: Callable[[], Awaitable[T]]) -> T:
+    """The URL check resolves the provider's host while the client is built, so a failed
+    lookup gets here the attempts a network error gets in the request. Any other build
+    failure is final."""
+    for delay in RETRY_DELAYS:
+        try:
+            return await build()
+        except HTTPException as exc:
+            if not _host_unresolved(exc):
+                raise
+        await asyncio.sleep(delay)
+    return await build()
 
 
 async def resolve_extraction_llm(
