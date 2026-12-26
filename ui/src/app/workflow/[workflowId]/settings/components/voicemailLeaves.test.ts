@@ -29,5 +29,11 @@ describe("voicemail settings save", () => {
             { path: ["voicemail_detection", "model"], value: "llama" },
             { path: ["voicemail_detection", "api_key"], value: typed },
         ]));
+        // A key that was cleared, or typed for a provider the workflow stores, needs neither.
+        const own = { voicemail_detection: { provider: "groq", model: "llama" } };
+        expect(voicemailPatch(inherited, { ...inherited, api_key: typed }, own).set).toHaveLength(1);
+        expect(voicemailPatch({ ...inherited, api_key: typed }, { ...inherited, api_key: "" }, {}).set).toHaveLength(1);
+        // A provider changed with the key is sent once.
+        expect(voicemailPatch(inherited, { ...inherited, provider: "openai", api_key: typed }, {}).set).toHaveLength(3);
     });
 });

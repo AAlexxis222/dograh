@@ -1,7 +1,9 @@
 import {
     buildConfigurationPatch,
     type ConfigurationPatch,
+    hasPath,
     isDeepEqual,
+    leafKey,
     type SparseDocument,
 } from "@/lib/workflowConfigurationLeaves";
 import type { VoicemailDetectionConfiguration } from "@/types/workflow-configurations";
@@ -27,7 +29,9 @@ export const voicemailLeaves = (form: VoicemailDetectionConfiguration): Record<s
 /**
  * What a save of the voicemail form sends: only the leaves that differ from
  * what the form was opened with (`init`), so an inherited one stays inherited
- * and an untouched key stays as stored.
+ * and an untouched key stays as stored. A typed key takes the provider and model
+ * on screen with it, inherited or not: stored alone, it would be sent to whatever
+ * provider the organization names later.
  */
 export function voicemailPatch(
     init: VoicemailDetectionConfiguration,
@@ -35,8 +39,17 @@ export function voicemailPatch(
     own: SparseDocument,
 ): ConfigurationPatch {
     const before = voicemailLeaves(init);
-    const edited = Object.entries(voicemailLeaves(form))
+    const after = voicemailLeaves(form);
+    const edited = Object.entries(after)
         .filter(([leaf, value]) => !isDeepEqual(value, before[leaf]))
         .map(([leaf, value]) => ({ path: [VOICEMAIL_ROOT, leaf], value }));
-    return buildConfigurationPatch({ [VOICEMAIL_ROOT]: before }, own, edited);
+    const patch = buildConfigurationPatch({ [VOICEMAIL_ROOT]: before }, own, edited);
+    if (after.api_key && after.api_key !== before.api_key) {
+        for (const leaf of ["provider", "model"]) {
+            const path = [VOICEMAIL_ROOT, leaf];
+            const sent = patch.set.some((item) => leafKey(item.path) === leafKey(path));
+            if (!sent && !hasPath(own, path)) patch.set.push({ path, value: after[leaf] });
+        }
+    }
+    return patch;
 }
