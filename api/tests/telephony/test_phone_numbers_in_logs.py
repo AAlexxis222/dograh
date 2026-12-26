@@ -15,11 +15,7 @@ from loguru import logger
 
 from api import constants
 from api.db.models import OrganizationModel, TelephonyPhoneNumberModel
-from api.errors.masked_secret import (
-    RUN_TIME_DESTINATION_CHANGED,
-    RUN_TIME_DESTINATION_CHANGED_HINT,
-    MaskedSecretUnmatched,
-)
+from api.errors.masked_secret import SecretDestinationChanged
 from api.routes.public_agent import (
     ResolvedAgentTarget,
     TriggerCallRequest,
@@ -441,11 +437,7 @@ async def test_ari_inbound_masks_the_caller_and_the_called_number(log_lines, row
 @pytest.mark.asyncio
 async def test_ari_inbound_logs_a_configuration_refusal_by_its_code(log_lines):
     """RUL-r1-5: the channel is still deleted; the log names the refusal instead of an exceeded quota."""
-    refusal = MaskedSecretUnmatched(
-        "model_overrides:stt.api_key",
-        reason=RUN_TIME_DESTINATION_CHANGED,
-        hint=RUN_TIME_DESTINATION_CHANGED_HINT,
-    )
+    refusal = SecretDestinationChanged("provider_connections:connection-uuid.api_key")
     refused = QuotaCheckResult(
         has_quota=False,
         error_code=refusal.code,

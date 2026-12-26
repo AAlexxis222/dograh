@@ -16,23 +16,17 @@ from collections import defaultdict, deque
 from collections.abc import Mapping
 from typing import Any, Dict, Optional
 
-from api.errors.masked_secret import DESTINATION_CHANGED, SecretDestinationChanged
 from api.errors.masked_secret import (  # lived here before api/errors: re-exported
     MaskedSecretUnmatched as MaskedSecretUnmatched,
 )
+from api.errors.masked_secret import SecretDestinationChanged
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.credential_refs import is_credential_marker
 from api.services.configuration.registry import ServiceConfig
-from api.services.configuration.secret_destination import (
-    same_destination,
-    same_service_destination,
-)
+from api.services.configuration.secret_destination import same_destination
 from api.services.configuration.secrets_registry import mask_secrets
 from api.services.security import secret_surfaces
-from api.services.security.secret_surfaces import (
-    MODEL_OVERRIDE_SECTIONS,
-    SECRET_LEAF_NAMES,
-)
+from api.services.security.secret_surfaces import SECRET_LEAF_NAMES
 from api.services.security.secret_walk import iter_leaves, value_at
 
 VISIBLE_CHARS = 4  # number of trailing characters to reveal
@@ -40,9 +34,6 @@ MASK_CHAR = "*"
 MASK_WIDTH = 4  # mask characters before the visible tail, whatever the key's length
 MASK_MARKER = "***"  # substring that indicates a masked key
 SERVICE_SECRET_FIELDS = SECRET_LEAF_NAMES
-# The ``model_overrides`` sections that carry secrets. A workflow save drops the retired model keys (``model_overrides``
-# and ``model_configuration_v2_override``) instead of restoring them, so a masked value sent back there is never stored.
-MODEL_OVERRIDE_FIELDS = MODEL_OVERRIDE_SECTIONS
 VOICEMAIL_DETECTION_KEY = "voicemail_detection"
 
 
@@ -93,43 +84,6 @@ def is_mask_of(masked: str, real_key: str) -> bool:
     if not real_key:
         return masked == ""
     return masked in (mask_key(real_key), _length_revealing_mask(real_key))
-
-
-def refuse_moved_secrets(
-    section: str,
-    incoming: Mapping[str, Any],
-    stored: Mapping[str, Any],
-    *,
-    where: str,
-    restores_missing: bool,
-    restores_masks: bool = True,
-    reason: str = DESTINATION_CHANGED,
-    hint: str | None = None,
-    destination_documents: tuple[Mapping[str, Any], Mapping[str, Any]] | None = None,
-) -> None:
-    """Refuse a stored service secret that would come back for a section whose destination moved (VOZ-N0-42).
-
-    A stored secret comes back when the incoming one is omitted (if *restores_missing*) or a mask (if
-    *restores_masks*). The destination is compared on the two sections, or on *destination_documents*
-    (incoming, stored) when the sections alone do not carry every destination field. Raises
-    ``SecretDestinationChanged`` naming ``where``.``field`` for the first secret field that would come back."""
-    if same_service_destination(
-        section, *(destination_documents or (incoming, stored))
-    ):
-        return
-    for secret_field in SERVICE_SECRET_FIELDS:
-        if not stored.get(secret_field):
-            continue
-        incoming_secret = incoming.get(secret_field)
-        restores_stored = (
-            restores_missing
-            if incoming_secret is None
-            else restores_masks and contains_masked_key(incoming_secret)
-        )
-        if restores_stored:
-            raise SecretDestinationChanged(
-                f"{where}.{secret_field}", reason=reason, hint=hint
-            )
 
 
 # ---------------------------------------------------------------------------

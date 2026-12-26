@@ -8,9 +8,9 @@ from loguru import logger
 
 from api.enums import WorkflowRunMode, WorkflowRunState
 from api.errors.masked_secret import (
-    RUN_TIME_DESTINATION_CHANGED,
-    RUN_TIME_DESTINATION_CHANGED_HINT,
+    DESTINATION_CHANGED,
     MaskedSecretUnmatched,
+    SecretDestinationChanged,
 )
 from api.errors.telephony_errors import TelephonyError
 from api.routes.telephony import (
@@ -38,11 +38,7 @@ DOWN_RECORD = {
     "hint": DOWN.hint,
 }
 
-_REFUSAL = MaskedSecretUnmatched(
-    "model_overrides:stt.api_key",
-    reason=RUN_TIME_DESTINATION_CHANGED,
-    hint=RUN_TIME_DESTINATION_CHANGED_HINT,
-)
+_REFUSAL = SecretDestinationChanged("provider_connections:connection-uuid.api_key")
 _REFUSED = QuotaCheckResult(
     has_quota=False,
     error_code=_REFUSAL.code,
@@ -1126,9 +1122,9 @@ def test_initiate_call_answers_the_named_422_when_the_configuration_is_refused()
     error = response.json()["error"]
     assert error == {
         "code": "masked_secret_unmatched",
-        "reason": RUN_TIME_DESTINATION_CHANGED,
-        "hint": RUN_TIME_DESTINATION_CHANGED_HINT,
-        "where": "model_overrides:stt.api_key",
+        "reason": DESTINATION_CHANGED,
+        "hint": _REFUSAL.hint,
+        "where": "provider_connections:connection-uuid.api_key",
     }
     mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
     provider.initiate_call.assert_not_awaited()

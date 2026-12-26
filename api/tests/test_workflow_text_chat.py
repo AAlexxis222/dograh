@@ -3192,17 +3192,9 @@ async def test_text_chat_answers_a_configuration_refusal_by_name(
     async_session,
     test_client_factory,
 ):  # VOZ-N0-42: the named 422, not a 402 billing answer
-    from api.errors.masked_secret import (
-        RUN_TIME_DESTINATION_CHANGED,
-        RUN_TIME_DESTINATION_CHANGED_HINT,
-        MaskedSecretUnmatched,
-    )
+    from api.errors.masked_secret import SecretDestinationChanged
 
-    refusal = MaskedSecretUnmatched(
-        "model_overrides:llm.api_key",
-        reason=RUN_TIME_DESTINATION_CHANGED,
-        hint=RUN_TIME_DESTINATION_CHANGED_HINT,
-    )
+    refusal = SecretDestinationChanged("provider_connections:connection-uuid.api_key")
     user, workflow = await _create_user_and_workflow(
         db_session,
         async_session,
@@ -3229,7 +3221,7 @@ async def test_text_chat_answers_a_configuration_refusal_by_name(
     assert response.status_code == 422, response.text  # red today: 402
     error = response.json()["error"]
     assert error["code"] == "masked_secret_unmatched"
-    assert error["where"] == "model_overrides:llm.api_key"
+    assert error["where"] == refusal.where
     assert authorize.await_args.kwargs["checked_sections"] == ("llm",)
 
 

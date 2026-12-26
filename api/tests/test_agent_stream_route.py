@@ -3,11 +3,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from api.errors.masked_secret import (
-    RUN_TIME_DESTINATION_CHANGED,
-    RUN_TIME_DESTINATION_CHANGED_HINT,
-    MaskedSecretUnmatched,
-)
+from api.errors.masked_secret import SecretDestinationChanged
 from api.routes.run_start_refusal import websocket_close_reason
 from api.services.call_concurrency import (
     AdmissionBackendUnavailableError,
@@ -30,11 +26,7 @@ DOWN_RECORD = {
     "hint": DOWN.hint,
 }
 
-_REFUSAL = MaskedSecretUnmatched(
-    "model_overrides:stt.api_key",
-    reason=RUN_TIME_DESTINATION_CHANGED,
-    hint=RUN_TIME_DESTINATION_CHANGED_HINT,
-)
+_REFUSAL = SecretDestinationChanged("provider_connections:connection-uuid.api_key")
 _REFUSED = QuotaCheckResult(
     has_quota=False,
     error_code=_REFUSAL.code,

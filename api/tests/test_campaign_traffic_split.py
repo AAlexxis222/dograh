@@ -11,9 +11,8 @@ from pydantic import ValidationError
 
 from api import constants
 from api.errors.masked_secret import (
-    RUN_TIME_DESTINATION_CHANGED,
-    RUN_TIME_DESTINATION_CHANGED_HINT,
     MaskedSecretUnmatched,
+    SecretDestinationChanged,
 )
 from api.routes.campaign import CreateCampaignRequest, _authorize_campaign_variants
 from api.schemas.campaign import TrafficSplitRequest
@@ -231,11 +230,7 @@ async def test_campaign_preflight_checks_each_resolved_version():
     }
 
 
-_REFUSAL = MaskedSecretUnmatched(
-    "model_overrides:stt.api_key",
-    reason=RUN_TIME_DESTINATION_CHANGED,
-    hint=RUN_TIME_DESTINATION_CHANGED_HINT,
-)
+_REFUSAL = SecretDestinationChanged("provider_connections:connection-uuid.api_key")
 
 
 @pytest.mark.asyncio

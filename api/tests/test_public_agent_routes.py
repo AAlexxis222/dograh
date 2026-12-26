@@ -5,11 +5,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from api.errors.masked_secret import (
-    RUN_TIME_DESTINATION_CHANGED,
-    RUN_TIME_DESTINATION_CHANGED_HINT,
-    MaskedSecretUnmatched,
-)
+from api.errors.masked_secret import SecretDestinationChanged
 from api.routes.public_agent import (
     ResolvedAgentTarget,
     TriggerCallRequest,
@@ -34,11 +30,7 @@ DOWN_RECORD = {
     "hint": DOWN.hint,
 }
 
-_REFUSAL = MaskedSecretUnmatched(
-    "model_overrides:stt.api_key",
-    reason=RUN_TIME_DESTINATION_CHANGED,
-    hint=RUN_TIME_DESTINATION_CHANGED_HINT,
-)
+_REFUSAL = SecretDestinationChanged("provider_connections:connection-uuid.api_key")
 _REFUSED = QuotaCheckResult(
     has_quota=False,
     error_code=_REFUSAL.code,
@@ -971,8 +963,8 @@ def test_trigger_route_answers_422_with_only_the_code_when_the_configuration_is_
         "reason": "the agent's model configuration cannot start a call",
     }
     assert (
-        "model_overrides" not in response.text
-        and RUN_TIME_DESTINATION_CHANGED_HINT not in response.text
+        _REFUSAL.where not in response.text
+        and _REFUSAL.hint not in response.text
         and refused.error_message not in response.text
     )
     mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
