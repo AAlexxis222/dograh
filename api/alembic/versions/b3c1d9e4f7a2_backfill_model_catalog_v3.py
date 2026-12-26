@@ -585,7 +585,8 @@ def _may_carry_secret(url):
     if not isinstance(url, str):
         return True
     try:
-        parts = _url(url)
+        # "//user:password@host" has no scheme either: behind https:// its slashes would hide the user info.
+        parts = _url(url.lstrip("/"))
     except ValueError:
         return True
     return bool(parts.username or parts.password or parts.query or parts.fragment)
