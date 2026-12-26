@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
+from loguru import logger
 from openai import NOT_GIVEN
 from openai.types.responses import (
     ResponseFunctionToolCall,
@@ -295,6 +296,89 @@ def test_a_tuned_temperature_travels_where_the_api_defaults_to_none(
         **kwargs,
     )
     assert _impact_knobs(chat_payload(llm)) == {"temperature": 0.3}
+
+
+# --- the numbered chat variants do not reason, as gpt-5-chat does not --------
+NUMBERED_CHAT = ["gpt-5.1-chat-latest", "gpt-5.3-chat-latest"]
+
+
+@pytest.mark.parametrize("model", NUMBERED_CHAT)
+def test_a_numbered_chat_variant_carries_no_reasoning_extras_over_chat(model):
+    llm = create_llm_service_from_provider(provider="openai", model=model, api_key="k")
+    assert _impact_knobs(chat_payload(llm)) == {"temperature": 0.1}
+
+
+@pytest.mark.parametrize("model", NUMBERED_CHAT)
+async def test_a_numbered_chat_variant_carries_no_reasoning_over_responses(model):
+    tuning = responses_tuning()
+    tuning["llm"]["openai"]["settings"] = {"temperature": 0.3}
+    llm = create_llm_service_from_provider(
+        provider="openai", model=model, api_key="k", tuning=tuning
+    )
+    sent = await one_responses_turn(llm)
+    assert "reasoning" not in sent and "include" not in sent
+    assert sent["temperature"] == 0.3
+
+
+@pytest.mark.parametrize(
+    "provider, prefix, kwargs",
+    [*NO_EFFORT_WIRES, ("openai", "", {}), ("atlascloud", "", {})],
+)
+def test_a_numbered_chat_variant_keeps_the_translated_cap(provider, prefix, kwargs):
+    llm = create_llm_service_from_provider(
+        provider=provider,
+        model=f"{prefix}gpt-5.1-chat-latest",
+        api_key="k",
+        tuning={"llm": {"_all": {"settings": {"max_tokens": 400}}}},
+        **kwargs,
+    )
+    payload = chat_payload(llm)
+    assert payload["max_tokens"] is NOT_GIVEN
+    assert payload["max_completion_tokens"] == 400
+
+
+# --- an explicit effort next to the workflow's tools over chat ----------------
+
+
+def _build_warnings(model, **options):
+    records = []
+    sink = logger.add(lambda m: records.append(m.record["message"]), level="WARNING")
+    try:
+        llm = create_llm_service_from_provider(
+            provider="openai",
+            model=model,
+            api_key="k",
+            tuning={"llm": {"openai": {"options": options}}},
+        )
+    finally:
+        logger.remove(sink)
+    return llm, [r for r in records if "service_tuning" in r]
+
+
+@pytest.mark.parametrize(
+    "model", ["gpt-5.1", "gpt-5.4-mini", "gpt-5.5", "gpt-5.6-luna"]
+)
+def test_an_effort_next_to_tools_over_chat_starts_with_one_warning(model):
+    llm, warnings = _build_warnings(model, reasoning={"effort": "low"})
+    assert _impact_knobs(chat_payload(llm)) == {
+        "reasoning_effort": "low",
+        "verbosity": "low",
+    }
+    assert len(warnings) == 1
+    assert model in warnings[0] and "'low'" in warnings[0] and "tools" in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "model, options",
+    [
+        ("gpt-5.4-mini", {"reasoning": {"effort": "none"}}),
+        ("gpt-5.4-mini", {"verbosity": "high"}),
+        ("gpt-5.4-mini", {"api": "responses", "reasoning": {"effort": "low"}}),
+        ("gpt-5-mini", {"reasoning": {"effort": "low"}}),
+    ],
+)
+def test_no_warning_where_the_tools_limit_does_not_apply(model, options):
+    assert _build_warnings(model, **options)[1] == []
 
 
 # --- one answer to "does this model take a temperature" ----------------------
