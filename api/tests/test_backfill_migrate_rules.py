@@ -15,7 +15,6 @@ from api.db.models import (
     CampaignModel,
     OrganizationConfigurationModel,
     WorkflowDefinitionModel,
-    WorkflowModel,
 )
 from api.schemas.model_connections import CONNECTION_FIELDS
 from api.services.configuration.registry import REGISTRY
@@ -561,15 +560,11 @@ class _Pinned:
         return "model_configuration_override" in version.workflow_configurations
 
 
-def _split(*definition_ids, workflow_id=None):
+def _split(*definition_ids):
     return {
         "traffic_split": {
             "variants": [
-                {
-                    "workflow_id": workflow_id,
-                    "workflow_definition_id": definition_id,
-                    "weight": 10,
-                }
+                {"workflow_definition_id": definition_id, "weight": 10}
                 for definition_id in definition_ids
             ]
         }
@@ -607,34 +602,22 @@ async def test_an_archived_version_converts_only_if_a_campaign_pins_it(
     assert not await pinned.is_bound(left_alone)
 
 
-@pytest.mark.parametrize("used_by", ["workflow", "split", None])
-async def test_the_published_version_of_an_archived_workflow_converts_if_a_campaign_uses_it(
-    pinned, async_session, used_by
+async def test_the_versions_of_an_archived_workflow_convert_like_those_of_a_live_one(
+    pinned, async_session
 ):
+    """Campaigns and inbound calls run them without a look at the status. Its workflows row is read by no run."""
+    overrides = {"model_overrides": {"llm": {"model": "gpt-4.1-mini"}}}
     pinned.workflow.status = "archived"
-    published = await pinned.version("published", llm={"model": "gpt-4.1-mini"})
+    pinned.workflow.workflow_configurations = overrides
+    published = await pinned.version("published", **overrides["model_overrides"])
     draft = await pinned.version("draft", llm={"model": "gpt-4.1-nano"})
-    if used_by == "workflow":
-        await pinned.campaign("completed", {})
-    elif used_by == "split":
-        elsewhere = await pinned.add(
-            WorkflowModel(
-                name="other",
-                user_id=pinned.context["user"].id,
-                organization_id=pinned.workflow.organization_id,
-            )
-        )
-        campaign = await pinned.campaign(
-            "running", _split(None, workflow_id=pinned.workflow.id)
-        )
-        campaign.workflow_id = elsewhere.id
-        await async_session.flush()
 
     await pinned.migrate()
 
-    assert await pinned.is_bound(published) is (used_by is not None)
-    # No campaign runs a draft.
-    assert not await pinned.is_bound(draft)
+    assert await pinned.is_bound(published)
+    assert await pinned.is_bound(draft)
+    await async_session.refresh(pinned.workflow)
+    assert pinned.workflow.workflow_configurations == overrides
 
 
 async def test_a_campaign_of_another_organization_or_without_a_split_pins_nothing(
