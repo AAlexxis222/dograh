@@ -13,7 +13,8 @@ Dograh-Flux, Cartesia ink-2). The STT transcribes; the local VAD + analyzer deci
   new turn (the start strategy reads interims) and cut the bot.
 * On the local VAD stop, with a local turn open, the last interim is *promoted* as a
   ``TranscriptionFrame(finalized=False)`` so the local stop strategy has text to close on.
-  A second local turn inside the same Flux turn gets only the token delta.
+  A second promotion of the same Flux turn sends only the token delta, or a
+  ``TranscriptionReplaceFrame`` when Flux rewrote what the first one carried (D-11).
 * Flux's final then takes one of four branches: extends what was promoted → the token
   delta; rewrites it → ``TranscriptionReplaceFrame`` (D-11); arrives with no local turn open
   after text went out → the tail is delivered as a message of its own (D-12); arrives with
@@ -137,20 +138,21 @@ class TurnSignalAbsorberProcessor(FrameProcessor):
         ):
             return
         text = turn.last_interim
-        if turn.emitted is None:
-            payload = text
-        else:
+        frame_type, payload = PromotedTranscriptionFrame, text
+        if turn.emitted is not None:
             delta = token_delta(turn.emitted, text)
             if delta == "":
                 return
             if delta is None:
+                # D-11: what this corrects may still be pending in the open local turn. The
+                # replace takes away only what is: after a local close it just appends.
                 self.stats["promoted_rewrite"] += 1
-                payload = text
+                frame_type = TranscriptionReplaceFrame
             else:
                 payload = delta
         src = turn.interim_frame
         await self._forward(
-            PromotedTranscriptionFrame(
+            frame_type(
                 payload,
                 src.user_id if src else "",
                 time_now_iso8601(),
