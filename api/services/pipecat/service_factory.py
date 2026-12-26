@@ -806,28 +806,67 @@ def _speechmatics_plan(plan):
     )
 
 
-def _stt_update_plan(tuning: dict | None, config: BaseSTTConfiguration):
-    """The tuned settings of a live update, shaped as ``create_stt_service`` shapes them."""
+def _gladia_plan(plan):
+    """A Gladia plan with the pydantic models its service reads in place of the JSON."""
+    from pipecat.services.gladia.config import (
+        MessagesConfig,
+        PreProcessingConfig,
+        RealtimeProcessingConfig,
+    )
+
+    return coerce_settings(
+        plan,
+        {
+            "pre_processing": PreProcessingConfig.model_validate,
+            "realtime_processing": RealtimeProcessingConfig.model_validate,
+            "messages_config": MessagesConfig.model_validate,
+        },
+    )
+
+
+def _flux_plan(plan, config: BaseSTTConfiguration):
+    """A Deepgram or Dograh plan as the Flux service takes it."""
+    if config.provider == ServiceProviders.DOGRAH:
+        # Dograh's Flux proxy only serves the multilingual model.
+        settings = _flux_settings(plan, "stt.dograh", _DEEPGRAM_MULTI_MODEL)
+    else:
+        settings = _flux_settings(plan, "stt.deepgram", config.model)
+    return coerce_settings(
+        replace(plan, settings=settings),
+        {
+            "language_hints": lambda hints: (
+                [_as_language(h) for h in hints] if isinstance(hints, list) else hints
+            )
+        },
+    )
+
+
+def _is_flux_stt(config: BaseSTTConfiguration) -> bool:
+    """Whether the STT the factory builds for ``config`` speaks Deepgram's Flux protocol."""
+    if config.provider == ServiceProviders.DEEPGRAM:
+        return config.model in DEEPGRAM_FLUX_MODELS
+    return config.provider == ServiceProviders.DOGRAH and dograh_stt_uses_flux_language(
+        getattr(config, "language", None)
+    )
+
+
+def _stt_plan(tuning: dict | None, config: BaseSTTConfiguration, *, is_flux: bool):
+    """The run's STT plan as the configured service takes it, at call start and in a live update alike.
+
+    A Dograh STT outside Flux takes no knob: its plan comes back unshaped and
+    the branch that builds it names each one it drops.
+    """
     provider = config.provider
     plan = tuning_for(tuning, "stt", provider)
+    if is_flux:
+        return _flux_plan(plan, config)
+    if provider == ServiceProviders.DEEPGRAM:
+        return _nova_plan(plan, config.model)
     if provider == ServiceProviders.SPEECHMATICS:
         return _speechmatics_plan(plan)
-    if provider == ServiceProviders.DEEPGRAM:
-        if config.model not in DEEPGRAM_FLUX_MODELS:
-            return _nova_plan(plan, config.model)
-        plan = replace(
-            plan, settings=_flux_settings(plan, "stt.deepgram", config.model)
-        )
-    elif provider == ServiceProviders.DOGRAH:
-        # Only the Flux backend is updated live.
-        plan = replace(
-            plan, settings=_flux_settings(plan, "stt.dograh", _DEEPGRAM_MULTI_MODEL)
-        )
-    else:
-        return plan
-    return coerce_settings(
-        plan, {"language_hints": lambda hints: [_as_language(h) for h in hints]}
-    )
+    if provider == ServiceProviders.GLADIA:
+        return _gladia_plan(plan)
+    return plan
 
 
 def get_stt_settings_update(
@@ -888,7 +927,9 @@ def get_stt_settings_update(
         logger.info("[transfer] Gladia does not apply settings to an active session")
         return None
     settings = _stt_configurable_settings(destination_config, for_update=True)
-    plan = _stt_update_plan(tuning, destination_config)
+    plan = _stt_plan(
+        tuning, destination_config, is_flux=_is_flux_stt(destination_config)
+    )
     if not settings and not plan.settings:
         return None
     return build_settings(type(stt._settings), settings, plan)
@@ -922,14 +963,14 @@ def create_stt_service(
         deepgram_base_url(user_config.stt) if is_deepgram else (None, EgressTarget())
     )
     endpoint = dg_base_url
-    if is_deepgram:
-        plan = tuning_for(tuning, "stt", ServiceProviders.DEEPGRAM.value)
-        if user_config.stt.model in DEEPGRAM_FLUX_MODELS:
-            # Flux connects to a tuned ctor.url instead of the regional host.
-            endpoint = plan.ctor.get("url", dg_base_url)
-            if "url" in plan.ctor:
-                # The socket opens on the tuned URL, so that is the host to pin to.
-                dg_target = _validated_flux_tuned_url(user_config.stt, tuning)
+    is_flux = _is_flux_stt(user_config.stt)
+    plan = _stt_plan(tuning, user_config.stt, is_flux=is_flux)
+    if is_deepgram and is_flux:
+        # Flux connects to a tuned ctor.url instead of the regional host.
+        endpoint = plan.ctor.get("url", dg_base_url)
+        if "url" in plan.ctor:
+            # The socket opens on the tuned URL, so that is the host to pin to.
+            dg_target = _validated_flux_tuned_url(user_config.stt, tuning)
     configurable_settings = _stt_configurable_settings(user_config.stt)
 
     logger.info(
@@ -949,24 +990,12 @@ def create_stt_service(
                 **configurable_settings,
             }
 
-            settings = build_settings(
-                DeepgramFluxSTTSettings,
-                settings_kwargs,
-                replace(
-                    plan,
-                    settings=_flux_settings(
-                        plan, "stt.deepgram", user_config.stt.model
-                    ),
-                ),
-            )
-            if isinstance(settings.language_hints, list):
-                settings.language_hints = [
-                    _as_language(h) for h in settings.language_hints
-                ]
             return pin_websocket(
                 DeepgramFluxSTTService(
                     api_key=user_config.stt.api_key,
-                    settings=settings,
+                    settings=build_settings(
+                        DeepgramFluxSTTSettings, settings_kwargs, plan
+                    ),
                     should_interrupt=False,  # Let UserAggregator take care of sending InterruptionFrame
                     sample_rate=audio_config.transport_in_sample_rate,
                     # Flux takes a fully-qualified socket URL, not a host. A tuned
@@ -995,7 +1024,7 @@ def create_stt_service(
                 "model": user_config.stt.model,
                 "keyterm": keyterms or [],
             },
-            _nova_plan(plan, user_config.stt.model),
+            plan,
         )
         # Nova takes base_url, not url; url is Flux-only, so drop it here even
         # though the shared allow-list accepts ctor.url for either model.
@@ -1014,7 +1043,6 @@ def create_stt_service(
             ),
         )
     elif user_config.stt.provider == ServiceProviders.OPENAI.value:
-        plan = tuning_for(tuning, "stt", ServiceProviders.OPENAI.value)
         kwargs = {}
         base_url = getattr(user_config.stt, "base_url", None)
         settings_kwargs = {"model": user_config.stt.model}
@@ -1062,7 +1090,6 @@ def create_stt_service(
             target,
         )
     elif user_config.stt.provider == ServiceProviders.GOOGLE.value:
-        plan = tuning_for(tuning, "stt", ServiceProviders.GOOGLE.value)
         location = _host_label(
             getattr(user_config.stt, "location", None) or "global", "stt.location"
         )
@@ -1077,7 +1104,6 @@ def create_stt_service(
             sample_rate=audio_config.transport_in_sample_rate,
         )
     elif user_config.stt.provider == ServiceProviders.CARTESIA.value:
-        plan = tuning_for(tuning, "stt", ServiceProviders.CARTESIA.value)
         language = getattr(user_config.stt, "language", None) or "en"
         if user_config.stt.model == "ink-2":
             # ink-2 got no settings at all until now (C1), so keyterms — the
@@ -1106,7 +1132,6 @@ def create_stt_service(
     elif user_config.stt.provider == ServiceProviders.DOGRAH.value:
         base_url = MPS_API_URL.replace("http://", "ws://").replace("https://", "wss://")
         language = getattr(user_config.stt, "language", None) or "multi"
-        plan = tuning_for(tuning, "stt", ServiceProviders.DOGRAH.value)
 
         if dograh_stt_uses_flux_language(language):
             # Dograh's Flux proxy only supports multilingual auto-detect and the
@@ -1119,26 +1144,12 @@ def create_stt_service(
                 "keyterm": keyterms or [],
                 **configurable_settings,
             }
-            settings = build_settings(
-                DeepgramFluxSTTSettings,
-                settings_kwargs,
-                replace(
-                    plan,
-                    settings=_flux_settings(
-                        plan, "stt.dograh", settings_kwargs["model"]
-                    ),
-                ),
-            )
-            if isinstance(settings.language_hints, list):
-                settings.language_hints = [
-                    _as_language(h) for h in settings.language_hints
-                ]
 
             return DograhFluxSTTService(
                 base_url=base_url,
                 api_key=user_config.stt.api_key,
                 correlation_id=correlation_id,
-                settings=settings,
+                settings=build_settings(DeepgramFluxSTTSettings, settings_kwargs, plan),
                 should_interrupt=False,  # external turn strategies own interruption
                 sample_rate=audio_config.transport_in_sample_rate,
                 # dograh's ctor allow-list has no "url" (SPECS)
@@ -1170,7 +1181,6 @@ def create_stt_service(
             sample_rate=audio_config.transport_in_sample_rate,
         )
     elif user_config.stt.provider == ServiceProviders.SARVAM.value:
-        plan = tuning_for(tuning, "stt", ServiceProviders.SARVAM.value)
         return SarvamSTTService(
             api_key=user_config.stt.api_key,
             settings=build_settings(
@@ -1181,7 +1191,6 @@ def create_stt_service(
             sample_rate=audio_config.transport_in_sample_rate,
         )
     elif user_config.stt.provider == ServiceProviders.SPEACHES.value:
-        plan = tuning_for(tuning, "stt", ServiceProviders.SPEACHES.value)
         target = validate_runtime_service_url(user_config.stt.base_url, "base_url")
         return pin_openai_client(
             SpeachesSTTService(
@@ -1197,7 +1206,6 @@ def create_stt_service(
             target,
         )
     elif user_config.stt.provider == ServiceProviders.HUGGINGFACE.value:
-        plan = tuning_for(tuning, "stt", ServiceProviders.HUGGINGFACE.value)
         base_url = (
             getattr(user_config.stt, "base_url", None)
             or "https://router.huggingface.co/hf-inference"
@@ -1218,7 +1226,6 @@ def create_stt_service(
             target,
         )
     elif user_config.stt.provider == ServiceProviders.ASSEMBLYAI.value:
-        plan = tuning_for(tuning, "stt", ServiceProviders.ASSEMBLYAI.value)
         settings_kwargs = {"model": user_config.stt.model, **configurable_settings}
         if keyterms:
             settings_kwargs["keyterms_prompt"] = keyterms
@@ -1229,28 +1236,10 @@ def create_stt_service(
             **plan.ctor,
         )
     elif user_config.stt.provider == ServiceProviders.GLADIA.value:
-        from pipecat.services.gladia.config import (
-            MessagesConfig,
-            PreProcessingConfig,
-            RealtimeProcessingConfig,
-        )
-
-        plan = tuning_for(tuning, "stt", ServiceProviders.GLADIA.value)
         settings_kwargs = {"model": user_config.stt.model, **configurable_settings}
         return GladiaSTTService(
             api_key=user_config.stt.api_key,
-            settings=build_settings(
-                GladiaSTTSettings,
-                settings_kwargs,
-                coerce_settings(
-                    plan,
-                    {
-                        "pre_processing": PreProcessingConfig.model_validate,
-                        "realtime_processing": RealtimeProcessingConfig.model_validate,
-                        "messages_config": MessagesConfig.model_validate,
-                    },
-                ),
-            ),
+            settings=build_settings(GladiaSTTSettings, settings_kwargs, plan),
             sample_rate=audio_config.transport_in_sample_rate,
         )
     elif user_config.stt.provider == ServiceProviders.SONIOX.value:
@@ -1272,7 +1261,6 @@ def create_stt_service(
             TurnDetectionMode,
         )
 
-        plan = tuning_for(tuning, "stt", ServiceProviders.SPEECHMATICS.value)
         # Saved configurations may still use the legacy operating-point names.
         model = user_config.stt.model
         if model in ("standard", "enhanced"):
@@ -1291,12 +1279,11 @@ def create_stt_service(
                     "turn_detection_mode": TurnDetectionMode.EXTERNAL,
                     "additional_vocab": additional_vocab,
                 },
-                _speechmatics_plan(plan),
+                plan,
             ),
             sample_rate=audio_config.transport_in_sample_rate,
         )
     elif user_config.stt.provider == ServiceProviders.AZURE_SPEECH.value:
-        plan = tuning_for(tuning, "stt", ServiceProviders.AZURE_SPEECH.value)
         region = _host_label(
             getattr(user_config.stt, "region", None)
             or AzureSpeechSTTConfiguration.model_fields["region"].default,
@@ -1309,7 +1296,6 @@ def create_stt_service(
             sample_rate=audio_config.transport_in_sample_rate,
         )
     elif user_config.stt.provider == ServiceProviders.SMALLEST.value:
-        plan = tuning_for(tuning, "stt", ServiceProviders.SMALLEST.value)
         return SmallestSTTService(
             api_key=user_config.stt.api_key,
             settings=build_settings(
@@ -1329,7 +1315,6 @@ def create_stt_service(
             "base_url",
         )
 
-        plan = tuning_for(tuning, "stt", ServiceProviders.ELEVENLABS.value)
         # CommitStrategy is a StrEnum whose values are the lowercase wire
         # strings ("manual"/"vad" — elevenlabs/stt.py:167-171), so the plan's
         # string constructs it directly.
