@@ -77,3 +77,15 @@ it("keeps an edit through another section's re-read, and offers to retry it when
     await act(async () => { result.current.retry(); });
     expect(saves[1].sent).toEqual(customOverride({ ...start, llm }));
 });
+
+it("drops a failed edit once a later one built on it is saved", async () => {
+    const { result, saves, edit, land, unmount } = renderModel();
+    await edit({ llm });
+    await edit({ tts });
+    await act(async () => { saves[0].settle(new Error("Timeout")); });
+    await land(1, { ...start, llm, tts });
+    expect(result.current.edited).toBe(false);
+    expect(result.current.error).toBeNull();
+    unmount();
+    expect(saves).toHaveLength(2);
+});

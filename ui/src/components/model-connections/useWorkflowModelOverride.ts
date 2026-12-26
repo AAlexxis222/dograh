@@ -39,6 +39,9 @@ export function useWorkflowModelOverride({ workflowConfigurations, onSave }: {
     const latest = useRef<{ spec: ConfigurationSpec | null }>({ spec: null });
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const queue = useRef<Promise<unknown>>(Promise.resolve());
+    // Saves queued or running, and whether saved configurations arrived meanwhile.
+    const unsettled = useRef(0);
+    const arrived = useRef(false);
     const mounted = useRef(true);
     // The preset the agent followed before custom settings were started, so
     // leaving them returns there.
@@ -51,15 +54,26 @@ export function useWorkflowModelOverride({ workflowConfigurations, onSave }: {
     const seed = useMemo(() => (catalog ? emptyConfiguration(catalog, connections.connections) : null), [catalog, connections.connections]);
     const configuration = view === "custom" ? pending ?? saved ?? seed : null;
 
+    // The edit on screen gives way to the saved configurations only once no edit
+    // is waiting or being sent: until then they may be older than the edit.
+    const showSaved = useCallback(() => {
+        arrived.current = Boolean(latest.current.spec) || unsettled.current > 0;
+        if (!arrived.current) setPending(null);
+    }, []);
+
     // Saves are serialized so a later edit can never be overtaken by an
     // earlier request's response. Resolves to whether the save succeeded.
     const persist = useCallback((override: ModelConfigurationOverride): Promise<boolean> => {
+        unsettled.current += 1;
         const run = async () => {
             if (mounted.current) { setSaving(true); setError(null); }
             try {
                 await onSave(overridePatch(override));
+                unsettled.current -= 1;
+                if (arrived.current) showSaved();
                 return true;
             } catch (cause) {
+                unsettled.current -= 1;
                 if (mounted.current) setError(cause instanceof Error ? cause.message : "Failed to save model settings");
                 return false;
             } finally {
@@ -69,7 +83,7 @@ export function useWorkflowModelOverride({ workflowConfigurations, onSave }: {
         const result = queue.current.then(run, run);
         queue.current = result;
         return result;
-    }, [onSave]);
+    }, [onSave, showSaved]);
 
     const flush = useCallback(async () => {
         if (timer.current) { clearTimeout(timer.current); timer.current = null; }
@@ -79,8 +93,9 @@ export function useWorkflowModelOverride({ workflowConfigurations, onSave }: {
         latest.current.spec = null;
         const ok = await persist(customOverride(cleanConfiguration(spec, catalog, connections.connections)));
         // A failed edit stays waiting: it is shown with the error, counts as
-        // unsaved, and is retried on the next change or on leaving.
-        if (!ok && latest.current.spec === null) latest.current.spec = spec;
+        // unsaved, and is retried on the next change or on leaving. A later one
+        // being sent was built on it and replaces it.
+        if (!ok && latest.current.spec === null && unsettled.current === 0) latest.current.spec = spec;
     }, [catalog, connections.connections, persist]);
     const flushRef = useRef(flush);
     flushRef.current = flush;
@@ -112,9 +127,8 @@ export function useWorkflowModelOverride({ workflowConfigurations, onSave }: {
         };
     }, []);
 
-    // The edited spec stays on screen until the saved configurations arrive,
-    // unless another edit is already waiting to be saved.
-    useEffect(() => { if (!latest.current.spec) setPending(null); }, [workflowConfigurations]);
+    // The edited spec stays on screen until the saved configurations arrive.
+    useEffect(showSaved, [workflowConfigurations, showSaved]);
 
     /** Switch to custom settings, starting from scratch. */
     const startCustom = useCallback(() => {
