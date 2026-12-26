@@ -255,6 +255,7 @@ class AgentRuntimeFactory:
             user_config,
             correlation_id=self._mps_correlation_id,
             tuning=service_tuning,
+            role="conversation",
         )
         tts = await build_resolving_service_hosts(
             create_tts_service,

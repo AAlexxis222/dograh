@@ -16,6 +16,7 @@ from dataclasses import replace
 from typing import Any
 
 from fastapi import HTTPException
+from loguru import logger
 
 from api.errors.knob_refusal import KnobRefusal, http_refusals
 from api.services.configuration.registry import ServiceProviders
@@ -31,6 +32,7 @@ from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMServic
 from api.services.pipecat.openai_spoken_tool_calls import OpenAISpokenToolCallMixin
 from api.services.pipecat.service_tuning import (
     EMPTY_PLAN,
+    LLMRole,
     TuningPlan,
     build_settings,
     warn_dropped,
@@ -232,6 +234,7 @@ def build_openai_llm(
     kwargs: dict,
     *,
     temperature: float | None,
+    role: LLMRole | None = None,
 ):
     """The OpenAI/Atlas Cloud LLM, every impact knob declared from the effort
     matrix (spec §5.4, VOZ-AC-B1-47). The api and the matrix params are
@@ -239,7 +242,8 @@ def build_openai_llm(
     ``extra`` is REGISTRY_OWNED, so the matrix keys are only ever reachable
     through ``options``, never through ``from_mapping``'s overflow.
     ``kwargs`` go to the constructor of either service; ``temperature`` is the
-    configured one, already within the provider's limits."""
+    configured one, already within the provider's limits. ``role`` is the
+    caller's, ``None`` when it names none."""
     api = _api(plan)
     options = plan.options
     if not reasons(model):
@@ -263,8 +267,19 @@ def build_openai_llm(
     # row unless their scope opts in, so they are not checked here. Only
     # ``llm.openai`` declares the options the refusal's hint names, so the
     # other wires (Atlas Cloud included) keep today's per-turn behaviour.
-    if provider == ServiceProviders.OPENAI.value and plan != EMPTY_PLAN:
-        check_tools_by_chat(model, wire.get("reasoning_effort"))
+    tuned = plan != EMPTY_PLAN
+    if provider == ServiceProviders.OPENAI.value and (tuned or role == "conversation"):
+        try:
+            check_tools_by_chat(model, effort)
+        except KnobRefusal as limit:
+            if tuned:
+                raise
+            # Not refused: the workflow may have no tools, or a fallback that
+            # answers the turns this model rejects.
+            logger.warning(
+                f"llm.openai runs untuned with effort {effort!r}: {limit.reason}, so "
+                f"turns that carry tools may be rejected; {limit.hint}"
+            )
     settings = build_settings(OpenAILLMSettings, base, plan)
     settings.extra.update(wire)
     return OpenAILLMService(api_key=api_key, settings=settings, **kwargs)

@@ -1895,6 +1895,7 @@ def create_llm_service_from_provider(
     provider_order: list[str] | None = None,
     usage_context: str | None = None,
     tuning: dict | None = None,
+    role: LLMRole | None = None,
 ):
     """Create an LLM service from explicit provider/model/api_key.
 
@@ -1907,6 +1908,8 @@ def create_llm_service_from_provider(
         tuning: The run's ``service_tuning`` document, already narrowed by the
             caller to the roles it applies to (``llm_document_for_role``);
             ``None`` builds the defaults below unchanged.
+        role: Which LLM instance this is, where the caller names it. An untuned
+            ``conversation`` is warned of a model that takes no tools as sent.
     """
     # Vertex builds its endpoint from the location, so it is part of what this
     # service is, not a separate event. Resolved here to keep it on one line.
@@ -1954,7 +1957,13 @@ def create_llm_service_from_provider(
             kwargs["base_url"] = base_url
         return pin_openai_client(
             build_openai_llm(
-                provider, model, api_key, plan, kwargs, temperature=temperature
+                provider,
+                model,
+                api_key,
+                plan,
+                kwargs,
+                temperature=temperature,
+                role=role,
             ),
             target,
         )
@@ -2432,13 +2441,14 @@ def create_llm_service(
     *,
     spoken_output: bool = True,
     tuning: dict | None = None,
-    role: LLMRole = "conversation",
+    role: LLMRole | None = None,
 ):
     """Compose independently configured text LLM connections under one policy.
 
     ``spoken_output=False`` marks replies that are read rather than synthesized,
     so markup and JSON in them are kept. ``tuning`` and ``role`` reach the
-    primary and every fallback target alike.
+    primary and every fallback target alike; without a ``role`` the tuning
+    applies as for the conversation.
     """
     policy = getattr(user_config, "llm_fallback", None)
     if policy is None:
@@ -2494,7 +2504,7 @@ def _create_single_llm_service(
     enable_direct_mode: bool = False,
     spoken_output: bool = True,
     tuning: dict | None = None,
-    role: LLMRole = "conversation",
+    role: LLMRole | None = None,
 ):
     """Create and return appropriate LLM service based on user configuration.
 
@@ -2543,7 +2553,8 @@ def _create_single_llm_service(
         api_key,
         correlation_id=correlation_id,
         usage_context=usage_context,
-        tuning=llm_document_for_role(tuning, role),
+        tuning=llm_document_for_role(tuning, role or "conversation"),
+        role=role,
         temperature=getattr(user_config.llm, "temperature", NOT_GIVEN),
         enable_direct_mode=enable_direct_mode,
         **kwargs,
