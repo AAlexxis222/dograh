@@ -65,6 +65,9 @@ async def update_tool(tool_uuid: str, request: UpdateToolRequest) -> dict[str, A
     - `tool_not_found` — no such tool in this organization.
     - `category_mismatch` — the definition's `type` differs from the tool's
       category; create a new tool instead.
+    - `credential_origin_refused` — the tool URL (or `config.resolver.url`) is
+      not of the credential's `allowed_origin`. Nothing was saved; do the same as
+      in `create_tool`.
     - `credential_not_found` / `recording_not_found` / `destination_not_found`
       — a referenced resource is not in this organization (same meaning as in
       `create_tool`).

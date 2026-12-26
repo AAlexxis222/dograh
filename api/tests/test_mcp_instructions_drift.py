@@ -28,6 +28,7 @@ from api.mcp_server.server import mcp
 from api.mcp_server.tools import create_workflow as create_workflow_module
 from api.mcp_server.tools import save_workflow as save_workflow_module
 from api.mcp_server.tools import tool_creation as tool_creation_module
+from api.mcp_server.tools import tool_edit as tool_edit_module
 from api.services import tool_management as tool_management_module
 from api.services.workflow.authoring import authoring_stage
 from api.services.workflow.authoring.contracts import AuthoringStage
@@ -100,6 +101,16 @@ _SERVICE_ERROR_SOURCES: dict[str, tuple[object, frozenset[str]]] = {
         frozenset(
             {
                 "create_tool_for_user",
+                "validate_tool_references",
+                "_refuse_urls_outside_credential_origin",
+            }
+        ),
+    ),
+    "update_tool": (
+        tool_management_module,
+        frozenset(
+            {
+                "update_tool_for_user",
                 "validate_tool_references",
                 "_refuse_urls_outside_credential_origin",
             }
@@ -208,6 +219,7 @@ async def test_builder_guide_only_references_available_tools():
         ("save_workflow", save_workflow_module),
         ("create_workflow", create_workflow_module),
         ("create_tool", tool_creation_module),
+        ("update_tool", tool_edit_module),
     ],
 )
 async def test_tool_documents_every_error_code_it_returns(tool_name, module):
