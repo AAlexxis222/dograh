@@ -6,6 +6,7 @@ sets it. The effort matrix (``openai_efforts``) declares every impact knob per
 today so the refactor exposes the behaviour instead of changing it.
 """
 
+import re
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -29,7 +30,13 @@ from pipecat.services.openai.responses.llm import (
 )
 
 from api.errors.knob_refusal import KnobRefusal
-from api.services.pipecat.openai_efforts import takes_temperature, wire_params
+from api.services.configuration.temperature import resolve_temperature
+from api.services.pipecat.openai_efforts import (
+    _ROWS,
+    row_for,
+    takes_temperature,
+    wire_params,
+)
 from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
 from api.services.pipecat.service_factory import create_llm_service_from_provider
 from api.tests.service_tuning._transport import (
@@ -60,9 +67,9 @@ TODAY_CHAT = [
     ("openai", "gpt-5", {}, _GPT5_TODAY),
     ("openai", "gpt-5-mini", {}, _GPT5_TODAY),
     ("openai", "gpt-5-nano", {}, _GPT5_TODAY),
-    ("openai", "gpt-5.1", {}, _GPT5_POINT_CHAT),
-    ("openai", "gpt-5.4-mini", {}, _GPT5_POINT_CHAT),
-    ("openai", "gpt-5.6-luna", {}, _GPT5_POINT_CHAT),
+    ("openai", "gpt-5.1", {}, {**_GPT5_POINT_CHAT, "temperature": 0.1}),
+    ("openai", "gpt-5.4-mini", {}, {**_GPT5_POINT_CHAT, "temperature": 0.1}),
+    ("openai", "gpt-5.6-luna", {}, {**_GPT5_POINT_CHAT, "temperature": 0.1}),
     ("openai", "gpt-5-chat-latest", {}, {"temperature": 0.1}),
     ("atlascloud", "gpt-5-mini", {}, _GPT5_TODAY),
     ("openrouter", "openai/gpt-5-mini", {}, {}),
@@ -287,6 +294,53 @@ def test_a_tuned_temperature_travels_where_the_api_defaults_to_none(
         **kwargs,
     )
     assert _impact_knobs(chat_payload(llm)) == {"temperature": 0.3}
+
+
+# --- one answer to "does this model take a temperature" ----------------------
+# The configuration's table drops the configured value and hides the field in the
+# UI; the matrix judges the tuned one. Every glob of the matrix is walked, so a
+# new row cannot leave the table behind.
+
+
+def _names_of(pattern):
+    span = re.search(r"\[(\d)-(\d)\]", pattern)
+    digits = range(int(span[1]), int(span[2]) + 1) if span else [""]
+    return [re.sub(r"\[.*\]", str(d), pattern).replace("*", "") for d in digits]
+
+
+MATRIX_MODELS = sorted(
+    {name for patterns, _ in _ROWS for p in patterns for name in _names_of(p)}
+    | {"gpt-4.1", "gpt-5-mini", "gpt-5-2025-08-07", "gpt-5.6-luna"}
+)
+
+
+def _table_takes_one(provider, model):
+    return resolve_temperature(provider, model, 0.3) is not None
+
+
+@pytest.mark.parametrize("model", [*MATRIX_MODELS, "gpt-5.4-mini"])
+@pytest.mark.parametrize("provider", ["openai", "atlascloud"])
+def test_the_configuration_and_the_matrix_agree_where_the_effort_is_sent(
+    provider, model
+):
+    # The effort is the run's choice there, so the model takes a temperature if
+    # it does with any effort it accepts.
+    efforts = row_for(model).allowed or {None}
+    assert _table_takes_one(provider, model) == any(
+        takes_temperature(model, effort) for effort in efforts
+    )
+
+
+# gpt-5.4-mini is left out: upstream's table drops its configured temperature on
+# these two on purpose (OpenRouter does not list the parameter for it).
+@pytest.mark.parametrize("model", MATRIX_MODELS)
+@pytest.mark.parametrize("provider, prefix", [("azure", ""), ("openrouter", "openai/")])
+def test_the_configuration_and_the_matrix_agree_where_no_effort_is_sent(
+    provider, prefix, model
+):
+    assert _table_takes_one(provider, prefix + model) == takes_temperature(
+        model, row_for(model).api_default
+    )
 
 
 # --- VOZ-AT-B1-14 on the wire: Responses through a fake transport ------------

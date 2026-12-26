@@ -191,7 +191,7 @@ def test_model_override_enforces_the_new_model_temperature_range():
     assert "between 0 and 1.0" in exc.value.detail
 
 
-@pytest.mark.parametrize("provider", ["azure", "openrouter"])
+@pytest.mark.parametrize("provider", ["azure", "openrouter", "openai"])
 @pytest.mark.parametrize("model", ["gpt-5.1", "gpt-5.2", "gpt-5.4"])
 def test_supported_numbered_gpt_models_keep_temperature(provider, model):
     if provider == "openrouter":

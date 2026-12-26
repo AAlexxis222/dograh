@@ -15,13 +15,23 @@ TEMPERATURE_DESCRIPTION = (
     "Leave blank to use the provider default."
 )
 
-# The factory's GPT-5 branch sends a reasoning effort and no sampling
-# settings, so temperature is not offered for that family (gpt-5-chat does
-# not reason and keeps it). o-series models
-# do not support it at all.
+# Models that take no temperature with any reasoning effort they accept: the
+# first GPT-5 releases (gpt-5-chat does not reason and keeps it), the two GPT-6
+# models without effort "none", and the o-series. GPT-5.1 to 5.6 take one with
+# effort "none", which is what the factory sends them over chat/completions.
+# It must answer as the effort matrix does (pipecat/openai_efforts.py).
 # https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.4
 OPENAI_REASONING_RULE = {
-    "pattern": r"(^|/)(gpt-5(?!-chat)|o[134](?:-|$))",
+    "pattern": r"(^|/)(gpt-5(?!-chat|\.[1-6])|gpt-6-astra|gpt-6\.1-sol|o[134](?:-|$))",
+    "supported": False,
+}
+# Azure and OpenRouter are sent no reasoning effort, so the models below run at
+# their default one, which takes no temperature.
+DEFAULT_EFFORT_RULE = {
+    "pattern": (
+        r"(^|/)(gpt-5(?!-chat|\.[1-4])|gpt-5\.[1-4].*-(?:pro|codex)"
+        r"|gpt-6-(?:astra|luna|sol)|gpt-6\.1-sol)"
+    ),
     "supported": False,
 }
 # Azure uses deployment names. Recognizable GPT-5/o-series names can be
@@ -113,6 +123,7 @@ TEMPERATURE_POLICIES = {
         "model_constraints": [
             AZURE_REASONING_RULE
             | {"pattern": rf"^openai/({UNSUPPORTED_GPT5_PATTERN}|o[134](?:-|$))"},
+            DEFAULT_EFFORT_RULE,
             *CLAUDE_RULES,
             *GEMINI_RULES,
         ],
@@ -120,7 +131,7 @@ TEMPERATURE_POLICIES = {
     "azure": {
         "maximum": 2.0,
         "docs_url": "https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning",
-        "model_constraints": [AZURE_REASONING_RULE],
+        "model_constraints": [AZURE_REASONING_RULE, DEFAULT_EFFORT_RULE],
     },
     "dograh": {
         "description": TEMPERATURE_DESCRIPTION + " Limits depend on the hosted model.",
