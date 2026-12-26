@@ -188,6 +188,69 @@ def test_a_workflow_save_judges_the_models_its_override_names(
         assert DEEPGRAM_NOVA_HOST_REFUSAL in response.json()["detail"]
 
 
+@pytest.fixture
+def nova_default(catalog, configuration):
+    """An organization default whose Nova model lost its host: its connection was moved to a proxy afterwards."""
+    document = configuration(NOVA, PROXY)
+    row = connection("openai", keys=token_hex(12))
+    named = catalog(row, default=True, configuration=document)
+    named.organization_id = ORG_ID
+    return document
+
+
+def _save_override(route, override):
+    """Saves or publishes a workflow holding *override*; returns the response and the write stub."""
+    document = {"model_configuration_override": override}
+    if route == "save":
+        with _workflow_route({}) as db:
+            body = {"workflow_configurations": document}
+            return _workflow_client().put("/workflow/33", json=body), db.update_workflow
+    with _workflow_route(document) as db:
+        workflow = db.get_workflow.return_value
+        db.publish_workflow_draft = AsyncMock(return_value=workflow.released_definition)
+        return _workflow_client().post(
+            "/workflow/33/publish"
+        ), db.publish_workflow_draft
+
+
+@pytest.mark.parametrize("route", ["save", "publish"])
+@pytest.mark.parametrize(
+    "override",
+    [
+        {},
+        {"llm": {"settings": {"temperature": 0.2}}},
+        {"stt": {"settings": {"language": "en"}}},
+    ],
+    ids=["empty", "llm-only", "stt-language-only"],
+)
+def test_a_workflow_is_not_judged_by_the_stt_it_leaves_to_the_organization(
+    enforced, nova_default, route, override
+):
+    response, write = _save_override(route, override)
+
+    assert response.status_code == 200, response.text
+    write.assert_awaited_once()
+
+
+@pytest.mark.parametrize("route", ["save", "publish"])
+@pytest.mark.parametrize("named", ["model", "connection"])
+def test_a_workflow_naming_part_of_its_stt_is_judged_by_the_whole(
+    enforced, nova_default, route, named
+):
+    """The other part comes from the organization default."""
+    stt = {
+        "model": {"settings": {"model": NOVA["model"]}},
+        "connection": {
+            "provider_connection_uuid": nova_default["stt"]["provider_connection_uuid"]
+        },
+    }[named]
+    response, write = _save_override(route, {"stt": stt})
+
+    assert response.status_code == 422, response.text
+    assert DEEPGRAM_NOVA_HOST_REFUSAL in response.json()["detail"]
+    write.assert_not_awaited()
+
+
 def test_a_draft_naming_nova_on_another_host_is_not_published(enforced, configuration):
     override = _override(configuration(NOVA, PROXY))
     with _workflow_route({"model_configuration_override": override}) as db:
