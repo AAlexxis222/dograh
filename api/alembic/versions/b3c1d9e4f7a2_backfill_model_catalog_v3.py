@@ -36,6 +36,11 @@ keeps inheriting whole. The copy of the last draft on the workflows row converts
 or not on its own: no run reads it, and it can hold the settings of a draft that
 was discarded.
 
+connection_settings is stored in clear. A base_url or endpoint with user info, a
+query or a fragment, which the catalog refuses on every write, aborts the
+migration by name when it is the organization's own, and leaves the workflow
+inheriting when an override holds it.
+
 Downgrade is a no-op: older code ignores the binding and still reads the
 retained inline keys.
 """
@@ -45,6 +50,7 @@ import json
 import os
 import re
 import uuid
+from urllib.parse import urlsplit
 
 import sqlalchemy as sa
 from alembic import op
@@ -81,6 +87,7 @@ CONNECTION_FIELDS = frozenset(
 )
 # Connection fields that say where a credential is sent.
 DESTINATION_FIELDS = ("base_url", "endpoint", "region", "aws_region", "location")
+URL_FIELDS = ("base_url", "endpoint")
 # Persisted by older dumps but rejected by the catalog: computed fields, and a
 # field these realtime schemas have since dropped.
 _DROP_SETTINGS = {
@@ -149,6 +156,10 @@ VALUES
 
 class Unconvertible(ValueError):
     """A payload the catalog cannot represent; the row keeps inheriting."""
+
+
+class UrlWithSecret(Unconvertible):
+    """Names the service and the field of a URL that may carry a secret, never the URL."""
 
 
 # --- Frozen copy of the decryption in e2b7c4d9a613 ---
@@ -429,6 +440,24 @@ def apply_partial_overrides(mode, sections, overrides):
     return _complete(mode, merged)
 
 
+def _url(value):
+    """The parts of a service URL; one without a scheme is read as https."""
+    return urlsplit(value if "://" in value else f"https://{value}")
+
+
+def _may_carry_secret(url):
+    """The refusal of the catalog's _validate_connection_urls; a URL that cannot be read is refused too."""
+    if not url:
+        return False
+    if not isinstance(url, str):
+        return True
+    try:
+        parts = _url(url)
+    except ValueError:
+        return True
+    return bool(parts.username or parts.password or parts.query or parts.fragment)
+
+
 def split_service(role, service):
     """Split one service into provider, credentials, connection settings, settings."""
     service = dict(service)
@@ -438,6 +467,9 @@ def split_service(role, service):
     dropped = _DROP_SETTINGS.get((role, provider), frozenset())
     credentials = {k: v for k, v in service.items() if k in CREDENTIAL_FIELDS}
     connection = {k: v for k, v in service.items() if k in CONNECTION_FIELDS}
+    for field in URL_FIELDS:
+        if _may_carry_secret(connection.get(field)):
+            raise UrlWithSecret(f"{role} {field}")
     settings = {
         k: v
         for k, v in service.items()
@@ -601,6 +633,15 @@ def migrate(connection):
                 mode, sections, "Organization default"
             )
             organization_services[row.organization_id] = (mode, sections)
+        except UrlWithSecret as exc:
+            raise _Abort(
+                "connection_url_carries_a_secret",
+                f"organization_configurations:{row.id}:value",
+                f"the {exc} of organization {row.organization_id} has user info, a query or a fragment, "
+                "and the catalog stores connection URLs in clear",
+                "save that URL without them in the release that still runs (a token belongs in the "
+                "key of the service), then run the upgrade again",
+            ) from None
         except Unconvertible as exc:
             summary["organizations_without_default"].append(
                 (row.organization_id, str(exc))
@@ -631,8 +672,14 @@ def migrate(connection):
                 organization_services.get(row.organization_id),
             )
         except Unconvertible as exc:
+            reason = str(exc)
+            if isinstance(exc, UrlWithSecret):
+                reason = (
+                    f"connection_url_carries_a_secret ({reason} of workflow "
+                    f"{row.workflow_id}, organization {row.organization_id})"
+                )
             refused.setdefault((row.kind, row.workflow_id), []).append(
-                (row.kind, row.row_id, str(exc))
+                (row.kind, row.row_id, reason)
             )
             continue
         if services:
