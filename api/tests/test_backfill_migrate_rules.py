@@ -406,6 +406,48 @@ def test_an_ordinary_proxy_url_converts(url):
     ]
 
 
+URL_FORMS = {
+    "scheme": "https://{}proxy.example/v1",
+    "websocket": "wss://{}proxy.example:8443/v1",
+    "no-scheme": "{}proxy.example/v1",
+    "no-scheme-and-port": "{}proxy.example:8443",
+    "two-slashes": "//{}proxy.example/v1",
+    "four-slashes-after-a-scheme": "https:////{}proxy.example/v1",
+    "no-slashes-after-a-scheme": "https:{}proxy.example/v1",
+    "backslashes": "https:\\\\{}proxy.example/v1",
+    "scheme-later-in-the-path": "{}proxy.example/x://y",
+    "two-slashes-and-a-scheme-later": "//{}proxy.example/x://y",
+    "split-by-a-tab": "https:/\t/{}proxy.example/v1",
+    "at-sign-in-the-path": "https://{}proxy.example/v1/@me",
+    "no-scheme-and-at-sign-in-the-path": "{}proxy.example/@me",
+}
+USER_INFOS = {
+    "user-and-password": f"{USER_INFO}@",
+    "user": f"{URL_TOKEN}@",
+    "empty-user": f":{URL_TOKEN}@",
+    "empty-password": f"{URL_TOKEN}:@",
+}
+
+
+@pytest.mark.parametrize("form", URL_FORMS.values(), ids=URL_FORMS.keys())
+def test_user_info_is_refused_in_every_form_of_a_url_and_the_same_url_without_it_is_not(
+    form,
+):
+    assert not migration._may_carry_secret(form.format(""))
+    accepted = [
+        name
+        for name, user_info in USER_INFOS.items()
+        if not migration._may_carry_secret(form.format(user_info))
+    ]
+    assert accepted == []
+
+
+@pytest.mark.parametrize("mark", ["?", "#"])
+@pytest.mark.parametrize("form", URL_FORMS.values(), ids=URL_FORMS.keys())
+def test_a_query_or_a_fragment_is_refused_in_every_form_even_an_empty_one(form, mark):
+    assert migration._may_carry_secret(form.format("") + mark)
+
+
 # --- What the catalog cannot run -------------------------------------------------------------------------------------
 
 
