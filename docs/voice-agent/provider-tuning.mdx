@@ -90,13 +90,15 @@ the run log naming the knob, the model and the reason:
 | `stt.deepgram.ctor.url` | The model is a Flux model. Nova takes a different constructor argument |
 | `stt.deepgram.settings.language_hints` | The model is `flux-general-multi` |
 | Every `stt.dograh` setting and constructor argument | The configured language is one Dograh's Flux proxy serves (`multi` or one of its hinted languages). On any other language Dograh STT is a different service that takes none of them, and every knob is dropped with a warning naming the model and the language |
-| `llm.openai.options.reasoning` and `verbosity` | The model is a `gpt-5` or `gpt-6` reasoning model. On any other model, `gpt-5-chat` included, they are accepted and dropped |
-| `llm.<openai>.settings.temperature` | The model does not reason (`gpt-5-chat` included), or it runs at an effort that takes one, see [below](#temperature-on-reasoning-models). A knob that cannot be honoured is not dropped: the run fails to start with an error naming the model, so remove the temperature or choose another model |
+| `llm.openai.options.reasoning` and `verbosity` | The model is a `gpt-5` or `gpt-6` reasoning model. On any other model, the chat variants (`gpt-5-chat`, `gpt-5.1-chat-latest`…) included, they are accepted and dropped |
+| `llm.<openai>.settings.temperature` | The model does not reason (the chat variants included), or it runs at an effort that takes one, see [below](#temperature-on-reasoning-models). A knob that cannot be honoured is not dropped: the run fails to start with an error naming the model, so remove the temperature or choose another model |
 | `llm.<openai>.settings.max_tokens` | Always, but on a `gpt-5` or `gpt-6` reasoning model it is sent as `max_completion_tokens`, the only completion cap that API accepts |
 
 Which models reason is keyed to the model name, not to the provider: it holds on every wire that
 carries OpenAI's models over chat completions (`openai`, `atlascloud`, `openrouter` as
-`openai/gpt-5…`, `azure`, `dograh`).
+`openai/gpt-5…`, `azure`, `dograh`). The chat variants of every release, `gpt-5-chat` and
+`gpt-5.1-chat-latest` to `gpt-5.6-chat-latest`, do not reason and are left out wherever this page names
+a release.
 
 ### Temperature on reasoning models
 
@@ -243,7 +245,7 @@ not reach it.
 
 `reasoning.effort` and `verbosity` are how the `gpt-5` and `gpt-6` extras above are overridden. They
 are model-dependent: only a `gpt-5` or `gpt-6` reasoning model sends them, and on any other model
-(`gpt-5-chat` included) they are accepted and dropped with a warning in the run log.
+(the chat variants included) they are accepted and dropped with a warning in the run log.
 
 Over chat completions, OpenAI's numbered releases are documented to take function tools only with the
 effort `none`, and a workflow's transitions travel as tools. Any other `reasoning.effort` on
