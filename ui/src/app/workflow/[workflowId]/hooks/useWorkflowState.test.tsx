@@ -327,6 +327,20 @@ describe("useWorkflowState configuration provenance", () => {
         expect(next.result.current.templateContextVariables).toEqual(variables);
     });
 
+    it("a validation that answers after its editor was left marks nothing in the next one", async () => {
+        let answer: (value: unknown) => void = () => {};
+        mocks.validateWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+        const first = renderState();
+        await waitFor(() => expect(first.result.current.configurationState).not.toBeNull());
+        first.unmount();
+        const next = renderState({ workflowId: 43 });
+        await waitFor(() => expect(next.result.current.configurationState).not.toBeNull());
+        await act(async () => {
+            answer({ error: { detail: { is_valid: false, errors: [{ kind: "workflow", id: null, field: null, message: "No end node" }] } } });
+        });
+        expect(next.result.current.workflowValidationErrors).toEqual([]);
+    });
+
     it("refuses to save before the layers are loaded", async () => {
         mocks.getEffective.mockResolvedValueOnce({ error: { detail: "boom" } });
         const { result } = renderState();

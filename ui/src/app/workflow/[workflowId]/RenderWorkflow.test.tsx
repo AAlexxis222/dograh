@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { WorkflowVersionResponse } from '@/client/types.gen';
+import type { FlowNode } from '@/components/flow/types';
 
 import { useWorkflow } from './contexts/WorkflowContext';
 import RenderWorkflow from './RenderWorkflow';
@@ -17,10 +18,12 @@ const mocks = vi.hoisted(() => ({
     tools: vi.fn(),
     updateMetadata: vi.fn(),
     save: vi.fn(),
+    createDraft: vi.fn(),
+    layout: vi.fn(),
     builderEnabled: true as boolean | undefined,
     state: {
         rfInstance: { current: null },
-        nodes: [], edges: [], workflowValidationErrors: [],
+        nodes: [] as FlowNode[], edges: [], workflowValidationErrors: [],
         workflowName: 'Agent', isDirty: false, templateContextVariables: {},
         setNodes: vi.fn(), setEdges: vi.fn(), setIsDirty: vi.fn(), setIsAddNodePanelOpen: vi.fn(),
     },
@@ -34,7 +37,8 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/client', () => ({
     getWorkflowApiV1WorkflowFetchWorkflowIdGet: mocks.workflow,
     getWorkflowVersionsApiV1WorkflowWorkflowIdVersionsGet: mocks.versions,
-    createWorkflowDraftApiV1WorkflowWorkflowIdCreateDraftPost: vi.fn(),
+    createWorkflowDraftApiV1WorkflowWorkflowIdCreateDraftPost: mocks.createDraft,
+    layoutWorkflowApiV1WorkflowLayoutPost: mocks.layout,
     listDocumentsApiV1KnowledgeBaseDocumentsGet: async () => ({ data: { documents: [] } }),
     listToolsApiV1ToolsGet: mocks.tools,
     listRecordingsApiV1WorkflowRecordingsGet: async () => ({ data: { recordings: [] } }),
@@ -96,6 +100,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     useWorkflowStore.setState({ workflowId: 12 });
     mocks.query = 'version=3&source=campaign';
+    mocks.state.nodes = [];
     mocks.builderEnabled = true;
     mocks.versions.mockResolvedValue({ data: [version(21, 'draft'), version(20, 'published')] });
     mocks.tools.mockResolvedValue({ data: [] });
@@ -125,6 +130,30 @@ it('leaves the canvas alone when the builder finishes after another workflow was
     await waitFor(() => expect(mocks.tools).toHaveBeenCalledTimes(2));
     await Promise.resolve();
     expect(mocks.state.setNodes).not.toHaveBeenCalled();
+});
+
+describe.each([
+    ['is still open', 12, true],
+    ['was left for another workflow', 13, false],
+])('when the answer arrives and the editor %s', (_case, openWorkflow, written) => {
+    it.each([
+        ['a new draft', mocks.createDraft, () => screen.getByRole('button', { name: 'Back to draft' }), version(22, 'draft')],
+        ['a tidied layout', mocks.layout, () => document.querySelector('.lucide-brush-cleaning')!.closest('button')!, { positions: [{ id: 'start', x: 40, y: 80 }] }],
+    ])(`${written ? 'writes' : 'does not write'} %s into the canvas`, async (_name, request, button, data) => {
+        mocks.query = 'view=canvas';
+        const nodes = [{ id: 'start', type: 'startCall', position: { x: 0, y: 0 }, data: { name: 'Start' } }] as FlowNode[];
+        useWorkflowStore.setState({ nodes });
+        mocks.state.nodes = nodes;
+        let answer: (value: unknown) => void = () => {};
+        request.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+        render(<RenderWorkflow workflowId={12} initialWorkflowName="Agent" user={{ id: '1' }} />);
+        fireEvent.click(button());
+        expect(request).toHaveBeenCalledOnce();
+        useWorkflowStore.setState({ workflowId: openWorkflow });
+        await act(async () => { answer({ data }); });
+        expect(mocks.state.setNodes).toHaveBeenCalledTimes(written ? 1 : 0);
+        expect(mocks.state.setIsDirty).toHaveBeenCalledTimes(written ? 1 : 0);
+    });
 });
 
 it('holds test calls while the builder is applying changes', () => {
