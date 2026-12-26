@@ -24,7 +24,7 @@ from loguru import logger
 from pydantic import Field
 from websockets.exceptions import ConnectionClosed
 
-from api.errors.failure import origins_only
+from api.errors.failure import extract_http_status, origins_only
 from api.services.pipecat.realtime.conversation import (
     RealtimeConversationMixin,
     opening_request,
@@ -59,6 +59,18 @@ class DograhUltravoxOneShotInputParams(OneShotInputParams):
 
 
 _ULTRAVOX_MAX_TOOL_TIMEOUT_SECS = 40.0
+
+
+class UltravoxJoinError(ConnectionError):
+    """A call that could not be joined, told without its join URL.
+
+    It takes the place of the websocket library's exception, which can hold the
+    URL in its text, in the exceptions it links to and in the server's response.
+    """
+
+    def __init__(self, error: Exception):
+        super().__init__(f"{type(error).__name__}: {origins_only(str(error))}")
+        self.status_code = extract_http_status(error)
 
 
 class DograhUltravoxRealtimeLLMService(
@@ -326,21 +338,27 @@ class DograhUltravoxRealtimeLLMService(
             join_url = await self._start_one_shot_call(params)
             # The join URL is the only credential of the call: a log says its host.
             logger.info(f"Joining Ultravox Realtime call on {endpoint_host(join_url)}")
-            self._socket = await websocket_client.connect(join_url)
+            self._socket = await self._join_call(join_url)
             self._receive_task = self.create_task(self._receive_messages())
             self._call_started = False
         except Exception as e:
-            # The websocket library quotes a URL it refuses, whole.
-            reason = origins_only(str(e))
             logger.error(
                 f"{self}: Ultravox call creation/join failed "
-                f"for tools={tool_names}: {reason}"
+                f"for tools={tool_names}: {e}"
             )
             await self.push_error(
-                f"Failed to connect to Ultravox: {reason}",
+                f"Failed to connect to Ultravox: {e}",
                 e,
                 force_treat_as_permanent=True,
             )
+
+    async def _join_call(self, join_url: str):
+        try:
+            return await websocket_client.connect(join_url)
+        except Exception as e:
+            failure = UltravoxJoinError(e)
+        # Raised out of the handler, or the original would be its __context__.
+        raise failure
 
     async def _receive_messages(self):
         """Receive messages from the Ultravox Realtime WebSocket.
