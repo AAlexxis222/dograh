@@ -362,12 +362,9 @@ async def update_tool_for_user(
                     f"'{definition.get('type')}'. Create a new tool instead."
                 ),
             )
-        definition = merge_tool_headers(definition, existing.definition)
-        await validate_tool_references(
-            definition, organization_id=user.selected_organization_id
-        )
-        definition = await populate_discovered_tools(
+        definition = await prepare_tool_definition_update(
             definition,
+            stored_definition=existing.definition,
             organization_id=user.selected_organization_id,
         )
 
@@ -400,13 +397,15 @@ async def update_tool_for_user(
 
 
 async def prepare_tool_definition_update(
-    definition: dict[str, Any], *, tool_uuid: str, organization_id: int
+    definition: dict[str, Any],
+    *,
+    stored_definition: dict[str, Any] | None,
+    organization_id: int,
 ) -> dict[str, Any]:
-    """The definition a tool update stores: masked secrets restored from the stored
-    tool (responses mask them), references checked, MCP catalog discovered. The
-    update twin of what ``create_tool_for_user`` does before storing."""
-    stored = await db_client.get_tool_by_uuid(tool_uuid, organization_id)
-    definition = merge_tool_headers(definition, stored.definition if stored else None)
+    """The definition a tool update stores: masked secrets restored from
+    *stored_definition* (responses mask them), references checked, MCP catalog
+    discovered. The update twin of what ``create_tool_for_user`` does before storing."""
+    definition = merge_tool_headers(definition, stored_definition)
     await validate_tool_references(definition, organization_id=organization_id)
     return await populate_discovered_tools(definition, organization_id=organization_id)
 
