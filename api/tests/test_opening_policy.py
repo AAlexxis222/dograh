@@ -4,7 +4,11 @@ import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
-from pipecat.frames.frames import CancelFrame
+from pipecat.frames.frames import (
+    CancelFrame,
+    TranscriptionFrame,
+    VADUserStoppedSpeakingFrame,
+)
 
 from api.services.pipecat.answer_classification import MachineSubtype
 from api.tests.test_answer_supervisor_late_speech import late_call, until
@@ -136,6 +140,39 @@ async def test_missing_transcript_without_detection_releases_opening_without_han
         await asyncio.wait_for(c.action, 3)
         assert not c.supervisor.blocks_workflow
         assert not c.generation_messages
+        c.engine.end_call_with_reason.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_greeting_interrupted_by_an_unresolved_turn_releases_the_call(
+    simple_workflow,
+):
+    """The caller's voice started before the greeting and its end has not arrived: the
+    call is released without it, and the turn is answered once, when it does end."""
+    async with late_call(
+        simple_workflow,
+        enabled=False,
+        listening_window_ms=50,
+        machine_utterance_cap_ms=100,
+        external_turns=False,
+        min_words=3,
+        wait_for_output=False,
+    ) as c:
+        await c.start()
+        await asyncio.wait_for(c.output.writing.wait(), 1)
+        words = "Hello are you there"
+        await c.worker.queue_frame(
+            TranscriptionFrame(words, "caller", "", finalized=True)
+        )
+        await asyncio.wait_for(c.action, 3)
+        assert c.output.interruptions == 1
+        assert not c.supervisor.blocks_workflow
+        assert not c.generation_messages  # nothing to answer until the turn ends
+
+        await c.worker.queue_frame(VADUserStoppedSpeakingFrame())
+        await until(lambda: c.generation_messages)
+        assert await c.engine.drain_call_pipeline()
+        assert c.generation_messages == [[{"role": "user", "content": words}]]
         c.engine.end_call_with_reason.assert_not_awaited()
 
 
