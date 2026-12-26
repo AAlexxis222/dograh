@@ -39,6 +39,7 @@ from api.services.pipecat.service_factory import (
     create_tts_service,
     get_llm_runtime_configuration,
     get_stt_settings_update,
+    note_stt_tuned_by,
 )
 from api.services.security.egress_guard import build_resolving_service_hosts
 from api.services.workflow.agent_runtime import AgentRuntime, new_visit_id
@@ -124,14 +125,13 @@ class AgentRuntimeFactory:
         if runtime.user_config is None or runtime.user_config.stt is None:
             return False
 
+        config, tuning = runtime.user_config.stt, runtime.service_tuning
         delta = get_stt_settings_update(
-            stt,
-            self._run_model_configuration.stt,
-            runtime.user_config.stt,
-            tuning=runtime.service_tuning,
+            stt, self._run_model_configuration.stt, config, tuning=tuning
         )
         if delta is None:
             return False
+        note_stt_tuned_by(stt, config, tuning)
         # The service owns live configuration and any required stream restart.
         # In particular, Flux language hints use Configure without reconnecting.
         changed = await stt._update_settings(delta)

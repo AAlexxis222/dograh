@@ -627,12 +627,21 @@ def _note_stt_tuning(factory):
         )
         config = user_config.stt
         service.tuning_note = SttTuningNote(
-            untuned=untuned_stt_settings(service._settings, config, keyterms),
-            tuned=frozenset(tuning_for(tuning, "stt", config.provider).settings),
+            untuned=untuned_stt_settings(service._settings, config, keyterms)
         )
+        note_stt_tuned_by(service, config, tuning)
         return service
 
     return wrapped
+
+
+def note_stt_tuned_by(
+    stt: STTService, config: BaseSTTConfiguration, tuning: dict | None
+) -> None:
+    """Record on ``stt`` which settings the agent it now serves tunes."""
+    note = getattr(stt, "tuning_note", SttTuningNote())
+    tuned = frozenset(tuning_for(tuning, "stt", config.provider).settings)
+    stt.tuning_note = replace(note, tuned=tuned)
 
 
 def _put_back_untuned_settings(stt: STTService, plan) -> dict[str, Any]:
@@ -642,12 +651,9 @@ def _put_back_untuned_settings(stt: STTService, plan) -> dict[str, Any]:
     bot's last reply in ``agent_context``), and nobody tuned that.
     """
     note = getattr(stt, "tuning_note", SttTuningNote())
-    tuned = frozenset(plan.settings)
-    if note.tuned != tuned:
-        stt.tuning_note = replace(note, tuned=tuned)
     return {
         name: note.untuned.get(name)
-        for name in note.tuned - tuned
+        for name in note.tuned - plan.settings.keys()
         if hasattr(stt._settings, name)
     }
 
@@ -672,6 +678,9 @@ def get_stt_settings_update(
     and only once the checks below let an update through. A setting that the
     preceding agent tuned and the destination does not goes back to its
     untuned value.
+
+    Nothing changes on ``stt`` here: whoever applies the update records it with
+    ``note_stt_tuned_by``.
     """
     connection_fields = (
         "provider",

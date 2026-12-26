@@ -355,8 +355,33 @@ def google_credentials(monkeypatch):
     monkeypatch.setattr(f"{google}.speech_v2.SpeechAsyncClient", Mock())
 
 
+def on_a_call(stt):
+    """``stt`` with its connections and messages replaced by a list of what it did with them."""
+    done = []
+
+    def note(what):
+        async def call(*_, **__):
+            done.append(what)
+
+        return call
+
+    for name in (
+        *("_connect", "_request_reconnect", "_reconnect_if_needed"),
+        *("_transport_send_json", "_ws_send", "_send_update_configuration"),
+    ):
+        if hasattr(stt, name):
+            is_message = "send" in name
+            setattr(stt, name, note("message" if is_message else "connection"))
+    stt._disconnect = AsyncMock()
+    stt._transport_is_active = Mock(return_value=True)
+    stt._session_ready = True
+    stt._audio_stream = stt._websocket = Mock()
+    return done
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("live", _LIVE_STT)
-def test_a_transfer_leaves_an_untuned_agent_the_settings_of_an_untuned_call(
+async def test_a_transfer_leaves_an_untuned_agent_the_settings_of_an_untuned_call(
     live, google_credentials
 ):
     config_name, fields, options = _LIVE_STT[live]
@@ -374,12 +399,9 @@ def test_a_transfer_leaves_an_untuned_agent_the_settings_of_an_untuned_call(
             tuning=document(settings),
         )
 
-    def hand_over(stt, settings):
-        delta = service_factory.get_stt_settings_update(
-            stt, config, config, tuning=document(settings)
-        )
-        if delta is not None:
-            stt._settings.apply_update(delta)
+    async def hand_over(stt, settings):
+        on_a_call(stt)
+        await retune(factory_for(stt, config), config, document(settings))
 
     def is_untuned(stt, name, before):
         after = getattr(stt._settings, name)
@@ -410,13 +432,13 @@ def test_a_transfer_leaves_an_untuned_agent_the_settings_of_an_untuned_call(
             continue
         first_agent_tuned = build({name: tuned})
         assert getattr(first_agent_tuned._settings, name) != before, name
-        hand_over(first_agent_tuned, {})
+        await hand_over(first_agent_tuned, {})
         assert is_untuned(first_agent_tuned, name, before), name
 
         second_agent_tuned = build({})
-        hand_over(second_agent_tuned, {name: tuned})
+        await hand_over(second_agent_tuned, {name: tuned})
         assert getattr(second_agent_tuned._settings, name) != before, name
-        hand_over(second_agent_tuned, {})
+        await hand_over(second_agent_tuned, {})
         assert is_untuned(second_agent_tuned, name, before), name
     # The save takes no value for turn_detection_mode but the untuned one.
     assert set(never_tuned) <= {"turn_detection_mode"}, "add a value to _TUNED_VALUES"
