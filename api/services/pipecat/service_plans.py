@@ -22,6 +22,7 @@ from api.services.configuration.registry import (
 )
 from api.services.pipecat.service_tuning import (
     ALL,
+    EMPTY_PLAN,
     TuningPlan,
     coerce_settings,
     tuning_for,
@@ -292,6 +293,25 @@ def warn_dropped_flux_tts(plan) -> None:
 def elevenlabs_tts_ctor(plan) -> dict:
     """The constructor arguments of ElevenLabs TTS that a run can tune."""
     return {"reconnect_on_error": False, **tts_provider_ctor(plan)}
+
+
+def realtime_plan(tuning: dict | None, provider: str, model: str) -> TuningPlan:
+    """The run's realtime plan, empty for GPT-Live.
+
+    GPT-Live is another protocol behind the ``openai_realtime`` row and has none
+    of its knobs, so each one is dropped and logged.
+    """
+    plan = tuning_for(tuning, "realtime", provider)
+    if provider != ServiceProviders.OPENAI_REALTIME or model != "gpt-live-1":
+        return plan
+    warn_dropped(
+        "settings",
+        "realtime.openai_realtime",
+        model,
+        plan.settings,
+        "GPT-Live takes no tuning",
+    )
+    return EMPTY_PLAN
 
 
 REALTIME_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {

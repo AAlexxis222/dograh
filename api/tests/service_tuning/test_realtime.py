@@ -203,6 +203,34 @@ def test_openai_stt_realtime_api_option_switches_service():
     assert cls.call_args.kwargs["turn_detection"] is False
 
 
+def test_gpt_live_names_each_openai_realtime_knob_it_drops():
+    # gpt-live-1 is another protocol behind the same provider, so the save
+    # cannot refuse a knob it does not have.
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="WARNING", format="{message}")
+    try:
+        with patch(
+            "api.services.pipecat.realtime.openai_live.DograhOpenAILiveLLMService"
+        ):
+            create_realtime_llm_service(
+                _rt("openai_realtime", "gpt-live-1", backend_model="gpt-5.4-mini"),
+                audio_config(),
+                tuning={
+                    "realtime": {
+                        "openai_realtime": {
+                            "settings": {"noise_reduction": "near_field", "speed": 1.2}
+                        }
+                    }
+                },
+            )
+    finally:
+        logger.remove(sink)
+    for knob in ("noise_reduction", "speed"):
+        path = f"realtime.openai_realtime.settings.{knob}"
+        assert [line for line in lines if path in line and "gpt-live-1" in line], knob
+    assert len(lines) == 2
+
+
 def test_azure_realtime_shares_the_openai_session_knobs():
     tuning = {
         "realtime": {

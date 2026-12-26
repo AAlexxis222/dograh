@@ -86,6 +86,7 @@ from api.services.pipecat.service_plans import (
     dialogue_plan,
     elevenlabs_tts_ctor,
     nova_ctor_allowed,
+    realtime_plan,
     stt_plan,
     tts_provider_ctor,
     warn_dropped_flux_tts,
@@ -1989,7 +1990,7 @@ def create_realtime_llm_service(
         if provider == ServiceProviders.GOOGLE_VERTEX_REALTIME.value
         else None
     )
-    plan = tuning_for(tuning, "realtime", provider)
+    plan = realtime_plan(tuning, provider, model)
 
     logger.info(
         f"Creating realtime LLM service: provider={provider}, model={model}, "
