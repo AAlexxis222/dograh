@@ -168,7 +168,7 @@ describe("workflow model configuration", () => {
 
     it("keeps legacy inline settings until a configuration is chosen", async () => {
         const { onSave, saveAt } = renderCard({ model_overrides: { llm: { temperature: 0.4 } } });
-        expect(screen.getByRole("status").textContent).toContain("custom model settings");
+        expect(screen.getByRole("status").textContent).toContain("They are no longer used: calls run on the organization default");
         expect(screen.getByLabelText("Configuration").textContent).toBe("Existing workflow override");
         // Looking at Custom and coming back leaves them alone.
         fireEvent.mouseDown(tab("Custom"));

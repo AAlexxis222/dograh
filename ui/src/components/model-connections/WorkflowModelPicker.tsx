@@ -23,7 +23,7 @@ function status(model: WorkflowModelOverride): { text: string; tone: "muted" | "
     }
     switch (binding.kind) {
         case "none": return { text: "No configuration chosen yet. Pick one below, or set an organization default in Models.", tone: "warn" };
-        case "legacy": return { text: "This agent has custom model settings saved before named configurations existed. They stay in use until you choose a configuration or switch to Custom.", tone: "warn" };
+        case "legacy": return { text: "This agent has custom model settings saved before named configurations existed. They are no longer used: calls run on the organization default until you choose a configuration or switch to Custom.", tone: "warn" };
         case "unavailable": return { text: "The selected configuration is unavailable. Choose another one below.", tone: "warn" };
         case "existing": return { text: `Following ${binding.base.name}${binding.isDefault ? ", the organization default" : ""}.`, tone: "muted" };
         default: return { text: "", tone: "muted" };
