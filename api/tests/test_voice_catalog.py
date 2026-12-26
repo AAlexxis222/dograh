@@ -788,8 +788,8 @@ def provider(request, connection):
 
 @pytest.mark.parametrize(
     "answer",
-    ["169.254.169.254", "10.0.0.7", "127.0.0.1", None],
-    ids=["metadata", "private", "loopback", "unresolved"],
+    ["169.254.169.254", "10.0.0.7", "127.0.0.1"],
+    ids=["metadata", "private", "loopback"],
 )
 @pytest.mark.asyncio
 async def test_a_listing_never_leaves_for_an_address_the_guard_refuses(
@@ -797,12 +797,10 @@ async def test_a_listing_never_leaves_for_an_address_the_guard_refuses(
 ):
     """The host passed when the connection was saved and its DNS was repointed later. Every refusal reads the same."""
 
-    def resolve(*_args, **_kwargs):
-        if answer is None:
-            raise socket.gaierror
-        return [(socket.AF_INET, 1, 6, "", (answer, 443))]
-
-    monkeypatch.setattr("socket.getaddrinfo", resolve)
+    monkeypatch.setattr(
+        "socket.getaddrinfo",
+        lambda *a, **k: [(socket.AF_INET, 1, 6, "", (answer, 443))],
+    )
 
     with pytest.raises(HTTPException) as refused:
         await voice_catalog.get_connection_voices(provider, 42, connection.uuid)
@@ -812,6 +810,28 @@ async def test_a_listing_never_leaves_for_an_address_the_guard_refuses(
     assert (refused.value.status_code, refused.value.detail) == (
         400,
         f"Invalid {name} connection base URL",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_does_not_resolve_asks_to_try_again(
+    enforced, monkeypatch, connection, provider, sent
+):
+    """A DNS failure says nothing against the connection, so it reads like any other network failure."""
+
+    def resolve(*_args, **_kwargs):
+        raise socket.gaierror
+
+    monkeypatch.setattr("socket.getaddrinfo", resolve)
+
+    with pytest.raises(HTTPException) as failed:
+        await voice_catalog.get_connection_voices(provider, 42, connection.uuid)
+
+    assert sent == []
+    name = voice_catalog.VOICE_CATALOGS[provider].name
+    assert (failed.value.status_code, failed.value.detail) == (
+        502,
+        f"Could not load voices from {name}. Try again.",
     )
 
 
