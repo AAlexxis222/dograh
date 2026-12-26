@@ -12,7 +12,7 @@ from pipecat.utils.run_context import set_current_run_id
 from starlette.responses import HTMLResponse, Response
 
 from api.db import db_client
-from api.enums import WorkflowRunState
+from api.enums import TelephonyCallStatus, WorkflowRunState
 from api.errors.telephony_errors import (
     CALL_NOT_ATTENDED_MESSAGE_ES,
     CALLER_LANGUAGE,
@@ -61,6 +61,13 @@ def _connect_action_twiml(call_ended: bool) -> str:
         f"{escape(CALL_NOT_ATTENDED_MESSAGE_ES)}"
         "</Say><Hangup/></Response>"
     )
+
+
+def _refused_before_talking(run) -> bool:
+    """Whether the run was refused with the call already up: ``mark_workflow_run_failed`` completes it with this
+    status, which no conversation ends with."""
+    status = (run.gathered_context or {}).get("call_status")
+    return status == TelephonyCallStatus.ERROR.value
 
 
 @router.post("/twiml", include_in_schema=False)
@@ -223,7 +230,8 @@ async def handle_twilio_connect_action(
     # The row turns `completed` only at the end of teardown, after the hangup
     # that triggers this request; the mark covers the gap.
     run_ending = await get_run_ending()
-    call_ended = run.state == WorkflowRunState.COMPLETED.value or (
+    completed = run.state == WorkflowRunState.COMPLETED.value
+    call_ended = (completed and not _refused_before_talking(run)) or (
         await run_ending.is_marked(workflow_run_id)
     )
     logger.info(
