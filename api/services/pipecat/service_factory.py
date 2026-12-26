@@ -1832,6 +1832,7 @@ def _require_llm_keys(
     api_key: str | None,
     aws_access_key: str | None,
     aws_secret_key: str | None,
+    project_id: str | None,
 ) -> None:
     """Refuse a provider that cannot be built without a key and has none."""
     if provider in _LLM_KEY_REQUIRED:
@@ -1842,6 +1843,11 @@ def _require_llm_keys(
             ("aws_access_key", "AWS access key", aws_access_key),
             ("aws_secret_key", "AWS secret key", aws_secret_key),
         )
+    elif provider == ServiceProviders.GOOGLE_VERTEX.value:
+        # A connection always names its project, and may leave the sign-in to the
+        # platform. A build without one names no connection: voicemail and QA
+        # with a provider of their own would run on the platform's identity.
+        required = (("project_id", "project ID", project_id),)
     else:
         return
     # A configuration carries the enum member, whose f-string is not its value.
@@ -1931,7 +1937,7 @@ def create_llm_service_from_provider(
     config_cls = REGISTRY[ServiceType.LLM].get(provider)
     if config_cls is None:
         raise HTTPException(status_code=400, detail=f"Invalid LLM provider {provider}")
-    _require_llm_keys(provider, api_key, aws_access_key, aws_secret_key)
+    _require_llm_keys(provider, api_key, aws_access_key, aws_secret_key, project_id)
     if isinstance(temperature, NotGiven):
         temperature = config_cls.model_fields["temperature"].default
     try:
