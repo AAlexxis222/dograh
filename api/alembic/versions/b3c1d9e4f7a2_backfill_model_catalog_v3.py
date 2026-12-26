@@ -89,6 +89,35 @@ CONNECTION_FIELDS = frozenset(
 # Connection fields that say where a credential is sent.
 DESTINATION_FIELDS = ("base_url", "endpoint", "region", "aws_region", "location")
 URL_FIELDS = ("base_url", "endpoint")
+# Frozen copy of what the registry uses at this revision for one that is not stored.
+_DESTINATION_DEFAULTS = {
+    ("llm", "openai"): {"base_url": "https://api.openai.com/v1"},
+    ("llm", "atlascloud"): {"base_url": "https://api.atlascloud.ai/v1"},
+    ("llm", "google_vertex"): {"location": "global"},
+    ("llm", "openrouter"): {"base_url": "https://openrouter.ai/api/v1"},
+    ("llm", "aws_bedrock"): {"aws_region": "us-east-1"},
+    ("llm", "speaches"): {"base_url": "http://localhost:11434/v1"},
+    ("llm", "huggingface"): {"base_url": "https://router.huggingface.co/v1"},
+    ("llm", "minimax"): {"base_url": "https://api.minimax.io/v1"},
+    ("llm", "sarvam"): {"base_url": "https://api.sarvam.ai/v1"},
+    ("tts", "deepgram"): {"base_url": "https://api.eu.deepgram.com"},
+    ("tts", "murf"): {"base_url": "https://global.api.murf.ai"},
+    ("tts", "elevenlabs"): {"base_url": "https://api.elevenlabs.io"},
+    ("tts", "openai"): {"base_url": "https://api.openai.com/v1"},
+    ("tts", "speaches"): {"base_url": "http://localhost:8000/v1"},
+    ("tts", "minimax"): {"base_url": "https://api.minimax.io/v1/t2a_v2"},
+    ("tts", "azure_speech"): {"region": "westeurope"},
+    ("stt", "deepgram"): {"base_url": "https://api.eu.deepgram.com"},
+    ("stt", "openai"): {"base_url": "https://api.openai.com/v1"},
+    ("stt", "google"): {"location": "global"},
+    ("stt", "speaches"): {"base_url": "http://localhost:8000/v1"},
+    ("stt", "huggingface"): {"base_url": "https://router.huggingface.co/hf-inference"},
+    ("stt", "azure_speech"): {"region": "westeurope"},
+    ("stt", "elevenlabs"): {"base_url": "https://api.elevenlabs.io"},
+    ("embeddings", "openrouter"): {"base_url": "https://openrouter.ai/api/v1"},
+    ("realtime", "aws_nova_sonic"): {"aws_region": "eu-north-1"},
+    ("realtime", "google_vertex_realtime"): {"location": "global"},
+}
 # Persisted by older dumps but rejected by the catalog: computed fields, and a
 # field these realtime schemas have since dropped.
 _DROP_SETTINGS = {
@@ -379,7 +408,45 @@ def _secrets(value):
     return [key for key in (value if isinstance(value, list) else [value]) if key]
 
 
-def _lay_over(base, override):
+_SCHEME_CLASS = {"http": "http", "ws": "http", "https": "https", "wss": "https"}
+_DEFAULT_PORT = {"http": 80, "https": 443}
+
+
+def _destination(role, service, field):
+    """Where a destination field sends the key: the same value for every spelling of one place.
+
+    Frozen copy of the rule in api.services.configuration.secret_destination."""
+    value = service.get(field)
+    if value is None or value == "":
+        defaults = _DESTINATION_DEFAULTS.get((role, service.get("provider")), {})
+        value = defaults.get(field)
+    if field not in URL_FIELDS or not isinstance(value, str):
+        return value
+    try:
+        parts = _url(value)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return value
+    if not host or "{{" in host:
+        return value
+    scheme = _SCHEME_CLASS.get(parts.scheme, parts.scheme)
+    return (
+        scheme,
+        host.rstrip("."),
+        port if port is not None else _DEFAULT_PORT.get(scheme),
+        parts.path.rstrip("/") or "/",
+        parts.query,
+    )
+
+
+def _same_destination(role, service, other):
+    return all(
+        _destination(role, service, field) == _destination(role, other, field)
+        for field in DESTINATION_FIELDS
+    )
+
+
+def _lay_over(role, base, override):
     """The organization's service with a same-provider override on top.
 
     A credential and its destination come from the same side: the organization's
@@ -404,11 +471,13 @@ def _lay_over(base, override):
         if "aws_access_key" in own:
             # AWS credentials are one set: the session token goes with its access key.
             inherited.pop("aws_session_token", None)
-    merged = {**inherited, **override}
-    moved = any(
-        (merged.get(field) or None) != (base.get(field) or None)
-        for field in DESTINATION_FIELDS
-    )
+    # An empty destination is the default: the catalog reads it only when it is left out.
+    merged = {
+        field: value
+        for field, value in {**inherited, **override}.items()
+        if field not in DESTINATION_FIELDS or value not in (None, "")
+    }
+    moved = not _same_destination(role, merged, base)
     carries_organization_secret = any(
         key in _secrets(merged.get(field))
         for field in CREDENTIAL_FIELDS
@@ -446,7 +515,7 @@ def apply_partial_overrides(mode, sections, overrides):
                 raise Unconvertible(f"{role}_override_without_provider_credentials")
             merged[role] = dict(override)
         else:
-            merged[role] = _lay_over(base, override)
+            merged[role] = _lay_over(role, base, override)
     return _complete(mode, merged)
 
 

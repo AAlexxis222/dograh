@@ -4,6 +4,7 @@ The connection is a stand-in, so these run without a database, except the last o
 in use is a question for the real SQL.
 """
 
+import itertools
 import json
 from secrets import token_hex
 from types import SimpleNamespace
@@ -15,6 +16,8 @@ from api.db.models import (
     OrganizationConfigurationModel,
     WorkflowDefinitionModel,
 )
+from api.services.configuration.registry import REGISTRY
+from api.services.configuration.secret_destination import same_service_destination
 from api.tests._at_rest_seed import new_context
 from api.tests._migration_sql import load_migration
 
@@ -297,6 +300,69 @@ def test_a_section_without_a_provider_refuses_its_workflow_and_not_the_upgrade(
     )
     assert connection.models_of("workflow_definitions", PUBLISHED) is None
     assert connection.models_of("workflow_definitions", 80) is not None
+
+
+# --- One destination, several spellings ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("role", "organization", "override"),
+    [
+        ("stt", "https://proxy.example", "https://proxy.example/"),
+        ("stt", None, "https://api.eu.deepgram.com"),
+        ("stt", "https://api.eu.deepgram.com", None),
+        ("stt", "https://api.eu.deepgram.com", ""),
+        ("llm", "https://api.openai.com/v1", "https://api.openai.com/v1/"),
+        ("llm", None, "https://API.openai.com:443/v1"),
+    ],
+)
+def test_the_organization_destination_spelled_another_way_moves_no_key(
+    role, organization, override
+):
+    provider = {"stt": "deepgram", "llm": "openai"}[role]
+    section = {"provider": provider, "api_key": ORG_KEY, "model": "m"}
+    if organization:
+        section["base_url"] = organization
+    connection = _Connection(
+        _v2(**{role: section}),
+        _definition(PUBLISHED, **{role: {"base_url": override, "model": "own"}}),
+    )
+
+    migration.migrate(connection)
+
+    models = connection.models_of("workflow_definitions", PUBLISHED)
+    _, credentials, connection_settings, settings = models[role]
+    assert credentials == {"api_key": ORG_KEY}
+    assert settings == {"model": "own"}
+    # An empty URL is the default: written down, it would refuse every call.
+    assert connection_settings == ({"base_url": override} if override else {})
+
+
+def _services():
+    return [
+        (service_type.name.lower(), str(provider), schema.model_fields)
+        for service_type, schemas in REGISTRY.items()
+        for provider, schema in schemas.items()
+    ]
+
+
+def test_it_tells_destinations_apart_as_the_application_does():
+    compared = 0
+    for role, provider, fields in _services():
+        for field in fields.keys() & set(migration.DESTINATION_FIELDS):
+            default = fields[field].get_default(call_default_factory=True)
+            values = [None, "", "https://other.example", "https://other.example/", "x"]
+            if isinstance(default, str):
+                values += [default, default + "/", default.upper()]
+            sections = [{"provider": provider}] + [
+                {"provider": provider, field: value} for value in values
+            ]
+            for one, other in itertools.product(sections, repeat=2):
+                compared += 1
+                assert migration._same_destination(
+                    role, one, other
+                ) == same_service_destination(role, one, other), (role, one, other)
+    assert compared > 1000
 
 
 # --- Archived versions a campaign pins, on real SQL ------------------------------------------------------------------
