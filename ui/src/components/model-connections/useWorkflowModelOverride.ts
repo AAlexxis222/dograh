@@ -12,6 +12,20 @@ import { customOverride, describeWorkflowModel, followOverride, isComplete, over
 
 const SAVE_DELAY_MS = 400;
 
+/** Runs saves one at a time, in order, and counts the ones queued or running. */
+function useSaveQueue() {
+    const queue = useRef<Promise<unknown>>(Promise.resolve());
+    const unsettled = useRef(0);
+    const enqueue = useCallback((save: () => Promise<boolean>): Promise<boolean> => {
+        unsettled.current += 1;
+        const run = () => save().finally(() => { unsettled.current -= 1; });
+        const result = queue.current.then(run, run);
+        queue.current = result;
+        return result;
+    }, []);
+    return { enqueue, unsettled };
+}
+
 /**
  * Edit a workflow's model settings: follow a preset configuration, or build
  * custom settings from scratch.
@@ -38,9 +52,8 @@ export function useWorkflowModelOverride({ workflowConfigurations, onSave }: {
     const [error, setError] = useState<string | null>(null);
     const latest = useRef<{ spec: ConfigurationSpec | null }>({ spec: null });
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const queue = useRef<Promise<unknown>>(Promise.resolve());
-    // Saves queued or running, and whether saved configurations arrived meanwhile.
-    const unsettled = useRef(0);
+    const { enqueue, unsettled } = useSaveQueue();
+    // Whether saved configurations arrived while an edit was waiting or being sent.
     const arrived = useRef(false);
     const mounted = useRef(true);
     // The preset the agent followed before custom settings were started, so
@@ -59,31 +72,26 @@ export function useWorkflowModelOverride({ workflowConfigurations, onSave }: {
     const showSaved = useCallback(() => {
         arrived.current = Boolean(latest.current.spec) || unsettled.current > 0;
         if (!arrived.current) setPending(null);
-    }, []);
+    }, [unsettled]);
 
     // Saves are serialized so a later edit can never be overtaken by an
     // earlier request's response. Resolves to whether the save succeeded.
-    const persist = useCallback((override: ModelConfigurationOverride): Promise<boolean> => {
-        unsettled.current += 1;
-        const run = async () => {
+    const persist = useCallback(async (override: ModelConfigurationOverride): Promise<boolean> => {
+        const ok = await enqueue(async () => {
             if (mounted.current) { setSaving(true); setError(null); }
             try {
                 await onSave(overridePatch(override));
-                unsettled.current -= 1;
-                if (arrived.current) showSaved();
                 return true;
             } catch (cause) {
-                unsettled.current -= 1;
                 if (mounted.current) setError(cause instanceof Error ? cause.message : "Failed to save model settings");
                 return false;
             } finally {
                 if (mounted.current) setSaving(false);
             }
-        };
-        const result = queue.current.then(run, run);
-        queue.current = result;
-        return result;
-    }, [onSave, showSaved]);
+        });
+        if (ok && arrived.current) showSaved();
+        return ok;
+    }, [enqueue, onSave, showSaved]);
 
     const flush = useCallback(async () => {
         if (timer.current) { clearTimeout(timer.current); timer.current = null; }
@@ -96,7 +104,7 @@ export function useWorkflowModelOverride({ workflowConfigurations, onSave }: {
         // unsaved, and is retried on the next change or on leaving. A later one
         // being sent was built on it and replaces it.
         if (!ok && latest.current.spec === null && unsettled.current === 0) latest.current.spec = spec;
-    }, [catalog, connections.connections, persist]);
+    }, [catalog, connections.connections, persist, unsettled]);
     const flushRef = useRef(flush);
     flushRef.current = flush;
 
