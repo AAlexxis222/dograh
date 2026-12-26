@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UnsavedChangesProvider } from "@/context/UnsavedChangesContext";
+import { createUuid } from "@/lib/uuid";
 
 import { useWorkflowState } from "../hooks/useWorkflowState";
 import { useWorkflowStore } from "../stores/workflowStore";
@@ -12,6 +13,7 @@ import { EditorSetup, type EditorView } from "./EditorSetup";
 const mocks = vi.hoisted(() => ({
     update: vi.fn(),
     getEffective: vi.fn(),
+    uploadUrl: vi.fn(),
     specs: { specs: [] as never[], bySpecName: new Map<string, never>(), loading: true },
     layers: {
         effective: {
@@ -31,6 +33,10 @@ vi.mock("@/client", async (original) => ({
     updateWorkflowApiV1WorkflowWorkflowIdPut: mocks.update,
     validateWorkflowApiV1WorkflowWorkflowIdValidatePost: vi.fn(async () => ({ data: { is_valid: true, errors: [] } })),
 }));
+vi.mock("@/client/sdk.gen", async (original) => ({
+    ...(await original<object>()),
+    getAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPost: mocks.uploadUrl,
+}));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@/components/flow/renderer", () => ({ useNodeSpecs: () => mocks.specs }));
 vi.mock("@/context/OrgConfigContext", () => ({ useOrgConfig: () => ({ externalPbxIntegrationsEnabled: false }) }));
@@ -42,6 +48,7 @@ vi.mock("@/components/model-connections/WorkflowModelPicker", () => ({ WorkflowM
 vi.mock("../settings/components/PromptCachingSection", () => ({ PromptCachingSection: () => null }));
 vi.mock("./EmbedDialog", () => ({ EmbedDialog: () => null }));
 vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
+vi.stubGlobal("fetch", async () => ({ ok: true })); // the upload to storage
 
 const user = { id: "u" };
 const flow = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 0 } };
@@ -128,6 +135,23 @@ it("cannot save General with a turn stop timeout the API refuses", async () => {
         fireEvent.change(screen.getByLabelText("User Turn Stop Timeout (seconds)"), { target: { value: seconds } });
         expect(saveButton.disabled).toBe(disabled);
     }
+});
+
+it("cannot save General while an audio is uploading, and saves it once it is there", async () => {
+    await open("settings", "Agent Name", true);
+    await click(screen.getByLabelText("Use Ambient Noise"));
+    const saveButton = screen.getByText("Save General Settings") as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(false);
+    let answer: (value: unknown) => void = () => {};
+    mocks.uploadUrl.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const file = new File(["audio"], "office.wav", { type: "audio/wav" });
+    await act(async () => { fireEvent.change(document.querySelector("input[type=file]")!, { target: { files: [file] } }); });
+    expect(saveButton.disabled).toBe(true);
+    const uploaded = createUuid();
+    await act(async () => { answer({ data: { upload_url: "https://storage.test/office", storage_key: uploaded, storage_backend: "s3" } }); });
+    expect(saveButton.disabled).toBe(false);
+    await click(saveButton);
+    expect(lastSave().workflow_configurations.ambient_noise_configuration).toMatchObject({ enabled: true, storage_key: uploaded });
 });
 
 it("keeps what was typed in another section when the re-read after a General save fails", async () => {
