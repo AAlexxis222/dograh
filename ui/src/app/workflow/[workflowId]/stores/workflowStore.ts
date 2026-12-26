@@ -5,6 +5,8 @@ import { create } from 'zustand';
 import { WorkflowError } from '@/client/types.gen';
 import { FlowEdge, FlowNode } from '@/components/flow/types';
 
+import { canvasAfterSave } from '../utils/savedCanvas';
+
 interface HistoryState {
   nodes: FlowNode[];
   edges: FlowEdge[];
@@ -60,6 +62,12 @@ interface WorkflowActions {
   addNode: (node: FlowNode) => void;
   updateNode: (nodeId: string, updates: Partial<FlowNode>) => void;
   deleteNode: (nodeId: string) => void;
+
+  /** The answer to a save of `sent`: the server's canvas, except what was edited since. */
+  applySavedCanvas: (
+    sent: { nodes: FlowNode[]; edges: FlowEdge[] },
+    saved?: { nodes?: FlowNode[]; edges?: FlowEdge[] }
+  ) => void;
 
   // Edge operations
   setEdges: (edges: FlowEdge[], changes?: EdgeChange<FlowEdge>[]) => void;
@@ -279,6 +287,8 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       });
     });
   },
+
+  applySavedCanvas: (sent, saved) => set((state) => canvasAfterSave(state, sent, saved)),
 
   setEdges: (edges, changes) => {
     // Determine whether to push to history and set isDirty based on change types

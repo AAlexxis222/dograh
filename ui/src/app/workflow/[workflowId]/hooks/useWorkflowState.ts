@@ -156,6 +156,7 @@ export const useWorkflowState = ({
         commitDeletion,
         setNodes,
         setEdges,
+        applySavedCanvas,
         setIsDirty,
         setIsAddNodePanelOpen,
         setWorkflowValidationErrors,
@@ -386,17 +387,8 @@ export const useWorkflowState = ({
                 }
                 logger.error(`Error saving workflow: ${JSON.stringify(response.error)}`);
             } else {
-                setIsDirty(false);
+                applySavedCanvas(flow, response.data?.workflow_definition as Partial<typeof flow> | undefined);
                 if (response.data) {
-                    // Reload server state into the canvas — the backend may
-                    // have mutated the definition (e.g. minted a missing
-                    // trigger_path) and is the source of truth post-save.
-                    // Passing no `changes` arg skips history/dirty tracking.
-                    const wf = response.data.workflow_definition as
-                        | { nodes?: FlowNode[]; edges?: FlowEdge[] }
-                        | undefined;
-                    if (wf?.nodes) setNodes(wf.nodes);
-                    if (wf?.edges) setEdges(wf.edges);
                     result = savedVersion(response.data);
                     saveSucceeded = true;
                 }
@@ -415,9 +407,7 @@ export const useWorkflowState = ({
         return result;
     }, [
         workflowId,
-        setIsDirty,
-        setNodes,
-        setEdges,
+        applySavedCanvas,
         user,
         validateWorkflow,
         editingDisabled,
