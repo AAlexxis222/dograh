@@ -24,6 +24,7 @@ from api.services.pipecat.agent_runtime_factory import AgentRuntimeFactory
 from api.services.pipecat.event_handlers import register_event_handlers
 from api.services.pipecat.pre_call_fetch import PreCallFetchResult
 from api.services.pipecat.termination_funnel_processor import TerminationFunnelProcessor
+from api.services.security.credential_box import CredentialUnreadable
 from api.services.workflow.pipecat_engine import PipecatEngine
 
 RUN_CONFIG = "authorized-configuration"
@@ -390,6 +391,76 @@ async def test_a_first_agent_that_cannot_be_built_ends_the_call_with_its_reason(
     assert "sk-not-for-the-run" not in reason
     call.engine.start_initial_agent.assert_not_awaited()
     call.engine.queue_node_opening.assert_not_awaited()
+
+
+def _settled_fetch() -> asyncio.Future:
+    settled = asyncio.get_running_loop().create_future()
+    settled.set_result(
+        PreCallFetchResult(model_overrides={"llm": {}}, outcome="completed")
+    )
+    return settled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(RuntimeError("database is down"), id="snapshot_write_failed"),
+        pytest.param(
+            CredentialUnreadable("provider_connections:9:credentials", "unknown key"),
+            id="credential_unreadable",
+        ),
+    ],
+)
+async def test_model_overrides_that_cannot_be_applied_end_the_call_with_the_reason(
+    monkeypatch, error
+):
+    """They are applied with the caller on the line, like the build that follows."""
+    call = Call(monkeypatch, fetch_task=_settled_fetch())
+    call.apply_overrides.side_effect = error
+
+    connected = await call.ready()
+    await asyncio.wait_for(connected, 1)
+
+    call.engine.end_call_with_reason.assert_awaited_once_with(
+        EndTaskReason.PIPELINE_ERROR.value
+    )
+    assert str(error) in call.engine.active_agent.describe()["error"]
+    call.engine.finalize_initial_agent.assert_not_called()
+    call.engine.queue_node_opening.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_pre_call_fetch_that_raises_ends_the_call_with_the_reason(monkeypatch):
+    failed = asyncio.get_running_loop().create_future()
+    failed.set_exception(RuntimeError("fetch broke"))
+    call = Call(monkeypatch, fetch_task=failed)
+
+    connected = await call.ready()
+    await asyncio.wait_for(connected, 1)
+
+    call.engine.end_call_with_reason.assert_awaited_once_with(
+        EndTaskReason.PIPELINE_ERROR.value
+    )
+    call.engine.finalize_initial_agent.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_call_start_is_not_a_failed_build(monkeypatch):
+    call = Call(monkeypatch, fetch_task=_settled_fetch())
+    applying = asyncio.Event()
+
+    async def apply(**_kwargs):
+        applying.set()
+        await asyncio.Event().wait()
+
+    call.apply_overrides.side_effect = apply
+    connected = await call.ready()
+    await asyncio.wait_for(applying.wait(), 1)
+    connected.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await connected
+    call.engine.end_call_with_reason.assert_not_awaited()
 
 
 @pytest.mark.asyncio
