@@ -204,20 +204,22 @@ class CampaignCallDispatcher:
 
     @staticmethod
     def _signed_answer_url(
+        *,
         backend_endpoint: str,
         webhook_endpoint: str,
         workflow_id: int,
         workflow_run_id: int,
         organization_id: int,
     ) -> str:
+        # Imported here because of the telephony import cycle described at the top of the file.
         from api.services.telephony import ws_auth
 
         return ws_auth.build_answer_url(
-            backend_endpoint,
-            webhook_endpoint,
-            workflow_id,
-            workflow_run_id,
-            organization_id,
+            backend_endpoint=backend_endpoint,
+            webhook_endpoint=webhook_endpoint,
+            workflow_id=workflow_id,
+            workflow_run_id=workflow_run_id,
+            organization_id=organization_id,
         )
 
     async def dispatch_call(
@@ -305,11 +307,11 @@ class CampaignCallDispatcher:
 
             backend_endpoint, _ = await get_backend_endpoints()
             webhook_url = self._signed_answer_url(
-                backend_endpoint,
-                provider.WEBHOOK_ENDPOINT,
-                workflow_id,
-                workflow_run.id,
-                campaign.organization_id,
+                backend_endpoint=backend_endpoint,
+                webhook_endpoint=provider.WEBHOOK_ENDPOINT,
+                workflow_id=workflow_id,
+                workflow_run_id=workflow_run.id,
+                organization_id=campaign.organization_id,
             )
             await self.apply_rate_limit(
                 campaign.organization_id,
