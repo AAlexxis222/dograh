@@ -222,6 +222,73 @@ def test_chat_completions_declares_what_was_implicit(provider, model, tuning, ex
     assert _impact_knobs(chat_payload(llm)) == expected
 
 
+# --- wires that send no reasoning_effort: the API's own default decides -------
+# OpenRouter, Azure and Dograh never carry the effort, so gpt-5.5 and 5.6 run at
+# their documented default (medium) there and reject a temperature on every turn.
+NO_EFFORT_WIRES = [
+    ("openrouter", "openai/", {}),
+    ("azure", "", _AZURE),
+    ("dograh", "", {}),
+]
+
+
+# The pro and codex variants never default to none, whatever their release.
+REASONS_BY_DEFAULT = [
+    "gpt-5.5",
+    "gpt-5.6",
+    "gpt-5.6-luna",
+    "gpt-5.4-pro",
+    "gpt-5.1-codex",
+]
+
+
+@pytest.mark.parametrize("model", REASONS_BY_DEFAULT)
+@pytest.mark.parametrize("provider, prefix, kwargs", NO_EFFORT_WIRES)
+def test_a_configured_temperature_stays_off_a_wire_that_sends_no_effort(
+    provider, prefix, kwargs, model
+):
+    llm = create_llm_service_from_provider(
+        provider=provider,
+        model=prefix + model,
+        api_key="k",
+        temperature=0.4,
+        **kwargs,
+    )
+    assert _impact_knobs(chat_payload(llm)) == {}
+
+
+@pytest.mark.parametrize("model", REASONS_BY_DEFAULT)
+@pytest.mark.parametrize("provider, prefix, kwargs", NO_EFFORT_WIRES)
+def test_a_tuned_temperature_is_refused_by_name_on_a_wire_that_sends_no_effort(
+    provider, prefix, kwargs, model
+):
+    with pytest.raises(HTTPException) as info:
+        create_llm_service_from_provider(
+            provider=provider,
+            model=prefix + model,
+            api_key="k",
+            tuning={"llm": {"_all": {"settings": {"temperature": 0.3}}}},
+            **kwargs,
+        )
+    assert info.value.status_code == 400
+    assert prefix + model in info.value.detail
+
+
+@pytest.mark.parametrize("model", ["gpt-5.1", "gpt-5.2", "gpt-5.4", "gpt-5.4-mini"])
+@pytest.mark.parametrize("provider, prefix, kwargs", NO_EFFORT_WIRES)
+def test_a_tuned_temperature_travels_where_the_api_defaults_to_none(
+    provider, prefix, kwargs, model
+):
+    llm = create_llm_service_from_provider(
+        provider=provider,
+        model=prefix + model,
+        api_key="k",
+        tuning={"llm": {"_all": {"settings": {"temperature": 0.3}}}},
+        **kwargs,
+    )
+    assert _impact_knobs(chat_payload(llm)) == {"temperature": 0.3}
+
+
 # --- VOZ-AT-B1-14 on the wire: Responses through a fake transport ------------
 
 
