@@ -5,7 +5,7 @@ is saved and again at run start (a connection can be edited after the configurat
 
 from secrets import token_hex
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -205,9 +205,22 @@ def _save_override(route, override):
         with _workflow_route({}) as db:
             body = {"workflow_configurations": document}
             return _workflow_client().put("/workflow/33", json=body), db.update_workflow
-    with _workflow_route(document) as db:
-        workflow = db.get_workflow.return_value
-        db.publish_workflow_draft = AsyncMock(return_value=workflow.released_definition)
+    with (
+        _workflow_route(document) as db,
+        patch(
+            "api.routes.workflow._validate_workflow_definition",
+            AsyncMock(return_value=[]),  # the stub graph has no start node
+        ),
+        patch("api.routes.workflow.prewarm_published_prompts", AsyncMock()),
+    ):
+        published = SimpleNamespace(
+            id=7,
+            version_number=2,
+            status="published",
+            published_at=None,
+            extra_metadata=None,
+        )
+        db.publish_workflow_draft = AsyncMock(return_value=published)
         return _workflow_client().post(
             "/workflow/33/publish"
         ), db.publish_workflow_draft
