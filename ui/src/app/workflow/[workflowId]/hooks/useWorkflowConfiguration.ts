@@ -162,18 +162,7 @@ export const useWorkflowConfiguration = ({ workflowId, user, reportVersion }: Us
                 });
 
                 if (response.error) {
-                    const detail = (response.error as { detail?: unknown }).detail;
-                    let msg = 'Failed to save workflow configurations';
-                    if (typeof detail === 'string') {
-                        msg = detail;
-                    } else if (Array.isArray(detail)) {
-                        msg = detail
-                            .map((e: { model?: string; message?: string; msg?: string }) =>
-                                e.model && e.message ? `${e.model}: ${e.message}` : (e.msg || JSON.stringify(e))
-                            )
-                            .join('\n');
-                    }
-                    throw new Error(msg);
+                    throw new Error(detailFromError(response.error, "Failed to save workflow configurations"));
                 }
 
                 reportVersion(response.data);
