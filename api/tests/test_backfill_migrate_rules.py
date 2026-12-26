@@ -650,3 +650,23 @@ async def test_a_pinned_version_that_cannot_be_converted_is_named_and_withdraws_
     ) in summary["inherited"]
     assert not await pinned.is_bound(version)
     assert await pinned.is_bound(published)
+
+
+@pytest.mark.parametrize("refused", ["workflows", "workflow_definitions"])
+async def test_the_workflows_row_and_the_published_definition_convert_apart(
+    pinned, refused
+):
+    """A discarded draft left on the row withdraws nothing, and a refused definition does not withdraw the row."""
+    converts, cannot = {"model": "gpt-4.1-mini"}, {"base_url": OTHER_HOST}
+    row, live = (cannot, converts) if refused == "workflows" else (converts, cannot)
+    pinned.workflow.workflow_configurations = {"model_overrides": {"llm": row}}
+    published = await pinned.version("published", llm=live)
+
+    summary = await pinned.migrate()
+
+    row_id = pinned.workflow.id if refused == "workflows" else published.id
+    assert (refused, row_id, "override_moves_organization_secret") in summary[
+        "inherited"
+    ]
+    assert await pinned.is_bound(published) == (refused == "workflows")
+    assert await pinned.is_bound(pinned.workflow) == (refused == "workflow_definitions")
