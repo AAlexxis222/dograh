@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
-from openai import NOT_GIVEN
+from openai import NOT_GIVEN, OpenAIError
 
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import REGISTRY, ServiceType
@@ -96,10 +96,12 @@ def test_the_extraction_role_reaches_every_fallback_target(opted_in, expected):
     [
         "atlascloud",
         "dograh",
+        "google",
         "groq",
         "hopper",
         "huggingface",
         "minimax",
+        "openai",
         "openrouter",
         "sarvam",
     ],
@@ -113,6 +115,35 @@ def test_an_empty_key_is_a_named_refusal_at_call_start(provider):
     assert detail["code"] == "api_key_missing"
     assert detail["where"] == f"llm.{provider}.api_key"
     assert provider in detail["reason"] and provider in detail["hint"]
+
+
+@pytest.mark.parametrize("missing", ["aws_access_key", "aws_secret_key"])
+def test_bedrock_without_one_of_its_two_keys_is_a_named_refusal(missing):
+    keys = {"aws_access_key": "a", "aws_secret_key": "s", missing: ""}
+    config = SimpleNamespace(llm=REGISTRY[ServiceType.LLM]["aws_bedrock"](**keys))
+    with pytest.raises(HTTPException) as info:
+        create_llm_service(config)
+    assert info.value.status_code == 400
+    assert info.value.detail["code"] == "api_key_missing"
+    assert info.value.detail["where"] == f"llm.aws_bedrock.{missing}"
+
+
+# google_vertex signs in with a Google service account; speaches is self-hosted
+# and takes no key.
+@pytest.mark.parametrize("key", [None, ""])
+@pytest.mark.parametrize(
+    "provider", sorted(REGISTRY[ServiceType.LLM].keys() - {"google_vertex", "speaches"})
+)
+def test_no_llm_is_built_with_the_platforms_own_credentials(provider, key, monkeypatch):
+    for name in (
+        *("OPENAI_API_KEY", "AZURE_OPENAI_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY"),
+        *("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"),
+    ):
+        monkeypatch.setenv(name, secrets.token_hex(16))
+    with pytest.raises((HTTPException, ValueError, OpenAIError)):
+        create_llm_service_from_provider(
+            provider, "some-model", key, endpoint="https://example.openai.azure.com"
+        )
 
 
 # google_vertex has no API key: it signs in with a Google service account.
