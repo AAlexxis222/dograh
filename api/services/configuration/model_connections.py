@@ -142,18 +142,25 @@ def model_connection_catalog():
     return {"services": services}
 
 
+def _is_more_than_an_address(url: str) -> bool:
+    """Whether *url* carries user info, a query or a fragment.
+
+    It is read as written and as the clients read one without a scheme (https): ``urlparse`` takes such a URL for a
+    path and sees no user info in it."""
+    bare = url.strip().lstrip("/")
+    readings = (url, bare if "://" in bare else f"https://{bare}")
+    return any(
+        parts.username or parts.password or parts.query or parts.fragment
+        for parts in map(urlparse, readings)
+    )
+
+
 def _validate_connection_urls(connection_settings):
     for field in ("base_url", "endpoint"):
         url = connection_settings.get(field)
         if url:
             try:
-                if (
-                    not isinstance(url, str)
-                    or urlparse(url).username
-                    or urlparse(url).password
-                    or urlparse(url).query
-                    or urlparse(url).fragment
-                ):
+                if not isinstance(url, str) or _is_more_than_an_address(url):
                     raise ValueError(
                         "Connection URLs cannot contain credentials, queries or fragments"
                     )
