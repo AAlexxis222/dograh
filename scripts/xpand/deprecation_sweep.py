@@ -19,7 +19,8 @@ audit, no run reads it, and it is not swept.
 
 Two passes per table, erring on the side of reporting: a structured walk over {provider, model} pairs (JSON
 strings are decoded), and a raw-text regex built from the registry that catches what the walk cannot
-interpret (e.g. a provider-less model_overrides). Both passes match ids case-sensitively, as status_for does
+interpret (a catalog selection whose provider_connection_uuid is not in provider_connections, or a non-standard
+shape). Both passes match ids case-sensitively, as status_for does
 (fnmatchcase). The regex ignores the provider, so a row prints as
 ``unstructured_hit`` only when it matches somewhere other than the model of a {provider, model} pair (or the match
 cannot be located at all); a match the walk already judged with its provider is not reported twice.
@@ -133,9 +134,9 @@ def _is_pair(doc: Any) -> bool:
 def _service_refs(doc: Any, path: str = "") -> Iterator[tuple[str, str, str]]:
     """Yield (path, provider, model) for every dict carrying both strings, pairs nested inside a pair included.
 
-    Shape-agnostic on purpose: the same {provider, model} leaf is stored under
-    top-level stt/tts/llm/realtime, under model_overrides, and under the org v2
-    byok.pipeline / byok.realtime sections.
+    Shape-agnostic on purpose: the same {provider, model} leaf sits under the roles of a catalog configuration,
+    under model_configuration_override and in voicemail_detection. A catalog selection whose
+    provider_connection_uuid is not in provider_connections never becomes a pair: the text pass reports it.
     """
     doc = _decode(doc)
     if isinstance(doc, dict):
@@ -217,7 +218,8 @@ def with_unstructured(
     extra = [
         Hit(kind, row_id, "<raw-json-text>", "?", "?", "unstructured",
             "a retiring model id appears in the row outside any {provider, model} pair",
-            "open the full row; likely a provider-less model_overrides or a non-standard shape")
+            "open the full row; likely a catalog selection whose provider_connection_uuid is not in "
+            "provider_connections, or a non-standard shape")
         for kind, row_id in sorted(set(text_rows) - seen)
         if (kind, row_id) not in by_row or not _explained_by_pairs(by_row[(kind, row_id)], pattern)
     ]
