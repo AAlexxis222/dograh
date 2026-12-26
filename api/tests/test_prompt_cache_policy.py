@@ -73,8 +73,9 @@ async def test_node_setup_automatically_selects_cache_policy(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["inline", "call_context"])
 @pytest.mark.parametrize("has_mcp", [False, True])
+@pytest.mark.parametrize("set_by", ["workflow", "organization"])
 async def test_publish_uses_layout_without_a_separate_cache_flag(
-    monkeypatch, mode, has_mcp
+    monkeypatch, mode, has_mcp, set_by
 ):
     from api.services.workflow import prompt_preview
 
@@ -121,9 +122,21 @@ async def test_publish_uses_layout_without_a_separate_cache_flag(
             else []
         ),
     )
+    # A run of this definition freezes the organization's defaults under its own settings.
+    layers = {"workflow": {}, "organization": {}}
+    layers[set_by] = {"prompt_variables": {"mode": mode}}
     definition = SimpleNamespace(
-        workflow_json=graph,
-        workflow_configurations={"prompt_variables": {"mode": mode}},
+        id=19, workflow_json=graph, workflow_configurations=layers["workflow"]
+    )
+    monkeypatch.setattr(
+        prompt_preview.db_client,
+        "get_definition_configurations_with_owner",
+        AsyncMock(return_value=(layers["workflow"], 7)),
+    )
+    monkeypatch.setattr(
+        prompt_preview.db_client,
+        "get_configuration_value",
+        AsyncMock(return_value=layers["organization"]),
     )
     try:
         await asyncio.wait_for(

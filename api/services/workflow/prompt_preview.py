@@ -12,6 +12,7 @@ from api.db import db_client
 from api.enums import ToolCategory
 from api.schemas.prompt_preview import NodePromptPreview, PromptPreviewResponse
 from api.schemas.workflow_configurations import PromptVariablesConfiguration
+from api.services.configuration.cascade import load_effective_workflow_configurations
 from api.services.configuration.model_connections import resolve_model_configuration
 from api.services.configuration.run_model_configuration import (
     get_workflow_model_override,
@@ -253,12 +254,6 @@ async def build_prompt_preview(
 
 
 async def prewarm_published_prompts(*, organization_id, workflow_id, definition):
-    configs = definition.workflow_configurations or {}
-    config = PromptVariablesConfiguration.model_validate(
-        configs.get("prompt_variables") or {}
-    )
-    if config.mode != "call_context":
-        return
     from api.services.pipecat.prompt_cache import cache_disabled
     from api.services.pipecat.service_factory import create_llm_service
 
@@ -266,9 +261,25 @@ async def prewarm_published_prompts(*, organization_id, workflow_id, definition)
         return
     llm = None
     try:
+        # The document a run of this definition freezes: the prompts prewarmed
+        # here must be the ones its calls send.
+        run_configs = (
+            await load_effective_workflow_configurations(
+                db_client,
+                organization_id=organization_id,
+                definition_id=definition.id,
+            )
+        ).effective
+        config = PromptVariablesConfiguration.model_validate(
+            run_configs.get("prompt_variables") or {}
+        )
+        if config.mode != "call_context":
+            return
         resolved = await resolve_model_configuration(
             organization_id,
-            workflow_override=get_workflow_model_override(configs),
+            workflow_override=get_workflow_model_override(
+                definition.workflow_configurations or {}
+            ),
         )
         if resolved.effective.is_realtime:
             return
