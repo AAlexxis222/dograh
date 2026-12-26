@@ -146,6 +146,29 @@ async def same_words_again_in_the_same_turn(call: Opening) -> None:
     await call.stt.emit_end_of_turn(FIRST)
 
 
+async def _sentence_flux_rewrites(call: Opening) -> None:
+    """A second sentence in the same local turn, promoted at a pause and then corrected."""
+    await _speak(call, "quero", "quero una meza")
+    await _pause(call)
+    await call.audio(voice=True)
+    await asyncio.sleep(0.05)
+    await call.stt.emit_end_of_turn("quiero una mesa")
+    await _pause(call)
+
+
+async def cut_then_the_next_turn_is_rewritten(call: Opening) -> None:
+    await _cut_while_speaking(call)
+    await _sentence_flux_rewrites(call)
+
+
+async def final_then_the_next_turn_is_rewritten(call: Opening) -> None:
+    await call.gate.release()
+    await _speak(call, "hola", FIRST)
+    await call.stt.emit_end_of_turn(FIRST)
+    await asyncio.sleep(0.05)
+    await _sentence_flux_rewrites(call)
+
+
 # What the caller does, the texts the aggregator takes (final?), the messages of the model.
 ROWS = [
     (keeps_talking, [(FIRST, False), (SECOND, True)], [BOTH]),
@@ -183,6 +206,16 @@ ROWS = [
         [f"{FIRST} {FIRST}"],
     ),
     (same_words_again_in_the_same_turn, [(FIRST, False)], [FIRST]),
+    (
+        cut_then_the_next_turn_is_rewritten,  # the replace takes only its own turn's text
+        [(FIRST, False), ("quero una meza", False), ("quiero una mesa", True)],
+        [f"{FIRST} quiero una mesa"],
+    ),
+    (
+        final_then_the_next_turn_is_rewritten,
+        [(FIRST, True), ("quero una meza", False), ("quiero una mesa", True)],
+        [f"{FIRST} quiero una mesa"],
+    ),
 ]
 
 
