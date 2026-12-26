@@ -6,13 +6,13 @@ Revises: a7128e93bc40
 Each organization's MODEL_CONFIGURATION_V2 row becomes provider connections
 plus an "Organization default" named configuration, which becomes the
 organization's default. Each active workflow row, its current published
-definition, its drafts and the versions a campaign that can still dial pins
-(fork patch) that carry an inline V2 override or partial
-model_overrides get a named configuration of their own (identical setups
-within an organization share one row) and a model_configuration_override
-binding. Rows without inline settings get no binding, which the application
+definition, its drafts and the versions a campaign can still run (fork patch:
+pinned ones, and the published one of an archived workflow) that carry an inline
+V2 override or partial model_overrides get a named configuration of their own
+(identical setups within an organization share one row) and a
+model_configuration_override binding. Rows without inline settings get no binding, which the application
 reads as "inherit the organization default". Archived workflows and
-historical definitions that no such campaign pins are left untouched.
+historical definitions that no campaign uses are left untouched.
 
 The conversion is a frozen copy of the application's V2 compile and
 credential split at this revision, operating on raw JSON, so the migration
@@ -144,7 +144,17 @@ _ROLES = {
 }
 _REQUIRED = {"pipeline": ("llm", "stt", "tts"), "realtime": ("llm", "realtime")}
 
+# Besides the draft and the published version of each active workflow: every version a campaign can still run. The
+# dispatcher looks at the status of neither the version nor its workflow, and a completed campaign can be redialled
+# with the same split.
 _LEGACY_ROWS_SQL = """
+WITH variants AS (
+    SELECT c.organization_id, split.variant
+    FROM campaigns c
+    CROSS JOIN LATERAL jsonb_path_query(
+        c.orchestrator_metadata::jsonb, '$.traffic_split.variants[*]'
+    ) AS split(variant)
+)
 SELECT w.organization_id,
        w.id AS workflow_id,
        w.name,
@@ -168,15 +178,13 @@ FROM workflow_definitions d
 JOIN workflows w ON w.id = d.workflow_id
 WHERE ((w.status <> 'archived'
         AND (d.status = 'draft' OR (d.status = 'published' AND d.is_current)))
-       -- The dispatcher runs a pinned version even when it or its workflow is archived.
        OR (w.organization_id, to_jsonb(d.id)) IN (
-           SELECT c.organization_id, pins.definition_id
-           FROM campaigns c
-           CROSS JOIN LATERAL jsonb_path_query(
-               c.orchestrator_metadata::jsonb,
-               '$.traffic_split.variants[*].workflow_definition_id'
-           ) AS pins(definition_id)
-           WHERE c.state NOT IN ('completed', 'failed')))
+           SELECT organization_id, variant -> 'workflow_definition_id' FROM variants)
+       OR (d.status = 'published' AND d.is_current
+           AND (w.organization_id, to_jsonb(w.id)) IN (
+               SELECT organization_id, variant -> 'workflow_id' FROM variants
+               UNION ALL
+               SELECT organization_id, to_jsonb(workflow_id) FROM campaigns)))
   AND jsonb_exists_any(COALESCE(d.workflow_configurations, '{}')::jsonb,
                        ARRAY[:full_key, :partial_key])
 ORDER BY 1, 2, 4, 5
