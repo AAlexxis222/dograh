@@ -10,13 +10,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from api.enums import ToolStatus
 from api.errors.masked_secret import MaskedSecretUnmatched
 from api.mcp_server.server import mcp
 from api.mcp_server.tools import tool_edit
+from api.routes.tool import router
 from api.schemas.tool import UpdateToolRequest
 from api.services import tool_management
+from api.services.auth.depends import get_user
 from api.services.configuration.masking import mask_key
 from api.tests.support.secret_destination import EVIL, TOOL_VALUE
 
@@ -129,6 +133,25 @@ async def test_a_tool_read_and_sent_back_whole_keeps_its_secret(
         saved = saved[name]
     assert saved["headers"] == {"Authorization": TOOL_VALUE}
     assert TOOL_VALUE not in str(result)
+
+
+@pytest.mark.parametrize("status", [ToolStatus.ACTIVE.value, ToolStatus.ARCHIVED.value])
+def test_a_tool_saved_over_rest_as_it_was_read_keeps_its_secret(stored_tool, status):
+    """The tools page opens archived tools in the editor too."""
+    row, _update = stored_tool(_http_tool({"Authorization": TOOL_VALUE}), status)
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
+        id=11, provider_id="p-11", selected_organization_id=ORG_ID
+    )
+    client = TestClient(app)
+    read = client.get(f"/tools/{TOOL_UUID}").json()["definition"]
+    assert read["config"]["headers"] == {"Authorization": mask_key(TOOL_VALUE)}
+
+    saved = client.put(f"/tools/{TOOL_UUID}", json={"definition": read})
+
+    assert saved.status_code == 200, saved.text
+    assert row.definition["config"]["headers"] == {"Authorization": TOOL_VALUE}
 
 
 def _another_header(definition):

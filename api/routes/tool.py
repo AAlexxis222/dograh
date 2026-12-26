@@ -378,7 +378,7 @@ async def update_tool(
     definition = None
     if request.definition:
         stored = await db_client.get_tool_by_uuid(
-            tool_uuid, user.selected_organization_id
+            tool_uuid, user.selected_organization_id, include_archived=True
         )
         try:
             definition = await prepare_tool_definition_update(
