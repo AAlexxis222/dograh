@@ -17,6 +17,7 @@ from api.services.configuration.registry import (
 )
 from api.services.pipecat import service_factory
 from api.services.pipecat.service_factory import create_stt_service, create_tts_service
+from api.services.pipecat.service_tuning_specs import SPECS
 from api.tests.service_tuning._transport import audio_config, user_config_tts
 
 
@@ -116,6 +117,30 @@ def test_a_dialogue_model_drops_and_names_what_it_does_not_take():
         "settings.style",
         "settings.use_speaker_boost",
     }
+
+
+def test_every_tuned_elevenlabs_ctor_argument_reaches_the_service():
+    ctor = {"auto_mode": True, "enable_ssml_parsing": True, "reconnect_on_error": True}
+    assert set(ctor) == SPECS[("tts", "elevenlabs")].ctor_allowed
+    config = user_config_tts(
+        "elevenlabs",
+        model="eleven_flash_v2_5",
+        speed=1.0,
+        base_url="https://api.elevenlabs.io",
+    )
+    with patch("api.services.pipecat.service_factory.ElevenLabsTTSService") as tts:
+        create_tts_service(
+            config,
+            audio_config(),
+            tuning={"tts": {"elevenlabs": {"ctor": ctor}}},
+        )
+        create_tts_service(config, audio_config())
+
+    tuned, untuned = (call.kwargs for call in tts.call_args_list)
+    assert ctor.items() <= tuned.items()
+    # Untuned, pipecat decides the first two; the factory keeps reconnects off.
+    assert ctor.keys() & untuned.keys() == {"reconnect_on_error"}
+    assert untuned["reconnect_on_error"] is False
 
 
 def test_a_deepgram_flux_voice_drops_and_names_its_tuning():
