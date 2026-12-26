@@ -3,6 +3,7 @@ extraction LLM stops sharing the conversation instance when scope.extraction
 is false. Mold: integrations/test_run_pipeline.py (fixture + boot/teardown)."""
 
 import asyncio
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -11,6 +12,7 @@ from pipecat.tests.mock_transport import MockTransport
 from pipecat.transports.base_transport import TransportParams
 
 from api.enums import WorkflowRunMode
+from api.services.pipecat import extraction_llm
 from api.services.pipecat import run_pipeline as run_pipeline_module
 from api.services.pipecat.agent_runtime_factory import AgentRuntimeFactory
 from api.services.pipecat.audio_config import create_audio_config
@@ -34,6 +36,21 @@ TUNING = {
 CALL_DISPOSITIONS = [
     {"code": "qualified", "description": "The call achieved its goal."}
 ]
+
+
+@contextmanager
+def _record_llm_builds(calls: list):
+    """Every LLM client a cascade call's first visit builds, extraction's included."""
+
+    def build(*_args, **kwargs):
+        calls.append(kwargs)
+        return MockLLMService(api_key="test")
+
+    with (
+        patch("api.services.pipecat.agent_runtime_factory.create_llm_service", build),
+        patch("api.services.pipecat.extraction_llm.create_llm_service", build),
+    ):
+        yield
 
 
 @pytest.fixture
@@ -175,12 +192,7 @@ async def test_extraction_llm_is_requested_with_its_own_role_when_scope_excludes
     llm_calls = []
     with (
         patch_run_pipeline_externals(captured_task),
-        patch(
-            "api.services.pipecat.agent_runtime_factory.create_llm_service",
-            side_effect=lambda *a, **k: (
-                llm_calls.append(k) or MockLLMService(api_key="test")
-            ),
-        ),
+        _record_llm_builds(llm_calls),
     ):
         await _boot_and_stop(workflow_run, user, workflow, captured_task)
     roles = [c.get("role", "conversation") for c in llm_calls]
@@ -200,12 +212,7 @@ async def test_extraction_keeps_sharing_the_conversation_llm_without_tuning(
     llm_calls = []
     with (
         patch_run_pipeline_externals(captured_task),
-        patch(
-            "api.services.pipecat.agent_runtime_factory.create_llm_service",
-            side_effect=lambda *a, **k: (
-                llm_calls.append(k) or MockLLMService(api_key="test")
-            ),
-        ),
+        _record_llm_builds(llm_calls),
     ):
         await _boot_and_stop(workflow_run, user, workflow, captured_task)
     assert [c.get("role", "conversation") for c in llm_calls] == ["conversation"]
@@ -252,12 +259,7 @@ async def test_the_first_visit_takes_each_setting_from_the_frozen_document(
     llm_calls, tts_calls = [], []
     with (
         patch_run_pipeline_externals(captured_task),
-        patch(
-            "api.services.pipecat.agent_runtime_factory.create_llm_service",
-            side_effect=lambda *a, **k: (
-                llm_calls.append(k) or MockLLMService(api_key="test")
-            ),
-        ),
+        _record_llm_builds(llm_calls),
         patch(
             "api.services.pipecat.agent_runtime_factory.create_tts_service",
             side_effect=lambda *a, **k: tts_calls.append(k) or MockTTSService(),
@@ -315,6 +317,7 @@ async def test_realtime_extraction_shares_the_inference_llm_only_when_tuned_alik
         run_pipeline_module, "create_realtime_llm_service", create_realtime
     )
     monkeypatch.setattr(run_pipeline_module, "create_llm_service", create_llm)
+    monkeypatch.setattr(extraction_llm, "create_llm_service", create_llm)
     model = SimpleNamespace(provider="openai", model="m")
 
     with pytest.raises(_ServicesBuilt):

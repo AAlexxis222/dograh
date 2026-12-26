@@ -56,6 +56,7 @@ from api.services.pipecat.event_handlers import (
     register_audio_data_handler,
     register_event_handlers,
 )
+from api.services.pipecat.extraction_llm import resolve_extraction_llm
 from api.services.pipecat.in_memory_buffers import InMemoryLogsBuffer
 from api.services.pipecat.pipeline_builder import (
     build_pipeline,
@@ -87,7 +88,6 @@ from api.services.pipecat.service_factory import (
 )
 from api.services.pipecat.service_tuning import (
     llm_document_for_role,
-    llm_tuning_applies,
 )
 from api.services.pipecat.termination_funnel_processor import (
     TerminationFunnelProcessor,
@@ -937,25 +937,14 @@ async def _run_pipeline_impl(
             tuning=service_tuning,
             role="inference",
         )
-        # Extraction gets its own client where it is billed separately from the
-        # conversation, or where the inference LLM was not tuned exactly as
-        # extraction would be: a shared instance would either leak its knobs
-        # into extraction or deny it the ones scope.extraction granted.
-        billed_separately = user_config.llm.provider == ServiceProviders.DOGRAH.value
-        shares_inference_llm = llm_tuning_applies(
-            service_tuning, "inference"
-        ) == llm_tuning_applies(service_tuning, "extraction")
-        if needs_extraction_llm and (billed_separately or not shares_inference_llm):
-            variable_extraction_llm = await build_resolving_service_hosts(
-                create_llm_service,
-                user_config,
-                correlation_id=mps_correlation_id,
-                usage_context="variable_extraction" if billed_separately else None,
-                tuning=service_tuning,
-                role="extraction",
-            )
-        else:
-            variable_extraction_llm = inference_llm
+        variable_extraction_llm = await resolve_extraction_llm(
+            user_config,
+            shared_llm=inference_llm,
+            shared_role="inference",
+            needed=needs_extraction_llm,
+            tuning=service_tuning,
+            correlation_id=mps_correlation_id,
+        )
         # llm_* refers to the side-channel text LLM (variable extraction,
         # voicemail detection); realtime_* is the speech-to-speech service.
         runtime_configuration = {

@@ -24,11 +24,11 @@ from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.schemas.workflow_configurations import PromptVariablesConfiguration
 from api.services.configuration.cascade import load_effective_workflow_configurations
 from api.services.configuration.model_connections import ResolvedModelConfiguration
-from api.services.configuration.registry import ServiceProviders
 from api.services.pipecat.agent_generation_processor import (
     AgentGenerationProcessor,
 )
 from api.services.pipecat.audio_config import AudioConfig
+from api.services.pipecat.extraction_llm import resolve_extraction_llm
 from api.services.pipecat.pipeline_builder import (
     build_agent_generation_pipeline,
     create_agent_worker,
@@ -40,7 +40,6 @@ from api.services.pipecat.service_factory import (
     get_llm_runtime_configuration,
     get_stt_settings_update,
 )
-from api.services.pipecat.service_tuning import llm_tuning_applies
 from api.services.security.egress_guard import build_resolving_service_hosts
 from api.services.workflow.agent_runtime import AgentRuntime, new_visit_id
 from api.services.workflow.dto import ReactFlowDTO
@@ -257,28 +256,16 @@ class AgentRuntimeFactory:
             tts_cache_enabled=run_configs.get("tts_cache_enabled") is True,
             tuning=service_tuning,
         )
-        # The conversation LLM also serves out-of-band inference. Extraction
-        # gets its own client only where it is billed separately, or where the
-        # conversation LLM was not tuned exactly as extraction would be, so a
-        # visit does not quietly double its provider connections.
-        needs_extraction_llm = runtime.workflow.uses_variable_extraction() or bool(
-            (run_configs.get("call_dispositions") or [])
+        # The conversation LLM also serves out-of-band inference.
+        variable_extraction_llm = await resolve_extraction_llm(
+            user_config,
+            shared_llm=llm,
+            shared_role="conversation",
+            needed=runtime.workflow.uses_variable_extraction()
+            or bool(run_configs.get("call_dispositions") or []),
+            tuning=service_tuning,
+            correlation_id=self._mps_correlation_id,
         )
-        billed_separately = user_config.llm.provider == ServiceProviders.DOGRAH.value
-        shares_conversation_llm = llm_tuning_applies(
-            service_tuning, "conversation"
-        ) == llm_tuning_applies(service_tuning, "extraction")
-        if needs_extraction_llm and (billed_separately or not shares_conversation_llm):
-            variable_extraction_llm = await build_resolving_service_hosts(
-                create_llm_service,
-                user_config,
-                correlation_id=self._mps_correlation_id,
-                usage_context="variable_extraction" if billed_separately else None,
-                tuning=service_tuning,
-                role="extraction",
-            )
-        else:
-            variable_extraction_llm = llm
 
         recording_router = None
         if self._has_recordings and self._fetch_recording_audio is not None:

@@ -48,11 +48,11 @@ from api.services.configuration.cascade import (
     run_config_with_credentials,
     run_config_without_credentials,
 )
-from api.services.configuration.registry import ServiceProviders
 from api.services.configuration.run_model_configuration import (
     apply_pre_call_model_overrides,
 )
 from api.services.pipecat.audio_config import create_audio_config
+from api.services.pipecat.extraction_llm import resolve_extraction_llm
 from api.services.pipecat.pipeline_builder import create_pipeline_task
 from api.services.pipecat.pipeline_metrics_aggregator import (
     PipelineMetricsAggregator,
@@ -63,7 +63,6 @@ from api.services.pipecat.service_factory import (
     create_llm_service,
     get_llm_runtime_configuration,
 )
-from api.services.pipecat.service_tuning import llm_tuning_applies
 from api.services.pipecat.termination_funnel_processor import is_terminal_error
 from api.services.pipecat.tracing_config import (
     build_remote_parent_context,
@@ -542,46 +541,6 @@ async def _wait_for_quiescence(
     )
 
 
-async def _resolve_variable_extraction_llm(
-    user_config: Any,
-    *,
-    run_configs: dict[str, Any],
-    workflow_graph: WorkflowGraph,
-    correlation_id: str | None,
-    conversation_llm: Any,
-) -> Any:
-    """The LLM transitions extract with: one of its own, or the conversation's."""
-    service_tuning = run_configs.get("service_tuning")
-    needs_extraction_llm = workflow_graph.uses_variable_extraction()
-    # Sharing is only safe when the instance on offer was tuned exactly as
-    # extraction would be. Here that instance is always the conversation LLM;
-    # run_pipeline has a realtime path where it is the inference LLM instead.
-    shares_existing_llm = llm_tuning_applies(
-        service_tuning, "conversation"
-    ) == llm_tuning_applies(service_tuning, "extraction")
-    if (
-        needs_extraction_llm
-        and user_config.llm.provider == ServiceProviders.DOGRAH.value
-    ):
-        return await build_resolving_service_hosts(
-            create_llm_service,
-            user_config,
-            correlation_id=correlation_id,
-            usage_context="variable_extraction",
-            tuning=service_tuning,
-            role="extraction",
-        )
-    if needs_extraction_llm and not shares_existing_llm:
-        return await build_resolving_service_hosts(
-            create_llm_service,
-            user_config,
-            correlation_id=correlation_id,
-            tuning=service_tuning,
-            role="extraction",
-        )
-    return conversation_llm
-
-
 async def execute_text_chat_pending_turn(
     *,
     workflow_run_id: int,
@@ -714,12 +673,13 @@ async def execute_text_chat_pending_turn(
     ).call_dispositions
     # Transitions extract inside the turn. Final extraction and the disposition
     # are deferred to the completion worker, which builds its own client.
-    variable_extraction_llm = await _resolve_variable_extraction_llm(
+    variable_extraction_llm = await resolve_extraction_llm(
         user_config,
-        run_configs=run_configs,
-        workflow_graph=workflow_graph,
+        shared_llm=llm,
+        shared_role="conversation",
+        needed=workflow_graph.uses_variable_extraction(),
+        tuning=run_configs.get("service_tuning"),
         correlation_id=mps_correlation_id,
-        conversation_llm=llm,
     )
 
     initial_context["runtime_configuration"] = get_llm_runtime_configuration(

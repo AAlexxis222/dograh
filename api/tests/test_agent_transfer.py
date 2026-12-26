@@ -1931,6 +1931,7 @@ async def test_destination_services_carry_the_service_tuning(scope, llm_instance
             AsyncMock(return_value=SimpleNamespace(effective=user_config, snapshot={})),
         ),
         patch(f"{module}.create_llm_service", create_llm),
+        patch("api.services.pipecat.extraction_llm.create_llm_service", create_llm),
         patch(f"{module}.create_tts_service", create_tts),
         # Only call_dispositions asks for extraction; the graph has no say.
         patch(
