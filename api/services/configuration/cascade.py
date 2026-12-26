@@ -44,22 +44,21 @@ from api.services.configuration.service_tuning_bounds import (
 if TYPE_CHECKING:
     from api.db.db_client import DBClient
 
-# Owned by api/services/configuration/ai_model_configuration.py: replaced
-# whole by the lowest layer that carries them, never deep-merged.
+# Replaced whole by the lowest layer that carries them, never deep-merged.
 PASSTHROUGH_KEYS: frozenset[str] = frozenset(
     {
+        # Retired: kept for audit, their settings live in the model catalog.
         "model_overrides",
         "model_configuration_v2_override",
-        # Upstream's link from a workflow to a model configuration of its catalog.
-        # Nothing in this tree reads it until the upstream merge brings its owner.
-        # Listed already so the organization layer refuses it and no two layers'
-        # links are ever deep-merged.
+        # The workflow's link to the model catalog, read by
+        # api/services/configuration/run_model_configuration.py. Two layers' links
+        # merged would name a configuration and services at once.
         "model_configuration_override",
     }
 )
 # Guarded by apply_external_pbx_mapping_policy (workflow PUT only); an org
-# layer would bypass that gate. The AI-model sections already have their
-# own organization level (MODEL_CONFIGURATION_V2).
+# layer would bypass that gate. The models already have their own organization
+# level, the catalog's default configuration (MODEL_CONFIGURATION_DEFAULT_UUID).
 ORGANIZATION_FORBIDDEN_KEYS: frozenset[str] = (
     frozenset({"external_pbx_field_mappings", "external_pbx_lead_headers"})
     | PASSTHROUGH_KEYS
