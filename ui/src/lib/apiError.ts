@@ -32,3 +32,11 @@ export function detailFromError(err: unknown, fallback = "Request failed"): stri
     }
     return fallback;
 }
+
+/**
+ * The message of a rejected settings save: it rejects with an Error the hook
+ * built (a backend detail, or one of the "not loaded" / "saved but reload
+ * failed" states); anything else is a raw API error shape.
+ */
+export const saveErrorMessage = (error: unknown, fallback: string): string =>
+    error instanceof Error && error.message ? error.message : detailFromError(error, fallback);

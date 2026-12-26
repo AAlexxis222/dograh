@@ -25,7 +25,7 @@ import { SETTINGS_DOCUMENTATION_URLS } from "@/constants/documentation";
 import { useOrgConfig } from "@/context/OrgConfigContext";
 import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
 import { useAudioPlayback } from "@/hooks/useAudioPlayback";
-import { detailFromError } from "@/lib/apiError";
+import { saveErrorMessage } from "@/lib/apiError";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import logger from "@/lib/logger";
 import {
@@ -67,12 +67,6 @@ import { VOICEMAIL_ROOT, voicemailPatch } from "./components/voicemailLeaves";
 // ---------------------------------------------------------------------------
 
 const PUBLISH_WORKFLOW_REMINDER = "Publish the agent to apply the changes.";
-
-// A section save rejects with an Error the hook built (a backend detail, or one
-// of the "not loaded" / "saved but reload failed" states); anything else is a
-// raw API error shape.
-const saveErrorMessage = (error: unknown, fallback: string): string =>
-    error instanceof Error && error.message ? error.message : detailFromError(error, fallback);
 
 // Sidebar navigation items
 const NAV_ITEMS = [
