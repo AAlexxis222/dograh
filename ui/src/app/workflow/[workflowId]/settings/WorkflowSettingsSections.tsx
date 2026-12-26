@@ -1502,7 +1502,6 @@ export function WorkflowSettingsSections({
                             {show("models") && (
                                 <WorkflowModelConfiguration
                                     workflowConfigurations={configurationState.effective}
-                                    workflowName={workflowName}
                                     onSave={saveWorkflowConfigurations}
                                 />
                             )}

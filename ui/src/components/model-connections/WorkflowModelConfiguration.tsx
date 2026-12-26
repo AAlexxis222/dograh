@@ -11,12 +11,11 @@ import type { WorkflowModelSettings } from "./workflowModelOverride";
 import { WorkflowModelPicker } from "./WorkflowModelPicker";
 
 /** The settings-page card: the full editor on the workflow's override. */
-export function WorkflowModelConfiguration({ workflowConfigurations, workflowName, onSave }: {
+export function WorkflowModelConfiguration({ workflowConfigurations, onSave }: {
     workflowConfigurations: WorkflowModelSettings;
-    workflowName: string;
-    onSave: (patch: ConfigurationPatch, workflowName?: string) => Promise<void>;
+    onSave: (patch: ConfigurationPatch) => Promise<void>;
 }) {
-    const model = useWorkflowModelOverride({ workflowName, workflowConfigurations, onSave });
+    const model = useWorkflowModelOverride({ workflowConfigurations, onSave });
     // Edits the autosave cannot finish on its own would be lost on leaving.
     useUnsavedChanges("models", model.dirty);
     return <Card id="models">

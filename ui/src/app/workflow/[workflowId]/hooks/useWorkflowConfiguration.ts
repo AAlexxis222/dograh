@@ -146,7 +146,6 @@ export const useWorkflowConfiguration = ({ workflowId, user, reportVersion }: Us
             if (!current) {
                 throw new Error("Workflow configuration not loaded; reload the page before saving");
             }
-            const name = newWorkflowName ?? useWorkflowStore.getState().workflowName;
             const nextOwn = applyConfigurationPatch(current.own, patch);
             try {
                 const response = await updateWorkflowApiV1WorkflowWorkflowIdPut({
@@ -154,7 +153,9 @@ export const useWorkflowConfiguration = ({ workflowId, user, reportVersion }: Us
                         workflow_id: workflowId,
                     },
                     body: {
-                        name,
+                        // Only a name the user typed in the form that saves: any other
+                        // copy may be older than a rename made meanwhile.
+                        name: newWorkflowName,
                         workflow_definition: null,
                         // Only what the workflow owns: inherited leaves stay absent (sparse save).
                         ...(isPatchEmpty(patch) ? {} : { workflow_configurations: nextOwn }),
@@ -166,7 +167,9 @@ export const useWorkflowConfiguration = ({ workflowId, user, reportVersion }: Us
                 }
 
                 reportVersion(response.data);
-                useWorkflowStore.getState().applySavedName(workflowId, name);
+                if (newWorkflowName !== undefined) {
+                    useWorkflowStore.getState().applySavedName(workflowId, newWorkflowName);
+                }
                 // Re-read the layers: the API is the only merger, so `effective`
                 // and provenance come back from it rather than being recomputed here.
                 // The write already landed; a failed re-read must not read as success

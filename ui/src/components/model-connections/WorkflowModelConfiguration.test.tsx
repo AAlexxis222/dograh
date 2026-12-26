@@ -30,19 +30,16 @@ const configurations: NamedModelConfiguration[] = [
     { uuid: "Support", name: "Support", is_active: true, revision: 1, configuration: spec("model-b", "Bob") },
 ];
 
-type SaveHandler = (patch: ConfigurationPatch, workflowName?: string) => Promise<void>;
+type SaveHandler = (patch: ConfigurationPatch) => Promise<void>;
 
 function renderCard(overrides: WorkflowModelSettings = {}) {
     const onSave = vi.fn<SaveHandler>(async () => undefined);
     const card = (workflowConfigurations: SparseDocument) =>
-        <UnsavedChangesProvider><WorkflowModelConfiguration workflowName="Agent" onSave={onSave} workflowConfigurations={workflowConfigurations} /></UnsavedChangesProvider>;
+        <UnsavedChangesProvider><WorkflowModelConfiguration onSave={onSave} workflowConfigurations={workflowConfigurations} /></UnsavedChangesProvider>;
     const workflowConfigurations: SparseDocument = { dictionary: "customer name", ...overrides };
     const { rerender } = render(card(workflowConfigurations));
-    /** The document the workflow stores after the save, and the name sent with it. */
-    const saveAt = (index: number): [SparseDocument, string | undefined] => {
-        const [patch, name] = onSave.mock.calls[index];
-        return [applyConfigurationPatch(workflowConfigurations, patch), name];
-    };
+    /** The document the workflow stores after the save. */
+    const saveAt = (index: number): SparseDocument => applyConfigurationPatch(workflowConfigurations, onSave.mock.calls[index][0]);
     return { onSave, saveAt, rerender: (next: SparseDocument) => rerender(card(next)) };
 }
 
@@ -84,8 +81,9 @@ describe("workflow model configuration", () => {
         await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
         // Nothing but the model settings travels: the rest of the document stays inherited.
         expect(onSave.mock.calls[0][0].set.map(({ path }) => path)).toEqual([["model_configuration_override"]]);
-        const [saved, name] = saveAt(0);
-        expect(name).toBe("Agent");
+        // The name is not this form's to send: a copy of it would revert a rename.
+        expect(onSave.mock.calls[0]).toHaveLength(1);
+        const saved = saveAt(0);
         expect(saved.model_configuration_override).toEqual({ model_configuration_uuid: "Support" });
         expect(saved.dictionary).toBe("customer name");
         expect(saved).not.toHaveProperty("model_overrides");
@@ -99,7 +97,7 @@ describe("workflow model configuration", () => {
         expect(llmModel().value).toBe("model-a");
         fireEvent.change(llmModel(), { target: { value: "model-z" } });
         await waitFor(() => expect(onSave).toHaveBeenCalledOnce(), { timeout: 2000 });
-        expect(saveAt(0)[0].model_configuration_override).toEqual(customFromScratch);
+        expect(saveAt(0).model_configuration_override).toEqual(customFromScratch);
         expect(screen.getByRole("status").textContent).toContain("Custom settings for this agent.");
     });
 
@@ -116,10 +114,10 @@ describe("workflow model configuration", () => {
         fireEvent.mouseDown(tab("Custom"));
         fireEvent.change(llmModel(), { target: { value: "model-z" } });
         await waitFor(() => expect(onSave).toHaveBeenCalledOnce(), { timeout: 2000 });
-        rerender(saveAt(0)[0]);
+        rerender(saveAt(0));
         fireEvent.mouseDown(tab("Preset configuration"));
         await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
-        expect(saveAt(1)[0].model_configuration_override).toEqual({ model_configuration_uuid: "Support" });
+        expect(saveAt(1).model_configuration_override).toEqual({ model_configuration_uuid: "Support" });
     });
 
     it("shows a saved patch as custom settings and re-saves them in full", async () => {
@@ -129,7 +127,7 @@ describe("workflow model configuration", () => {
         expect(screen.getByLabelText("Voice").textContent).toBe("Alice");
         fireEvent.change(llmModel(), { target: { value: "model-z" } });
         await waitFor(() => expect(onSave).toHaveBeenCalledOnce(), { timeout: 2000 });
-        const [saved] = saveAt(0);
+        const saved = saveAt(0);
         expect(saved.model_configuration_override).toEqual({
             mode: "pipeline",
             llm: { provider_connection_uuid: "connection", settings: { model: "model-z", temperature: 0.2 } },
@@ -144,14 +142,14 @@ describe("workflow model configuration", () => {
         const { onSave, saveAt } = renderCard({ model_configuration_override: { tts: { settings: { voice: "Bob" } } } });
         fireEvent.mouseDown(tab("Preset configuration"));
         await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
-        expect(saveAt(0)[0].model_configuration_override).toEqual({});
+        expect(saveAt(0).model_configuration_override).toEqual({});
     });
 
     it("returns an older partial patch to the configuration it was layered on", async () => {
         const { onSave, saveAt } = renderCard({ model_configuration_override: { model_configuration_uuid: "Support", tts: { settings: { voice: "Alice" } } } });
         fireEvent.mouseDown(tab("Preset configuration"));
         await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
-        expect(saveAt(0)[0].model_configuration_override).toEqual({ model_configuration_uuid: "Support" });
+        expect(saveAt(0).model_configuration_override).toEqual({ model_configuration_uuid: "Support" });
     });
 
     it("keeps a failed edit on screen and retries it", async () => {
@@ -164,7 +162,7 @@ describe("workflow model configuration", () => {
         expect(llmModel().value).toBe("model-z");
         fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
         await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
-        expect(saveAt(1)[0].model_configuration_override).toEqual(customFromScratch);
+        expect(saveAt(1).model_configuration_override).toEqual(customFromScratch);
         await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     });
 
@@ -179,7 +177,7 @@ describe("workflow model configuration", () => {
         expect(screen.getByLabelText("Configuration").textContent).toBe("Existing workflow override");
         selectOption("Configuration", "Organization default (Sales)");
         await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
-        const [saved] = saveAt(0);
+        const saved = saveAt(0);
         expect(saved.model_configuration_override).toEqual({});
         expect(saved).not.toHaveProperty("model_overrides");
     });

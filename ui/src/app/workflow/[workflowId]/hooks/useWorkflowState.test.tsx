@@ -97,7 +97,7 @@ describe("useWorkflowState configuration provenance", () => {
         const body = mocks.updateWorkflow.mock.calls[0][0].body;
         expect(body.workflow_configurations).toEqual({ dictionary: "mine", max_call_duration: 900 });
         expect(body.workflow_configurations).not.toHaveProperty("ambient_noise_configuration");
-        expect(body.name).toBe("W");
+        expect(body.name).toBeUndefined();
         expect(mocks.getEffective).toHaveBeenCalledTimes(2);
         expect(result.current.configurationState?.own).toEqual({ dictionary: "mine", max_call_duration: 900 });
     });
@@ -289,6 +289,22 @@ describe("useWorkflowState configuration provenance", () => {
         const { path, body } = mocks.updateWorkflow.mock.lastCall![0];
         expect(path.workflow_id).toBe(43);
         expect([undefined, "Agent B"]).toContain(body.name);
+    });
+
+    it("sends no name with a save that did not edit it, so a rename made meanwhile stays", async () => {
+        const { result } = renderState({ initialWorkflowName: "Old" });
+        await waitFor(() => expect(result.current.configurationState).not.toBeNull());
+        result.current.rfInstance.current = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }) } as never;
+        let answer: (value: unknown) => void = () => {};
+        mocks.updateWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+        let saved: Promise<void> = Promise.resolve();
+        await act(async () => { saved = result.current.saveDictionary("net metering"); });
+        await act(() => result.current.renameWorkflow("New"));
+        await act(async () => { answer({ data: { name: "New" } }); await saved; });
+        await act(() => result.current.saveTemplateContextVariables({ customer: "Ada" }));
+        await act(async () => { await result.current.saveWorkflow(); });
+        expect(mocks.updateWorkflow.mock.calls.map(([{ body }]) => body.name)).toEqual([undefined, "New", undefined, undefined]);
+        expect(result.current.workflowName).toBe("New");
     });
 
     it.each(["canvas", "variables"])("a %s save that answers after its editor was left writes nothing into the next one", async (kind) => {

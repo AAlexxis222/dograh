@@ -21,10 +21,9 @@ const SAVE_DELAY_MS = 400;
  * next test call uses them. Saves run one at a time, in order. Publishing
  * carries the override into the published version unchanged.
  */
-export function useWorkflowModelOverride({ workflowName, workflowConfigurations, onSave }: {
-    workflowName: string;
+export function useWorkflowModelOverride({ workflowConfigurations, onSave }: {
     workflowConfigurations: WorkflowModelSettings;
-    onSave: (patch: ConfigurationPatch, workflowName?: string) => Promise<void>;
+    onSave: (patch: ConfigurationPatch) => Promise<void>;
 }) {
     const connections = useModelConnections();
     const { catalog, configurations, defaultUuid } = connections;
@@ -37,14 +36,13 @@ export function useWorkflowModelOverride({ workflowName, workflowConfigurations,
     const [pending, setPending] = useState<ConfigurationSpec | null>(null);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const latest = useRef<{ workflowName: string; spec: ConfigurationSpec | null }>({ workflowName, spec: null });
+    const latest = useRef<{ spec: ConfigurationSpec | null }>({ spec: null });
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const queue = useRef<Promise<unknown>>(Promise.resolve());
     const mounted = useRef(true);
     // The preset the agent followed before custom settings were started, so
     // leaving them returns there.
     const origin = useRef<string | null>(null);
-    latest.current.workflowName = workflowName;
 
     const view: "existing" | "custom" = customizing || binding.kind === "custom" ? "custom" : "existing";
     const saved = binding.kind === "custom" ? binding.spec : null;
@@ -59,7 +57,7 @@ export function useWorkflowModelOverride({ workflowName, workflowConfigurations,
         const run = async () => {
             if (mounted.current) { setSaving(true); setError(null); }
             try {
-                await onSave(overridePatch(override), latest.current.workflowName);
+                await onSave(overridePatch(override));
                 return true;
             } catch (cause) {
                 if (mounted.current) setError(cause instanceof Error ? cause.message : "Failed to save model settings");

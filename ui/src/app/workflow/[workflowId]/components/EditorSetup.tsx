@@ -98,7 +98,7 @@ export function EditorSetup({ view, onViewChange, onSavingChange, configurationL
     // Until the configurations arrive the views that edit them would start
     // from empty forms.
     const ready = configurationState != null;
-    const model = useWorkflowModelOverride({ workflowName, workflowConfigurations: editableConfigurations(configurationState), onSave: saveWorkflowConfigurations });
+    const model = useWorkflowModelOverride({ workflowConfigurations: editableConfigurations(configurationState), onSave: saveWorkflowConfigurations });
     // Model edits the autosave cannot finish on its own would be lost on leaving the editor.
     useUnsavedChanges(MODEL_SECTION, model.dirty);
     const { pendingSave } = model;

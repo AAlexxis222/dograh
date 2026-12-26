@@ -153,7 +153,6 @@ export const useWorkflowState = ({
         commitDeletion,
         setNodes,
         setEdges,
-        setWorkflowName,
         setIsDirty,
         setIsAddNodePanelOpen,
         setWorkflowValidationErrors,
@@ -287,11 +286,6 @@ export const useWorkflowState = ({
         setIsAddNodePanelOpen(false);
     }, [nodes, setIsAddNodePanelOpen, bySpecName, createdVia, workflowId]);
 
-    const handleNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        setWorkflowName(e.target.value);
-        setIsDirty(true);
-    };
-
     // Replace the canvas's validation state with `errors`. Always clears any
     // prior invalid markers first, so passing [] is the "workflow is now
     // valid" path.
@@ -372,7 +366,6 @@ export const useWorkflowState = ({
                     workflow_id: workflowId,
                 },
                 body: {
-                    name: workflowName,
                     workflow_definition: updateWorkflowDefinition ? flow : null,
                 },
             });
@@ -422,7 +415,6 @@ export const useWorkflowState = ({
         return result;
     }, [
         workflowId,
-        workflowName,
         setIsDirty,
         setNodes,
         setEdges,
@@ -526,7 +518,6 @@ export const useWorkflowState = ({
                     workflow_id: workflowId,
                 },
                 body: {
-                    name: workflowName,
                     workflow_definition: null,
                     template_context_variables: variables,
                 },
@@ -543,7 +534,7 @@ export const useWorkflowState = ({
             logger.error(`Error saving template context variables: ${error}`);
             throw error;
         }
-    }, [workflowId, workflowName, user, setTemplateContextVariables, reportVersion]);
+    }, [workflowId, user, setTemplateContextVariables, reportVersion]);
 
     // Name-only PUT: renaming never touches the configuration document.
     const renameWorkflow = useCallback(async (name: string) => {
@@ -589,7 +580,6 @@ export const useWorkflowState = ({
         setIsDirty,
         setIsAddNodePanelOpen,
         handleNodeSelect,
-        handleNameChange,
         saveWorkflow,
         onConnect,
         onEdgesChange,
