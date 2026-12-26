@@ -1,15 +1,21 @@
 """Dograh's chat builder stays off unless ENABLE_WORKFLOW_BUILDER is set (VOZ-SYNC-R11)."""
 
 import importlib
+import re
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import yaml
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from api.routes.main import router
 from api.services.auth.depends import get_user
 from api.tasks import arq
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CHART = REPO_ROOT / "deploy/helm/dograh"
 
 
 def _builder_responses() -> list[tuple[str, int]]:
@@ -78,3 +84,25 @@ def test_worker_registers_the_builder_jobs_when_enabled(
     reload_worker()
 
     assert {"process_builder_run", "sweep_builder_runs"} <= _worker_jobs()
+
+
+@pytest.mark.parametrize("service", ["api", "ui"])
+@pytest.mark.parametrize(
+    "compose", ["docker-compose.yaml", "deploy/hostinger/docker-compose.yaml"]
+)
+def test_compose_passes_the_switch_off_by_default(compose, service):
+    """The api container also runs the ARQ worker."""
+    text = (REPO_ROOT / compose).read_text(encoding="utf-8")
+    env = yaml.safe_load(text)["services"][service]["environment"]
+    assert env["ENABLE_WORKFLOW_BUILDER"] == "${ENABLE_WORKFLOW_BUILDER:-false}"
+
+
+def test_the_chart_passes_the_switch_off_by_default():
+    """The api and worker pods read the ConfigMap; the ui pod names each variable."""
+    values = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))
+    assert values["config"]["enableWorkflowBuilder"] is False
+    value = r"\{\{ \.Values\.config\.enableWorkflowBuilder \| quote \}\}"
+    configmap = (CHART / "templates/configmap.yaml").read_text(encoding="utf-8")
+    assert re.search(rf"^  ENABLE_WORKFLOW_BUILDER: {value}$", configmap, re.M)
+    ui = (CHART / "templates/ui-deployment.yaml").read_text(encoding="utf-8")
+    assert re.search(rf"- name: ENABLE_WORKFLOW_BUILDER\n +value: {value}$", ui, re.M)

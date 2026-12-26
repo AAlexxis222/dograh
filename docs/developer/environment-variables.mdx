@@ -23,6 +23,7 @@ The relevant required variables for each mode are noted in the descriptions belo
 | `ENVIRONMENT` | `local` | Runtime environment. Affects logging and behaviour. One of `local`, `production`, `test` |
 | `DEPLOYMENT_MODE` | `oss` | Deployment mode. Use `oss` for self-hosted |
 | `AUTH_PROVIDER` | `local` | Authentication provider. `local` (default) uses the built-in email/password flow. Set to `stack` to delegate to Stack Auth for social login — see [Authentication](/deployment/authentication) for the full setup |
+| `ENABLE_WORKFLOW_BUILDER` | `false` | Set to `true` to turn on the in-app chat agent builder. The API, the ARQ worker and the UI each read it at start, so set it for all of them and restart; Docker Compose and the Helm chart (`config.enableWorkflowBuilder`) pass it to every one. When `false` its routes return 404 and the UI hides the entry |
 
 ---
 

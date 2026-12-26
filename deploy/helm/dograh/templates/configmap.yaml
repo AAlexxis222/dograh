@@ -19,6 +19,7 @@ data:
   ENABLE_COTURN: {{ .Values.coturn.enabled | quote }}
   TURN_HOST: {{ .Values.config.turnHost | quote }}
   FASTAPI_WORKERS: {{ .Values.config.fastapiWorkers | quote }}
+  ENABLE_WORKFLOW_BUILDER: {{ .Values.config.enableWorkflowBuilder | quote }}
   ENABLE_SIGNUP: {{ .Values.config.enableSignup | quote }}
   TELEPHONY_WS_TOKEN_ENFORCE: {{ .Values.config.telephonyWsTokenEnforce | quote }}
   {{- /* MinIO endpoints derived from storage mode. */ -}}
