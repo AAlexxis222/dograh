@@ -55,9 +55,9 @@ list. The other biasing knobs (Cartesia `keyterm`, ElevenLabs `keyterms`, OpenAI
 
 `_all` is a provider key that applies to every provider of its kind. `llm._all.settings.temperature`
 and `max_tokens` are the two fields every LLM provider declares, so they can be set once for all of
-them; on a `gpt-5` reasoning model the cap is translated and the temperature is refused, see the
-model-dependent table below. A provider's own key wins over `_all` key by key. The TTS section has
-one `_all` key, `ctor.silence_time_s`: setting it makes every TTS service but Camb push that much
+them; on a `gpt-5` or `gpt-6` reasoning model the cap is translated and the temperature travels only
+with some efforts, see the model-dependent table below. A provider's own key wins over `_all` key by
+key. The TTS section has one `_all` key, `ctor.silence_time_s`: setting it makes every TTS service but Camb push that much
 silence after each spoken turn (an aid to transports that cut the tail of a turn short). Unset,
 nothing is pushed, as before.
 
@@ -90,13 +90,29 @@ the run log naming the knob, the model and the reason:
 | `stt.deepgram.ctor.url` | The model is a Flux model. Nova takes a different constructor argument |
 | `stt.deepgram.settings.language_hints` | The model is `flux-general-multi` |
 | Every `stt.dograh` setting and constructor argument | The configured language is one Dograh's Flux proxy serves (`multi` or one of its hinted languages). On any other language Dograh STT is a different service that takes none of them, and every knob is dropped with a warning naming the model and the language |
-| `llm.openai.options.reasoning` and `verbosity` | The model is a `gpt-5` reasoning model. On any other model, `gpt-5-chat` included, they are accepted and dropped |
-| `llm.<openai>.settings.temperature` | The model is not a `gpt-5` reasoning model. Chat completions rejects temperature on those, and a knob that cannot be honoured is not dropped: the run fails to start with an error naming the model, so remove the temperature or choose another model. `gpt-5-chat` models take it |
-| `llm.<openai>.settings.max_tokens` | Always, but on a `gpt-5` reasoning model it is sent as `max_completion_tokens`, the only completion cap that API accepts |
+| `llm.openai.options.reasoning` and `verbosity` | The model is a `gpt-5` or `gpt-6` reasoning model. On any other model, `gpt-5-chat` included, they are accepted and dropped |
+| `llm.<openai>.settings.temperature` | The model does not reason (`gpt-5-chat` included), or it runs at an effort that takes one, see [below](#temperature-on-reasoning-models). A knob that cannot be honoured is not dropped: the run fails to start with an error naming the model, so remove the temperature or choose another model |
+| `llm.<openai>.settings.max_tokens` | Always, but on a `gpt-5` or `gpt-6` reasoning model it is sent as `max_completion_tokens`, the only completion cap that API accepts |
 
-The `gpt-5` rule is keyed to the model name, not to the provider: it holds on every wire that
+Which models reason is keyed to the model name, not to the provider: it holds on every wire that
 carries OpenAI's models over chat completions (`openai`, `atlascloud`, `openrouter` as
 `openai/gpt-5…`, `azure`, `dograh`).
+
+### Temperature on reasoning models
+
+`gpt-5.1` to `gpt-5.6`, `gpt-6-luna` and `gpt-6-sol` take a temperature only with the reasoning effort
+`none`. The first `gpt-5` releases (`gpt-5`, `gpt-5-mini`, `gpt-5-nano`), `gpt-6-astra` and
+`gpt-6.1-sol` never take one. The effort that counts depends on the wire:
+
+| Provider | Effort the model runs at | Takes a temperature |
+| --- | --- | --- |
+| `openai`, `atlascloud` over chat completions | The one sent: `none` by default on `gpt-5.1` to `gpt-5.6`, `medium` on `gpt-6`, or your `reasoning.effort` | `gpt-5.1` to `gpt-5.6` by default; `gpt-6-luna` and `gpt-6-sol` once you set `none` |
+| `openai` over the Responses API | `medium` by default, or your `reasoning.effort` | Only once you set `none` |
+| `openrouter`, `azure`, `dograh` | OpenAI's own default, because no effort is sent | `gpt-5.1` to `gpt-5.4`, except their `pro` and `codex` variants. `gpt-5.5`, `gpt-5.6` and `gpt-6` reason by default and take none |
+
+The temperature of the model configuration follows the same rule, but where it cannot travel it is
+left out instead of failing the run. On `openrouter` and `azure` it is also left out for the `mini`
+and `nano` variants of `gpt-5.1` to `gpt-5.4`.
 
 ### Providers covered
 
@@ -120,18 +136,21 @@ Speaches TTS speaks OpenAI's audio API and takes its `instructions` and `speed`.
 Adding tuning changed no default by itself. A workflow with no `service_tuning` builds the services
 it built before, with the same values on the wire, except for the untuned defaults the
 changes under [Behaviour changes](#behaviour-changes) moved on purpose: the Deepgram host, the
-Deepgram training opt-out, the Amazon Nova Sonic region and the Azure Speech region of a
-configuration that names none. The other untuned values are:
+Deepgram training opt-out, the Amazon Nova Sonic region, the Azure Speech region of a
+configuration that names none, and the effort and temperature of `gpt-5.1` to `gpt-5.6`. The other
+untuned values are:
 
 | Provider | Setting | Value |
 | --- | --- | --- |
 | Deepgram Flux | `eot_timeout_ms` / `eot_threshold` / `eager_eot_threshold` | 3000 / 0.7 / 0.5 |
 | Deepgram Nova | `endpointing` | 100 |
 | ElevenLabs TTS | `stability` / `similarity_boost` | 0.8 / 0.75 |
-| OpenAI, AtlasCloud, OpenRouter, Azure (any model that is not a `gpt-5` reasoning model, `gpt-5-chat` included), Groq, Google, Google Vertex, HuggingFace | `temperature` | 0.1 |
+| OpenAI, AtlasCloud, OpenRouter, Azure (any model that takes one by default, see [Temperature on reasoning models](#temperature-on-reasoning-models)), Groq, Google, Google Vertex, HuggingFace | `temperature` | 0.1 |
 | MiniMax / Sarvam | `temperature` | 1.0 / 0.5, unless the model configuration sets one |
-| Dograh, AWS Bedrock, Speaches; OpenRouter and Azure on a `gpt-5` reasoning model | `temperature` | not sent at all |
-| OpenAI `gpt-5` reasoning models (`gpt-5-chat` excluded) | `reasoning_effort` / `verbosity`, no temperature | `minimal` / `low` |
+| Dograh, AWS Bedrock, Speaches; any OpenAI model that takes none by default | `temperature` | not sent at all |
+| OpenAI and AtlasCloud, `gpt-5`, `gpt-5-mini` and `gpt-5-nano` over chat completions | `reasoning_effort` / `verbosity` | `minimal` / `low` |
+| OpenAI and AtlasCloud, `gpt-5.1` to `gpt-5.6` over chat completions | `reasoning_effort` / `verbosity` | `none` / `low` |
+| OpenAI and AtlasCloud, `gpt-6` over chat completions; every reasoning model over the Responses API | `reasoning_effort` (`reasoning.effort` over Responses) | `medium` |
 
 Those values are asserted at the transport layer by their own control tests, and the complete set
 of constructor arguments every provider receives untuned, one case per model- or
@@ -213,14 +232,14 @@ not reach it.
 
 | Option | Values |
 | --- | --- |
-| `api` | `chat_completions` (default), `responses` (not in this build) |
-| `reasoning.effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` |
-| `reasoning.summary` | `auto`, `concise`, `detailed` (not in this build) |
+| `api` | `chat_completions` (default), `responses` |
+| `reasoning.effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
+| `reasoning.summary` | `auto`, `concise`, `detailed`, only with `api: "responses"` |
 | `verbosity` | `low`, `medium`, `high` |
 
-`reasoning.effort` and `verbosity` are how the `gpt-5` extras above are overridden. They are
-model-dependent: only a `gpt-5` reasoning model sends them, and on any other model (`gpt-5-chat`
-included) they are accepted and dropped with a warning in the run log.
+`reasoning.effort` and `verbosity` are how the `gpt-5` and `gpt-6` extras above are overridden. They
+are model-dependent: only a `gpt-5` or `gpt-6` reasoning model sends them, and on any other model
+(`gpt-5-chat` included) they are accepted and dropped with a warning in the run log.
 
 `stt.openai.options.api` chooses between `segments`, the segmented Audio transcription service, and
 `realtime`, the realtime transcription session. Each has its own settings, and a knob belonging to
@@ -258,7 +277,6 @@ Each is a single constant that the pull request wiring the feature flips.
 
 | Knob | Why |
 | --- | --- |
-| `llm.openai.options.api: "responses"` and `options.reasoning.summary` | The Responses service still needs the node-transition deferral ported to it. |
 | `stt.speechmatics.settings.turn_detection_mode` other than `external`, `stt.gladia.settings.enable_vad: true`, `stt.sarvam.settings.vad_signals: true`, `stt.assemblyai.ctor.vad_force_turn_endpoint: false` | These values hand turn detection to the provider. The pipeline always passes its own turn strategies today, and the provider's turn frames are not discarded but forwarded alongside the local ones, so one utterance would produce two turn signals. Turn handling is its own change. |
 | `stt.assemblyai.settings.end_of_turn_confidence_threshold`, `min_turn_silence`, `max_turn_silence`; `stt.speechmatics.settings.end_of_utterance_silence_trigger`, `end_of_utterance_max_delay` | Any value. These tune the provider's own turn detection, and the one mode the gate above allows overwrites or ignores them. AssemblyAI's forced-endpoint mode keeps `min_turn_silence` and overwrites `max_turn_silence` on `u3-rt-pro`, and keeps `max_turn_silence` while overwriting the other two on `universal-streaming`, so no single model honours all three; Speechmatics' `external` preset switches the end-of-utterance timers off. The save cannot see the model, so the gate is model-blind by design until the turn change decides per model. |
 | `scope.filler: true` | No filler LLM role is built yet, so the flag would reach nothing. It lands with the tools change; `false` and absent are accepted. |
@@ -303,9 +321,10 @@ speed and volume in the model configuration rather than merging into it.
 
 ## Behaviour changes
 
-Ten changes ride along with this section. Eight of them came with a knob, because a knob cannot
+Eleven changes ride along with this section. Eight of them came with a knob, because a knob cannot
 be exposed on a path that never worked; the Deepgram and Nova Sonic one moves untuned defaults for
-privacy, and the Azure Speech one an unset region, with no knob involved:
+privacy, the Azure Speech one an unset region, and the `gpt-5.1` to `gpt-5.6` one the effort those
+models accept, with no knob involved:
 
 - **OpenAI TTS now uses the configured voice.** It previously ignored the model configuration's
   voice and always spoke with the OpenAI default. A stored voice that is not an OpenAI voice name
@@ -319,9 +338,13 @@ privacy, and the Azure Speech one an unset region, with no knob involved:
   `verbosity`.** They were treated as reasoning models, which they are not: they accept a
   temperature and reject the two extras. An untuned `gpt-5-chat` workflow now sends the default
   temperature and no extras.
-- **Untuned `gpt-5` reasoning models on OpenRouter and Azure no longer receive the default
-  `temperature`.** Those branches sent `0.1` regardless of model, which those models reject over
-  chat completions. Every other model on those wires still gets `0.1`.
+- **OpenAI models that reason by default no longer receive the default `temperature` on OpenRouter
+  and Azure.** Those branches sent `0.1` regardless of model, which those models reject over chat
+  completions. Every other model on those wires still gets `0.1`, `gpt-5.1`, `gpt-5.2` and
+  `gpt-5.4` included.
+- **`gpt-5.1` to `gpt-5.6` on OpenAI and AtlasCloud now send the effort `none` and the configured
+  `temperature`.** They sent `minimal`, which those releases do not accept, and no temperature. A
+  configuration that never set one sends the default `0.1`.
 - **Camb TTS is built through its settings object** instead of the constructor arguments pipecat
   deprecated, which is what lets `user_instructions` reach it. The voice, model, language and
   timeout an untuned workflow ends up with are the same as before.
