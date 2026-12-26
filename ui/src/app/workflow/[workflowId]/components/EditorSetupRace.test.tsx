@@ -119,6 +119,15 @@ describe("the agent name in General", () => {
     });
 });
 
+it("cannot save General with a turn stop timeout the API refuses", async () => {
+    await open("settings", "Agent Name", true);
+    const saveButton = screen.getByText("Save General Settings") as HTMLButtonElement;
+    for (const [seconds, disabled] of [["0", true], ["2", false]] as const) {
+        fireEvent.change(screen.getByLabelText("User Turn Stop Timeout (seconds)"), { target: { value: seconds } });
+        expect(saveButton.disabled).toBe(disabled);
+    }
+});
+
 it("takes no edits in General while it saves, since the save re-seeds the form", async () => {
     await open("settings", "Agent Name", true);
     await click(screen.getByLabelText("Use Ambient Noise"));
