@@ -50,6 +50,50 @@ async def test_user_info_is_refused_with_or_without_a_scheme(api, monkeypatch, s
     api.create.assert_not_awaited()
 
 
+FORMS = {
+    "scheme": "https://{}proxy.example/v1",
+    "websocket": "wss://{}proxy.example/v1",
+    "no-scheme": "{}proxy.example/v1",
+    "port": "{}proxy.example:8443",
+    "slashes": "//{}proxy.example/v1",
+    "slashes-after-scheme": "https:////{}proxy.example/v1",
+    "backslashes-after-scheme": r"https:\\{}proxy.example/v1",
+    "scheme-in-path": "{}proxy.example/x://y",
+    "at-in-path": "https://{}proxy.example/v1/@x",
+}
+USER_INFO = {
+    "both": lambda: f"{uuid4().hex}:{uuid4().hex}@",
+    "empty-user": lambda: f":{uuid4().hex}@",
+    "empty-password": lambda: f"{uuid4().hex}:@",
+    "user-only": lambda: f"{uuid4().hex}@",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_info", USER_INFO.values(), ids=USER_INFO)
+@pytest.mark.parametrize("form", FORMS.values(), ids=FORMS)
+async def test_user_info_is_refused_in_every_form(api, monkeypatch, form, user_info):
+    response = await _post(api, monkeypatch, form.format(user_info()))
+    assert response.status_code == 422
+    api.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form", FORMS.values(), ids=FORMS)
+async def test_every_form_is_accepted_without_user_info(api, monkeypatch, form):
+    response = await _post(api, monkeypatch, form.format(""))
+    assert response.status_code == 201, response.text
+
+
+@pytest.mark.asyncio
+async def test_what_the_url_parser_reads_as_user_info_is_refused(api, monkeypatch):
+    """The parser skips a leading control character, so it finds user info behind one."""
+    response = await _post(
+        api, monkeypatch, chr(0) + _with_user_info("proxy.example", "//")
+    )
+    assert response.status_code == 422
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("url", ["proxy.example/v1", "proxy.example:8443", "[::1]:80"])
 async def test_a_bare_host_is_accepted_and_stored_as_typed(api, monkeypatch, url):
