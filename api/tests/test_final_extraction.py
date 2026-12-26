@@ -535,10 +535,9 @@ PUBLIC_ADDRESS, PRIVATE_ADDRESS = "93.184.216.34", "10.0.0.5"
 
 
 @pytest.fixture
-def provider_host(worker, monkeypatch, enforced):
-    """The build checks a real provider URL, and the retry waits move only the clock of the
-    resolution cache: its failures must have expired before the last attempt."""
-    _, llm, _ = worker
+def resolver(monkeypatch, enforced):
+    """What each lookup answers, the last one repeated. The retry waits move only the clock of
+    the resolution cache: its failures must have expired before the last attempt."""
     state = SimpleNamespace(answers=[], lookups=0, now=0.0)
 
     def getaddrinfo(_host, port, *_args, **_kwargs):
@@ -548,19 +547,27 @@ def provider_host(worker, monkeypatch, enforced):
             raise answer
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (answer, port))]
 
-    def build(*_args, **_kwargs):
-        validate_runtime_service_url("https://llm.example.com/v1", "base_url")
-        return llm
-
     async def sleep(seconds):
         state.now += seconds
 
     monkeypatch.setattr("socket.getaddrinfo", getaddrinfo)
     monkeypatch.setattr(egress_guard._service_resolutions, "_clock", lambda: state.now)
-    monkeypatch.setattr(service, "RETRY_DELAYS", RETRY_DELAYS)
-    monkeypatch.setattr(service.asyncio, "sleep", sleep)
-    service.create_llm_service.side_effect = build
+    monkeypatch.setattr(asyncio, "sleep", sleep)
     return state
+
+
+@pytest.fixture
+def provider_host(worker, monkeypatch, resolver):
+    """The build checks a real provider URL."""
+    _, llm, _ = worker
+
+    def build(*_args, **_kwargs):
+        validate_runtime_service_url("https://llm.example.com/v1", "base_url")
+        return llm
+
+    monkeypatch.setattr(service, "RETRY_DELAYS", RETRY_DELAYS)
+    service.create_llm_service.side_effect = build
+    return resolver
 
 
 @pytest.mark.asyncio
