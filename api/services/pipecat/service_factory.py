@@ -1663,12 +1663,16 @@ def _migrate_deprecated_google_model(model: str) -> str:
     return model
 
 
-# The LLM services whose pipecat class refuses an empty key (_requires_api_key)
-# with a bare ValueError; refused by name here, before the class is built.
+# The LLM services that need a key of their own, refused by name before the class
+# is built: pipecat's class refuses an empty one (_requires_api_key) with a bare
+# ValueError, and for Atlas Cloud and Hopper, built on the plain OpenAI class,
+# the client would send them the OPENAI_API_KEY of the environment instead.
 _LLM_KEY_REQUIRED = frozenset(
     {
+        ServiceProviders.ATLASCLOUD.value,
         ServiceProviders.DOGRAH.value,
         ServiceProviders.GROQ.value,
+        ServiceProviders.HOPPER.value,
         ServiceProviders.HUGGINGFACE.value,
         ServiceProviders.MINIMAX.value,
         ServiceProviders.OPENROUTER.value,
