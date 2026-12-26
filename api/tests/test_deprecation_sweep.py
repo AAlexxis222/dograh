@@ -274,6 +274,162 @@ def _run_main(monkeypatch, capsys, docs, text_rows=()):
     return code, capsys.readouterr().out
 
 
+def _run_main_on_tables(monkeypatch, capsys, tables):
+    """The whole sweep, its own queries included, on a database of rows by table: {table: [row by column]}."""
+
+    class Connection:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def execute(self, statement, parameters=None):
+            columns, _, rest = str(statement).partition(" FROM ")
+            if not rest:
+                return []
+            table, _, where = rest.partition(" ")
+            rows = tables.get(table, [])
+            for column, value in re.findall(r"(\w+) <> '(\w+)'", where):
+                rows = [row for row in rows if row[column] != value]
+            names = [name.strip() for name in columns.split("SELECT")[1].split(",")]
+            return [
+                tuple(
+                    sweep._text_hit(parameters["pat"], row[names[1]])
+                    if "~" in name
+                    else row[name]
+                    for name in names
+                )
+                for row in rows
+            ]
+
+    class Engine:
+        def connect(self):
+            return Connection()
+
+        async def dispose(self):
+            pass
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://unused")
+    monkeypatch.setattr(
+        "sqlalchemy.ext.asyncio.create_async_engine", lambda url: Engine()
+    )
+    code = sweep.main(["--horizon-days", "3650"])
+    return code, capsys.readouterr().out
+
+
+def _catalog_tables(configuration, **providers):
+    """The two catalog tables: one configuration, and a connection per provider whose uuid is its keyword."""
+    return {
+        "model_configurations": [{"id": 9, "configuration": configuration}],
+        "provider_connections": [
+            {"uuid": uuid, "provider": provider} for uuid, provider in providers.items()
+        ],
+    }
+
+
+def _selection(uuid, **settings):
+    return {"provider_connection_uuid": uuid, "settings": settings}
+
+
+def test_a_retired_model_of_the_catalog_fails_the_sweep(monkeypatch, capsys):
+    tables = _catalog_tables(
+        {"version": 3, "mode": "pipeline", "tts": _selection("c1", model="sonic-2")},
+        c1="cartesia",
+    )
+    code, out = _run_main_on_tables(monkeypatch, capsys, tables)
+    assert code == 1 and "where=model_configuration#9:tts state=shutdown" in out
+
+
+def test_a_catalog_model_is_judged_by_the_service_that_runs_it(monkeypatch, capsys):
+    """An account names its provider; the retirements are written by service: the realtime one of an OpenAI account."""
+    configuration = {
+        "version": 3,
+        "mode": "realtime",
+        # Azure's model is a deployment name: the id OpenAI retires says nothing here.
+        "llm": _selection("c1", model="gpt-4.1-mini"),
+        "realtime": _selection("c2", model="gpt-realtime"),
+        "llm_fallback": {
+            "version": 1,
+            "rules": [
+                {
+                    "condition": {"type": "error"},
+                    "target": _selection("c2", model="gpt-4.1"),
+                }
+            ],
+        },
+    }
+    tables = _catalog_tables(configuration, c1="azure", c2="openai")
+    code, out = _run_main_on_tables(monkeypatch, capsys, tables)
+    assert code == 1
+    assert [line.split()[1] for line in out.splitlines()] == [
+        "where=model_configuration#9:realtime",
+        "where=model_configuration#9:llm_fallback.rules[0].target",
+    ]
+    assert "openai_realtime/gpt-realtime retired" in out
+
+
+def test_a_catalog_service_without_a_model_runs_the_default_of_its_provider(
+    monkeypatch, capsys
+):
+    tables = _catalog_tables({"mode": "pipeline", "tts": _selection("c1")}, c1="lmnt")
+    code, out = _run_main_on_tables(monkeypatch, capsys, tables)
+    assert code == 1 and "model_configuration#9:tts state=shutdown" in out
+
+
+def test_a_catalog_model_whose_account_is_unknown_is_still_reported(
+    monkeypatch, capsys
+):
+    tables = _catalog_tables({"tts": _selection("gone", model="sonic-2")})
+    code, out = _run_main_on_tables(monkeypatch, capsys, tables)
+    assert code == 1 and "unstructured_hit where=model_configuration#9:" in out
+
+
+def test_the_retired_places_no_run_reads_are_not_reported(monkeypatch, capsys):
+    retired = {"tts": {"provider": "cartesia", "model": "sonic-2"}}
+    inline = {
+        "model_overrides": retired,
+        "model_configuration_v2_override": retired,
+        "max_call_duration": 60,
+    }
+    tables = {
+        "workflows": [{"id": 1, "workflow_configurations": inline}],
+        "workflow_definitions": [
+            {"id": 2, "workflow_configurations": inline, "workflow_json": {}}
+        ],
+        "organization_configurations": [
+            {"id": 3, "key": "MODEL_CONFIGURATION_V2", "value": retired}
+        ],
+        "user_configurations": [
+            {"id": 4, "key": "MODEL_CONFIGURATION", "configuration": retired}
+        ],
+    }
+    assert _run_main_on_tables(monkeypatch, capsys, tables) == (0, "")
+
+
+def test_a_model_the_definition_still_uses_is_found_next_to_a_retired_key(
+    monkeypatch, capsys
+):
+    configurations = {
+        "model_overrides": {"tts": {"provider": "cartesia", "model": "sonic-turbo"}},
+        "voicemail_detection": {"provider": "openai", "model": "gpt-4.1-mini"},
+        "model_configuration_override": {"tts": _selection("c1", model="sonic-2")},
+    }
+    tables = {
+        **_catalog_tables({}, c1="cartesia"),
+        "workflow_definitions": [
+            {"id": 2, "workflow_configurations": configurations, "workflow_json": {}}
+        ],
+    }
+    code, out = _run_main_on_tables(monkeypatch, capsys, tables)
+    assert code == 1 and "sonic-turbo" not in out
+    assert "where=workflow_definition#2:voicemail_detection state=shutdown" in out
+    assert (
+        "where=workflow_definition#2:model_configuration_override.tts state=shutdown"
+        in out
+    )
+
+
 def _run_main_with_sql_regex(monkeypatch, capsys, docs):
     """Like _run_main, but the text rows come from the sweep's own regex, as the case-sensitive SQL ``~`` marks them."""
 
