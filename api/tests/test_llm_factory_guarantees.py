@@ -128,11 +128,10 @@ def test_bedrock_without_one_of_its_two_keys_is_a_named_refusal(missing):
     assert info.value.detail["where"] == f"llm.aws_bedrock.{missing}"
 
 
-# google_vertex signs in with a Google service account; speaches is self-hosted
-# and takes no key.
+# speaches is self-hosted and takes no key.
 @pytest.mark.parametrize("key", [None, ""])
 @pytest.mark.parametrize(
-    "provider", sorted(REGISTRY[ServiceType.LLM].keys() - {"google_vertex", "speaches"})
+    "provider", sorted(REGISTRY[ServiceType.LLM].keys() - {"speaches"})
 )
 def test_no_llm_is_built_with_the_platforms_own_credentials(provider, key, monkeypatch):
     for name in (
