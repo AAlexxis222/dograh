@@ -478,12 +478,16 @@ async def resolve_inline_model_configuration(organization_id, configuration):
 
 
 async def check_workflow_model_override(organization_id, workflow_override):
-    """Refuse a workflow's link to the catalog that is about to be saved or published and that no call could use."""
-    _usable_by_a_call(
-        await resolve_model_configuration(
-            organization_id, workflow_override=workflow_override
-        )
+    """Refuse a workflow's link to the catalog that is about to be saved or published and that no call could use.
+
+    The STT is judged only when the link names its connection or its model: one left to the organization is not the
+    workflow's to change, and the run start judges it."""
+    resolved = await resolve_model_configuration(
+        organization_id, workflow_override=workflow_override
     )
+    stt = workflow_override.get("stt", {})
+    if "provider_connection_uuid" in stt or "model" in stt.get("settings", {}):
+        _usable_by_a_call(resolved)
 
 
 async def resolve_pre_call_model_configuration(
