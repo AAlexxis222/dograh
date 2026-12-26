@@ -4,6 +4,7 @@ Run snapshots contain no credentials. They retain model settings and a pool
 index; hydration reads the connection's current credentials.
 """
 
+import re
 from collections.abc import Collection, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
@@ -145,13 +146,18 @@ def model_connection_catalog():
 def _is_more_than_an_address(url: str) -> bool:
     """Whether *url* carries user info, a query or a fragment.
 
-    It is read as written and as the clients read one without a scheme (https): ``urlparse`` takes such a URL for a
-    path and sees no user info in it."""
-    bare = url.strip().lstrip("/")
-    readings = (url, bare if "://" in bare else f"https://{bare}")
-    return any(
-        parts.username or parts.password or parts.query or parts.fragment
-        for parts in map(urlparse, readings)
+    ``urlparse`` finds user info only behind "//", so the authority is also read as what precedes the path, whatever
+    scheme and slashes are written before it. The backfill migration keeps a frozen copy of this rule."""
+    text = re.sub(r"[\t\r\n]", "", url).strip()
+    rest = re.sub(r"^(?:[a-z][a-z0-9+.\-]*:)?[/\\]*", "", text, flags=re.IGNORECASE)
+    authority = re.split(r"[/\\?#]", rest, maxsplit=1)[0]
+    parts = urlparse(url)
+    return bool(
+        "@" in authority
+        or "?" in text
+        or "#" in text
+        or parts.username
+        or parts.password
     )
 
 
