@@ -41,6 +41,9 @@ _EFFORT = "llm.openai.options.reasoning.effort"
 class EffortRow:
     allowed: frozenset[str]  # empty: the model does not reason
     default: str | None  # declared on Responses when nobody asks
+    # What the API runs when the request names no effort: the wires that never
+    # send one (OpenRouter, Azure, Dograh) judge a temperature by it.
+    api_default: str | None
     chat_default: Mapping[str, str]  # today's chat/completions extras
     temperature: Rule
     tools_by_chat: Rule
@@ -54,6 +57,7 @@ class EffortRow:
 _NO_REASONING = EffortRow(
     allowed=frozenset(),
     default=None,
+    api_default=None,
     chat_default={},
     temperature="any",
     tools_by_chat="any",
@@ -65,6 +69,7 @@ _NO_REASONING = EffortRow(
 _UNLISTED = EffortRow(
     allowed=frozenset(),
     default=None,
+    api_default=None,
     chat_default={},
     temperature="any",
     tools_by_chat="any",
@@ -74,6 +79,7 @@ _UNLISTED = EffortRow(
 _GPT5_ORIGINAL = EffortRow(
     allowed=frozenset({"minimal", "low", "medium", "high"}),
     default="medium",
+    api_default="medium",
     chat_default=_GPT5_TODAY,
     temperature="never",
     tools_by_chat="any",
@@ -86,14 +92,19 @@ _GPT5_BY_NAME = replace(_GPT5_ORIGINAL, apis=frozenset({"chat_completions"}))
 _GPT5_POINT = EffortRow(
     allowed=frozenset({"none", "low", "medium", "high", "xhigh"}),
     default="medium",
+    api_default="none",
     chat_default=_GPT5_POINT_CHAT,
     temperature="only_with_effort_none",
     tools_by_chat="any",
     top_p="only_with_effort_none",
 )
+# gpt-5.5 and every pro and codex variant reason unless told otherwise.
+# https://developers.openai.com/api/docs/models/gpt-5.5
+_GPT5_POINT_REASONING = replace(_GPT5_POINT, api_default="medium")
 _GPT5_6 = EffortRow(
     allowed=frozenset({"none", "low", "medium", "high", "xhigh", "max"}),
     default="medium",
+    api_default="medium",
     chat_default=_GPT5_POINT_CHAT,
     temperature="only_with_effort_none",
     tools_by_chat="any",
@@ -102,6 +113,7 @@ _GPT5_6 = EffortRow(
 _GPT6 = EffortRow(
     allowed=frozenset({"none", "low", "medium", "high", "xhigh", "max"}),
     default="medium",
+    api_default="medium",
     chat_default=_DECLARED_MEDIUM,
     temperature="only_with_effort_none",
     tools_by_chat="only_with_effort_none",
@@ -112,6 +124,7 @@ _GPT6 = EffortRow(
 _GPT6_REASONING_ONLY = EffortRow(
     allowed=frozenset({"low", "medium", "high", "xhigh", "max"}),
     default="medium",
+    api_default="medium",
     chat_default=_DECLARED_MEDIUM,
     temperature="only_with_effort_none",
     tools_by_chat="never",
@@ -125,6 +138,7 @@ _ROWS: tuple[tuple[tuple[str, ...], EffortRow], ...] = (
     (("gpt-6-astra*", "gpt-6.1-sol*"), _GPT6_REASONING_ONLY),
     (("gpt-6-luna*", "gpt-6-sol*"), _GPT6),
     (("gpt-5.6*",), _GPT5_6),
+    (("gpt-5.5*", "gpt-5.[1-4]*-pro*", "gpt-5.[1-4]*-codex*"), _GPT5_POINT_REASONING),
     (("gpt-5.[1-5]*",), _GPT5_POINT),
     (("gpt-5", "gpt-5-*"), _GPT5_ORIGINAL),
 )

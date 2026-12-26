@@ -201,11 +201,14 @@ def openai_chat_inputs(
     model: str, plan: TuningPlan, temperature: float | None = None
 ) -> tuple[TuningPlan, dict]:
     """The translated plan and the base settings for an OpenAI-model wire
-    that builds its own chat/completions service (``OPENAI_CHAT_WIRES``)."""
-    api = _api(plan)
-    effort = _effort_of(_wire(model, api, plan.options))
+    that builds its own chat/completions service (``OPENAI_CHAT_WIRES``).
+
+    These wires declare no ``options`` and send no ``reasoning_effort``, so the
+    model runs at the API's own default and that decides the temperature: with
+    any effort but ``none`` it would start the run and fail every turn (§1.2)."""
+    effort = row_for(model).api_default
     base = {"model": model, **_temperature_of(model, effort, temperature)}
-    return _translate(plan, model, api, effort), base
+    return _translate(plan, model, "chat_completions", effort), base
 
 
 def _responses_llm(
