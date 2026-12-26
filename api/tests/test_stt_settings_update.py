@@ -545,6 +545,25 @@ async def test_a_transfer_does_not_touch_what_the_service_changed_by_itself():
 
 
 @pytest.mark.asyncio
+async def test_a_tuned_setting_is_put_back_once():
+    config = registry.AssemblyAISTTConfiguration(api_key="test-key")
+    stt = service_factory.create_stt_service(
+        SimpleNamespace(stt=config),
+        SimpleNamespace(transport_in_sample_rate=16000),
+        tuning={"stt": {"assemblyai": {"settings": {"agent_context": "A bakery"}}}},
+    )
+    on_a_call(stt)
+    factory = factory_for(stt, config)
+    assert await retune(factory, config)
+    assert stt._settings.agent_context is None
+
+    # The reply of the untuned agent, which nobody tuned.
+    await stt.update_agent_context("Which day suits you?")
+    assert not await retune(factory, config)
+    assert stt._settings.agent_context == "Which day suits you?"
+
+
+@pytest.mark.asyncio
 async def test_soniox_auto_detect_clears_previous_language_hints():
     config = registry.SonioxSTTConfiguration(api_key="test-key", language="en")
     stt = create_stt(config)

@@ -131,10 +131,11 @@ class AgentRuntimeFactory:
         )
         if delta is None:
             return False
-        note_stt_tuned_by(stt, config, tuning)
+        note_stt_tuned_by(stt, config, tuning, applied=False)
         # The service owns live configuration and any required stream restart.
         # In particular, Flux language hints use Configure without reconnecting.
         changed = await stt._update_settings(delta)
+        note_stt_tuned_by(stt, config, tuning, applied=True)
         if changed:
             logger.info(
                 f"[transfer] STT settings updated for {runtime.visit_id}: "

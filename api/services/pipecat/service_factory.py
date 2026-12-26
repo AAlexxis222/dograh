@@ -629,19 +629,27 @@ def _note_stt_tuning(factory):
         service.tuning_note = SttTuningNote(
             untuned=untuned_stt_settings(service._settings, config, keyterms)
         )
-        note_stt_tuned_by(service, config, tuning)
+        note_stt_tuned_by(service, config, tuning, applied=True)
         return service
 
     return wrapped
 
 
 def note_stt_tuned_by(
-    stt: STTService, config: BaseSTTConfiguration, tuning: dict | None
+    stt: STTService,
+    config: BaseSTTConfiguration,
+    tuning: dict | None,
+    *,
+    applied: bool,
 ) -> None:
-    """Record on ``stt`` which settings the agent it now serves tunes."""
+    """Record on ``stt`` which settings the agent it now serves tunes.
+
+    Until its update is ``applied`` the preceding agent's stay recorded too: a
+    service can refuse the update, or fail after it took the new settings.
+    """
     note = getattr(stt, "tuning_note", SttTuningNote())
     tuned = frozenset(tuning_for(tuning, "stt", config.provider).settings)
-    stt.tuning_note = replace(note, tuned=tuned)
+    stt.tuning_note = replace(note, tuned=tuned if applied else tuned | note.tuned)
 
 
 def _put_back_untuned_settings(stt: STTService, plan) -> dict[str, Any]:
