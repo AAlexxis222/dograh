@@ -293,15 +293,7 @@ def _run_main_on_tables(monkeypatch, capsys, tables):
             for column, value in re.findall(r"(\w+) <> '(\w+)'", where):
                 rows = [row for row in rows if row[column] != value]
             names = [name.strip() for name in columns.split("SELECT")[1].split(",")]
-            return [
-                tuple(
-                    sweep._text_hit(parameters["pat"], row[names[1]])
-                    if "~" in name
-                    else row[name]
-                    for name in names
-                )
-                for row in rows
-            ]
+            return [tuple(row[name] for name in names) for row in rows]
 
     class Engine:
         def connect(self):
@@ -369,12 +361,15 @@ def test_a_catalog_model_is_judged_by_the_service_that_runs_it(monkeypatch, caps
     assert "openai_realtime/gpt-realtime retired" in out
 
 
-def test_a_catalog_service_without_a_model_runs_the_default_of_its_provider(
-    monkeypatch, capsys
-):
-    tables = _catalog_tables({"mode": "pipeline", "tts": _selection("c1")}, c1="lmnt")
-    code, out = _run_main_on_tables(monkeypatch, capsys, tables)
-    assert code == 1 and "model_configuration#9:tts state=shutdown" in out
+def test_a_catalog_service_without_a_model_runs_the_default_of_its_provider():
+    from api.services.configuration.registry import OpenAILLMService
+
+    read = sweep._as_read({"llm": _selection("c1", temperature=0.2)}, {"c1": "openai"})
+    assert read["llm"] == {
+        "provider": "openai",
+        "model": OpenAILLMService.model_fields["model"].default,
+        "temperature": 0.2,
+    }
 
 
 def test_a_catalog_model_whose_account_is_unknown_is_still_reported(
@@ -431,7 +426,7 @@ def test_a_model_the_definition_still_uses_is_found_next_to_a_retired_key(
 
 
 def _run_main_with_sql_regex(monkeypatch, capsys, docs):
-    """Like _run_main, but the text rows come from the sweep's own regex, as the case-sensitive SQL ``~`` marks them."""
+    """Like _run_main, but the text rows come from the sweep's own regex, as _load_rows marks them."""
 
     async def fake_load(url, pattern):
         return list(docs), [
@@ -642,10 +637,10 @@ def _retired_at_horizon(provider, model):
 
 
 @pytest.mark.parametrize("model", ["sonic-2", "Sonic-2", "SONIC-2"])
-async def test_the_sql_text_pass_marks_a_pair_model_only_where_status_for_retires_it(
+async def test_the_text_pass_on_stored_rows_marks_a_pair_model_only_where_status_for_retires_it(
     setup_test_database, test_engine, model
 ):
-    """The Postgres text match agrees with status_for (case-sensitive), run on a real row by the sweep's own query."""
+    """The text match agrees with status_for (case-sensitive), run on a real row by the sweep's own queries."""
     from sqlalchemy import text
 
     doc = json.dumps({"tts": {"provider": "cartesia", "model": model}})
