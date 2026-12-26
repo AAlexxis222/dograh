@@ -6,15 +6,16 @@ a workflow (VOZ-BUG-03):
 - With no ``reasoning`` configured it picks the effort from its own table
   (``_maybe_apply_thinking_default``), the lowest one per model: ``none`` on
   gpt-6-luna, which drops quality. Here the matrix default is declared instead.
-- Dograh's chat service holds a node transition the model calls in the same
-  response it speaks until that speech has played (``BotStoppedSpeakingFrame``),
-  so the next node's prompt never cuts the reply. The Responses service runs
-  it at once; the deferral is ported here.
+- pipecat's chat service holds a node transition that is the only call of a
+  spoken response until that speech has played (``BotStoppedSpeakingFrame``),
+  so it does not cut the reply; a batch with other tools runs whole and at
+  once. The Responses service runs every call at once; here they go through
+  the same shared code as chat.
 """
 
 from collections.abc import Sequence
-
-from loguru import logger
+from contextvars import ContextVar
+from dataclasses import dataclass
 
 from api.services.pipecat.openai_efforts import row_for
 from pipecat.frames.frames import (
@@ -30,6 +31,18 @@ from pipecat.utils.text.alnum_utils import has_alnum
 from pipecat.utils.types import assert_given
 
 
+@dataclass
+class _Response:
+    generation: int
+    text: str = ""
+
+
+# The response being streamed, unset once its tool calls are handed over. A
+# context variable and not an attribute, so that a response which outlives the
+# start of the next one keeps its own, as the locals of the chat service do.
+_response: ContextVar[_Response | None] = ContextVar("_response", default=None)
+
+
 class DograhOpenAIResponsesLLMService(OpenAIResponsesHttpLLMService):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -37,8 +50,6 @@ class DograhOpenAIResponsesLLMService(OpenAIResponsesHttpLLMService):
         # reads this flag: it keeps pipecat's table off should the hook be
         # renamed again and the override stop applying.
         self._settings.use_provider_thinking_default = True
-        self._response_text = ""
-        self._pending_node_transition_function_calls: list[FunctionCallFromLLM] = []
 
     def _maybe_apply_thinking_default(self, params: dict):
         """Declare the matrix default on a request that carries no reasoning.
@@ -55,60 +66,43 @@ class DograhOpenAIResponsesLLMService(OpenAIResponsesHttpLLMService):
             params["include"] = ["reasoning.encrypted_content"]
 
     async def _process_context(self, context: LLMContext):
-        if self._pending_node_transition_function_calls:
-            logger.warning(
-                f"{self}: discarding "
-                f"{len(self._pending_node_transition_function_calls)} deferred "
-                "node-transition calls never released by TTS"
-            )
-        self._pending_node_transition_function_calls = []
-        self._response_text = ""
-        await super()._process_context(context)
+        token = _response.set(_Response(self._begin_tool_response()))
+        try:
+            await super()._process_context(context)
+        finally:
+            _response.reset(token)
 
     async def _push_llm_text(self, text: str):
-        self._response_text += text
+        if response := _response.get():
+            response.text += text
         await super()._push_llm_text(text)
 
     async def run_function_calls(self, function_calls: Sequence[FunctionCallFromLLM]):
-        """Hold a batch with a node transition until the spoken reply ends.
+        """Hand a response's calls to the shared deferral, as the chat service does.
 
-        The batch is kept whole, as the chat service does: splitting it would
-        drop pipecat's shared function-call group. Unspeakable text never
-        produces the ``BotStoppedSpeakingFrame`` that releases it, so it does
-        not count; speculative calls must stay cancellable, so they run.
-        The batch is announced first, so the llm span records a transition
-        that runs after the span has closed (service_decorators.py:999-1006).
+        That code comes back here with the calls that are ready to run, at once
+        or when the speech has ended: by then no response is set. The batch is
+        announced first, so the llm span records a transition that runs after
+        the span has closed (service_decorators.py:999-1006).
         """
+        response = _response.get()
+        if response is None:
+            await super().run_function_calls(function_calls)
+            return
+        _response.set(None)
         await self.push_frame(
             FunctionCallsFromLLMInfoFrame(function_calls=list(function_calls)),
             direction=FrameDirection.DOWNSTREAM,
         )
-        if (
-            not self._speculation_gate.is_speculating
-            and has_alnum(self._response_text)
-            and any(
-                self._function_is_node_transition(fc.function_name)
-                for fc in function_calls
-            )
-        ):
-            self._pending_node_transition_function_calls = list(function_calls)
-            logger.debug(
-                f"{self}: Deferring {len(function_calls)} node-transition "
-                "function calls until after TTS"
-            )
-            return
-        await super().run_function_calls(function_calls)
+        # Unspeakable text never produces the BotStoppedSpeakingFrame that
+        # releases a deferred transition, so it does not count.
+        await self._run_or_defer_function_calls(
+            list(function_calls),
+            text_generated=has_alnum(response.text),
+            response_generation=response.generation,
+        )
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
-        if (
-            isinstance(frame, BotStoppedSpeakingFrame)
-            and self._pending_node_transition_function_calls
-        ):
-            function_calls = self._pending_node_transition_function_calls
-            self._pending_node_transition_function_calls = []
-            logger.debug(
-                f"{self}: Executing {len(function_calls)} deferred node-transition "
-                "function calls after TTS"
-            )
-            await super().run_function_calls(function_calls)
+        if isinstance(frame, BotStoppedSpeakingFrame):
+            await self._run_pending_node_transition_function_calls(frame)
