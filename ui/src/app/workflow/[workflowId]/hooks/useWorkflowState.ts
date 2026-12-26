@@ -9,7 +9,7 @@ import {
 import { EdgeChange, NodeChange } from "@xyflow/system";
 import { useRouter } from "next/navigation";
 import posthog from "posthog-js";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { useWorkflowStore } from "@/app/workflow/[workflowId]/stores/workflowStore";
@@ -179,6 +179,8 @@ export const useWorkflowState = ({
 
     // The configuration layers and their save queue load and save on their own.
     const configuration = useWorkflowConfiguration({ workflowId, user, reportVersion });
+    // The name and the template variables reach the store with the canvas below.
+    const [initialized, setInitialized] = useState(false);
 
     // Initialize the canvas on mount. Waits for the spec catalog so defaults
     // (allow_interrupt, prompt placeholders, etc.) come from one source; it
@@ -215,6 +217,7 @@ export const useWorkflowState = ({
             initialFlow?.edges ?? [],
             initialTemplateContextVariables,
         );
+        setInitialized(true);
     }, [workflowId, initialWorkflowName, initialFlow?.nodes, initialFlow?.edges, initialTemplateContextVariables, initializeWorkflow, specsLoading, bySpecName]);
 
     // Set up keyboard shortcuts for undo/redo
@@ -575,6 +578,10 @@ export const useWorkflowState = ({
         workflowValidationErrors,
         templateContextVariables,
         ...configuration,
+        // The forms copy what they edit once, when they mount, and they mount on
+        // this: a form opened before the store holds this workflow's values would
+        // start empty and its save would drop the stored ones.
+        configurationState: initialized ? configuration.configurationState : null,
         setNodes,
         setEdges,
         setIsDirty,
