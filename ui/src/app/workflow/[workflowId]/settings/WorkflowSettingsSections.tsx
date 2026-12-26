@@ -60,7 +60,7 @@ import {
 } from "./components/CallDispositionEditor";
 import { GENERAL_LEAVES, generalPatch, isUserTurnStopTimeoutValid, UnsavedChangesHint, UserTurnStopTimeoutField } from "./components/generalEdits";
 import { PromptCachingSection } from "./components/PromptCachingSection";
-import { VOICEMAIL_ROOT, voicemailPatch } from "./components/voicemailLeaves";
+import { classifierPromptToStore, VOICEMAIL_ROOT, voicemailPatch } from "./components/voicemailLeaves";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1228,14 +1228,9 @@ function VoicemailSection({
     const [answerSettings, setAnswerSettings] = useState(readAnswerSupervisorSettings(getConfig()));
     const [isSaving, setIsSaving] = useState(false);
 
-    // Store only instructions that differ from the built-in text, so a workflow
-    // that never customized them keeps following platform updates instead of
-    // freezing today's copy. Clearing the box reverts to them.
-    const trimmedPrompt = systemPrompt.trim();
-    const customPrompt = trimmedPrompt && trimmedPrompt !== defaultAnswerClassifierPrompt.trim()
-        ? trimmedPrompt
-        : undefined;
-    const nextPrompt = promptEdited ? customPrompt : savedPrompt;
+    const nextPrompt = promptEdited
+        ? classifierPromptToStore(systemPrompt, defaultAnswerClassifierPrompt, configuration.base.voicemail_detection?.system_prompt)
+        : savedPrompt;
 
     const patch = useMemo(() => {
         const init: VoicemailDetectionConfiguration = {

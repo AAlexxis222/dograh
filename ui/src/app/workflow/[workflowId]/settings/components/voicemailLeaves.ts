@@ -27,6 +27,20 @@ export const voicemailLeaves = (form: VoicemailDetectionConfiguration): Record<s
 });
 
 /**
+ * The classifier instructions to store for the text in the box. Only text that
+ * differs from the built-in instructions is stored, so a workflow that never
+ * customized them keeps following platform updates instead of freezing today's
+ * copy. Clearing the box goes back to the built-in ones: by storing nothing or,
+ * when the organization sets its own, an empty text, which overrides those and
+ * which the classifier reads as "use the built-in ones".
+ */
+export function classifierPromptToStore(text: string, builtIn: string, inherited: string | undefined): string | undefined {
+    const trimmed = text.trim();
+    if (trimmed && trimmed !== builtIn.trim()) return trimmed;
+    return inherited ? "" : undefined;
+}
+
+/**
  * What a save of the voicemail form sends: only the leaves that differ from
  * what the form was opened with (`init`), so an inherited one stays inherited
  * and an untouched key stays as stored. A typed key takes the provider and model

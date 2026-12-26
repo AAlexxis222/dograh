@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createUuid } from "@/lib/uuid";
 import type { VoicemailDetectionConfiguration } from "@/types/workflow-configurations";
 
-import { voicemailPatch } from "./voicemailLeaves";
+import { classifierPromptToStore, voicemailPatch } from "./voicemailLeaves";
 
 const inherited: VoicemailDetectionConfiguration = {
     enabled: true, use_workflow_llm: false, provider: "groq", model: "llama", voicemail_action: "hangup",
@@ -35,5 +35,22 @@ describe("voicemail settings save", () => {
         expect(voicemailPatch({ ...inherited, api_key: typed }, { ...inherited, api_key: "" }, {}).set).toHaveLength(1);
         // A provider changed with the key is sent once.
         expect(voicemailPatch(inherited, { ...inherited, provider: "openai", api_key: typed }, {}).set).toHaveLength(3);
+    });
+});
+
+describe("classifier instructions", () => {
+    it("stores custom text and nothing for the built-in one", () => {
+        expect(classifierPromptToStore("  Contestador ", "Built-in\n", undefined)).toBe("Contestador");
+        expect(classifierPromptToStore("Built-in", "Built-in\n", undefined)).toBeUndefined();
+        expect(classifierPromptToStore("", "Built-in\n", undefined)).toBeUndefined();
+    });
+
+    it("goes back to the built-in ones when the organization sets its own", () => {
+        const init = { ...inherited, system_prompt: "House text" };
+        for (const text of ["", "Built-in"]) {
+            const system_prompt = classifierPromptToStore(text, "Built-in\n", "House text");
+            expect(voicemailPatch(init, { ...init, system_prompt }, {}))
+                .toEqual({ set: [{ path: ["voicemail_detection", "system_prompt"], value: "" }], unset: [] });
+        }
     });
 });
