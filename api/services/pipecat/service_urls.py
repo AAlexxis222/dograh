@@ -1,6 +1,7 @@
 """The URL policy of the voice-service factory: the checks a configured service URL passes before a client is built on it."""
 
-from urllib.parse import parse_qsl, urlparse, urlsplit, urlunparse
+import re
+from urllib.parse import parse_qsl, urlparse, urlsplit, urlunparse, urlunsplit
 
 from fastapi import HTTPException
 
@@ -85,3 +86,82 @@ def deepgram_nova_base_url(base_url: str) -> str:
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return base_url
+
+
+# Partition prefixes are not always two letters: the European Sovereign Cloud
+# region is eusc-de-east-1.
+_AWS_REGION_NAME = re.compile(r"[a-z]+(-[a-z]+)+-[0-9]+")
+
+
+def aws_region_name(region: str | None) -> str | None:
+    """A stored AWS region, refused unless it has the shape of a region name.
+
+    pipecat builds the endpoint host from the region (nova_sonic/llm.py:895,
+    ``bedrock-runtime.{region}.amazonaws.com``), so a free-form value such as
+    ``x@10.0.0.5:8443/`` would pick the host the server connects to. An unset
+    or empty value names no host and is passed through as before (Bedrock
+    resolves it from the environment).
+    """
+    if region and not _AWS_REGION_NAME.fullmatch(region):
+        raise HTTPException(
+            status_code=400,
+            detail=f"aws_region {region!r} is not an AWS region name",
+        )
+    return region
+
+
+_HOST_LABEL = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+
+
+def host_label(value: str | None, field_name: str) -> str | None:
+    """A stored region or location that ends up inside an endpoint host.
+
+    pipecat builds the Google STT and TTS hosts from the location
+    (google/stt.py:702, google/tts.py:937), google-genai the Vertex one
+    (``https://{location}-aiplatform.googleapis.com``) and the Azure Speech SDK
+    ``{region}.stt.speech.microsoft.com`` from the region, so only a bare label of
+    lowercase letters, digits and single hyphens may get there. An unset value
+    names no host and is passed through as before.
+    """
+    if value and not _HOST_LABEL.fullmatch(value):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field_name} {value!r} is not a region or location name",
+        )
+    return value
+
+
+def openai_realtime_stt_base_url(base_url: str) -> str:
+    """The websocket URL the Realtime transcription session needs, derived
+    from a configured http(s) base (#7).
+
+    The segmented service takes ``https://host/v1`` and the realtime one a
+    ``wss://…/realtime`` URL (openai/stt.py:242); reusing the http(s) base
+    would fail the connect. Only an OpenAI-shaped base (path ending in
+    ``/v1``) has a known websocket shape; anything else fails the run start
+    by name (§1.2). Assumption, not probed: a custom proxy exposes the
+    Realtime websocket at ``/v1/realtime`` like OpenAI does. A proxy that
+    only serves HTTP passes this check and fails at connect time instead.
+    """
+    parts = urlsplit(base_url)
+    path = parts.path.rstrip("/")
+    if parts.scheme in ("http", "https") and path.endswith("/v1"):
+        scheme = "wss" if parts.scheme == "https" else "ws"
+        return urlunsplit((scheme, parts.netloc, f"{path}/realtime", "", ""))
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            f"stt.openai base_url {base_url} is not usable with "
+            "options.api=realtime; expected an https://…/v1 OpenAI-compatible "
+            "base or unset"
+        ),
+    )
+
+
+def endpoint_host(url: str) -> str | None:
+    """What a creation log line may say about an endpoint: its host.
+
+    A tuned ``ctor.url`` is a registered secret leaf and a stored base URL may
+    belong to a proxy, so the path, query and credentials can carry a token.
+    """
+    return urlsplit(url).hostname

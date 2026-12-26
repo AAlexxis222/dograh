@@ -6,13 +6,7 @@ from contextlib import suppress
 from dataclasses import replace
 from functools import wraps
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import (
-    urlencode,
-    urlparse,
-    urlsplit,
-    urlunparse,
-    urlunsplit,
-)
+from urllib.parse import urlencode, urlparse, urlunparse
 
 import aiohttp
 from fastapi import HTTPException
@@ -103,9 +97,13 @@ from api.services.pipecat.service_tuning_specs import (
     grok_language_hint_at_build,
 )
 from api.services.pipecat.service_urls import (
+    aws_region_name,
     deepgram_base_url,
     deepgram_nova_base_url,
     deepgram_websocket_url,
+    endpoint_host,
+    host_label,
+    openai_realtime_stt_base_url,
     optional_runtime_service_url,
     validate_deepgram_url,
     validate_runtime_service_url,
@@ -461,49 +459,6 @@ class DograhGoogleVertexLLMService(
         return await super()._stream_content(context)
 
 
-# Partition prefixes are not always two letters: the European Sovereign Cloud
-# region is eusc-de-east-1.
-_AWS_REGION_NAME = re.compile(r"[a-z]+(-[a-z]+)+-[0-9]+")
-
-
-def _aws_region(region: str | None) -> str | None:
-    """A stored AWS region, refused unless it has the shape of a region name.
-
-    pipecat builds the endpoint host from the region (nova_sonic/llm.py:895,
-    ``bedrock-runtime.{region}.amazonaws.com``), so a free-form value such as
-    ``x@10.0.0.5:8443/`` would pick the host the server connects to. An unset
-    or empty value names no host and is passed through as before (Bedrock
-    resolves it from the environment).
-    """
-    if region and not _AWS_REGION_NAME.fullmatch(region):
-        raise HTTPException(
-            status_code=400,
-            detail=f"aws_region {region!r} is not an AWS region name",
-        )
-    return region
-
-
-_HOST_LABEL = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
-
-
-def _host_label(value: str | None, field_name: str) -> str | None:
-    """A stored region or location that ends up inside an endpoint host.
-
-    pipecat builds the Google STT and TTS hosts from the location
-    (google/stt.py:702, google/tts.py:937), google-genai the Vertex one
-    (``https://{location}-aiplatform.googleapis.com``) and the Azure Speech SDK
-    ``{region}.stt.speech.microsoft.com`` from the region, so only a bare label of
-    lowercase letters, digits and single hyphens may get there. An unset value
-    names no host and is passed through as before.
-    """
-    if value and not _HOST_LABEL.fullmatch(value):
-        raise HTTPException(
-            status_code=400,
-            detail=f"{field_name} {value!r} is not a region or location name",
-        )
-    return value
-
-
 _DEEPGRAM_MULTI_MODEL = "flux-general-multi"
 
 
@@ -573,33 +528,6 @@ def _warn_dropped_nova_ctor(model: str, dropped: set[str]) -> None:
     )
 
 
-def _openai_realtime_stt_base_url(base_url: str) -> str:
-    """The websocket URL the Realtime transcription session needs, derived
-    from a configured http(s) base (#7).
-
-    The segmented service takes ``https://host/v1`` and the realtime one a
-    ``wss://…/realtime`` URL (openai/stt.py:242); reusing the http(s) base
-    would fail the connect. Only an OpenAI-shaped base (path ending in
-    ``/v1``) has a known websocket shape; anything else fails the run start
-    by name (§1.2). Assumption, not probed: a custom proxy exposes the
-    Realtime websocket at ``/v1/realtime`` like OpenAI does. A proxy that
-    only serves HTTP passes this check and fails at connect time instead.
-    """
-    parts = urlsplit(base_url)
-    path = parts.path.rstrip("/")
-    if parts.scheme in ("http", "https") and path.endswith("/v1"):
-        scheme = "wss" if parts.scheme == "https" else "ws"
-        return urlunsplit((scheme, parts.netloc, f"{path}/realtime", "", ""))
-    raise HTTPException(
-        status_code=400,
-        detail=(
-            f"stt.openai base_url {base_url} is not usable with "
-            "options.api=realtime; expected an https://…/v1 OpenAI-compatible "
-            "base or unset"
-        ),
-    )
-
-
 def _tts_provider_ctor(plan) -> dict:
     """A TTS plan's own ctor kwargs, without the ``tts._all`` ones.
 
@@ -625,15 +553,6 @@ def _with_deepgram_privacy(ctor: Mapping[str, Any]) -> dict[str, Any]:
     return {**ctor, "mip_opt_out": True}
 
 
-def _endpoint_host(url: str) -> str | None:
-    """What a creation log line may say about an endpoint: its host.
-
-    A tuned ``ctor.url`` is a registered secret leaf and a stored base URL may
-    belong to a proxy, so the path, query and credentials can carry a token.
-    """
-    return urlsplit(url).hostname
-
-
 def _google_vertex_location(location: str | None, service: str) -> str:
     """Resolve the Vertex location a service will connect to.
 
@@ -648,7 +567,7 @@ def _google_vertex_location(location: str | None, service: str) -> str:
     if resolved:
         # The resolved value is reported by the caller, on the same line as the
         # service being created - one decision, one line.
-        return _host_label(resolved, f"Google Vertex {service} location")
+        return host_label(resolved, f"Google Vertex {service} location")
 
     # Unset is the one case where nobody picked the endpoint, and the default
     # carries no residency commitment, so it gets a line of its own rather than
@@ -976,7 +895,7 @@ def create_stt_service(
     logger.info(
         f"Creating STT service: provider={user_config.stt.provider}, "
         f"model={user_config.stt.model}"
-        + (f", endpoint={_endpoint_host(endpoint)}" if endpoint else "")
+        + (f", endpoint={endpoint_host(endpoint)}" if endpoint else "")
     )
 
     if is_deepgram:
@@ -1063,7 +982,7 @@ def create_stt_service(
             # broadcast its own user-turn frames while the pipeline still runs
             # local VAD, and who owns the turn is the turn PR's subject.
             if base_url:
-                kwargs["base_url"] = _openai_realtime_stt_base_url(base_url)
+                kwargs["base_url"] = openai_realtime_stt_base_url(base_url)
             target = optional_runtime_service_url(kwargs.get("base_url"), "base_url")
             return pin_websocket(
                 OpenAIRealtimeSTTService(
@@ -1090,7 +1009,7 @@ def create_stt_service(
             target,
         )
     elif user_config.stt.provider == ServiceProviders.GOOGLE.value:
-        location = _host_label(
+        location = host_label(
             getattr(user_config.stt, "location", None) or "global", "stt.location"
         )
         credentials = getattr(user_config.stt, "credentials", None)
@@ -1284,7 +1203,7 @@ def create_stt_service(
             sample_rate=audio_config.transport_in_sample_rate,
         )
     elif user_config.stt.provider == ServiceProviders.AZURE_SPEECH.value:
-        region = _host_label(
+        region = host_label(
             getattr(user_config.stt, "region", None)
             or AzureSpeechSTTConfiguration.model_fields["region"].default,
             "stt.region",
@@ -1470,7 +1389,7 @@ def create_tts_service(
         f"Creating TTS service: provider={user_config.tts.provider}, "
         f"model={user_config.tts.model}, "
         f"voice={getattr(user_config.tts, 'voice', None)}"
-        + (f", endpoint={_endpoint_host(dg_base_url)}" if dg_base_url else "")
+        + (f", endpoint={endpoint_host(dg_base_url)}" if dg_base_url else "")
     )
 
     # Applies to every TTS branch below (except Camb, which doesn't take
@@ -1546,7 +1465,7 @@ def create_tts_service(
         language = getattr(user_config.tts, "language", None) or "en-US"
         voice = getattr(user_config.tts, "voice", None) or "en-US-Chirp3-HD-Charon"
         speed = getattr(user_config.tts, "speed", None)
-        location = _host_label(
+        location = host_label(
             getattr(user_config.tts, "location", None) or None, "tts.location"
         )
         credentials = getattr(user_config.tts, "credentials", None)
@@ -1818,7 +1737,7 @@ def create_tts_service(
             service = MiniMaxTTSService(**service_kwargs)
         return pin_websocket(service, target)
     elif user_config.tts.provider == ServiceProviders.AZURE_SPEECH.value:
-        region = _host_label(
+        region = host_label(
             getattr(user_config.tts, "region", None)
             or AzureSpeechTTSConfiguration.model_fields["region"].default,
             "tts.region",
@@ -2207,7 +2126,7 @@ def create_llm_service_from_provider(
             enable_direct_mode=enable_direct_mode,
             aws_access_key=aws_access_key,
             aws_secret_key=aws_secret_key,
-            aws_region=_aws_region(aws_region),
+            aws_region=aws_region_name(aws_region),
             settings=build_settings(
                 AWSBedrockLLMSettings, {"model": model, **sampling_settings}, plan
             ),
@@ -2509,7 +2428,7 @@ def create_realtime_llm_service(
             secret_access_key=realtime_config.aws_secret_key,
             access_key_id=realtime_config.aws_access_key,
             session_token=realtime_config.aws_session_token or None,
-            region=_aws_region(realtime_config.aws_region),
+            region=aws_region_name(realtime_config.aws_region),
             audio_config=NovaAudioConfig(
                 input_sample_rate=audio_config.transport_in_sample_rate,
                 output_sample_rate=audio_config.transport_out_sample_rate,
