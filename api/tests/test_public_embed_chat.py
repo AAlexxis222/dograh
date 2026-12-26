@@ -11,6 +11,7 @@ import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -1017,6 +1018,10 @@ async def test_public_stream_delivers_speech_before_tool_finishes(
     }
     pending = _text_session(turns=[pending_turn], status="pending_assistant_turn")
     _patch_chat_text_session(monkeypatch, pending)
+    create_session = AsyncMock()
+    monkeypatch.setattr(
+        "api.routes.public_embed.db_client.create_embed_session", create_session
+    )
     release = asyncio.Event()
     announcement_sent = asyncio.Event()
     chunks = []
@@ -1136,7 +1141,8 @@ async def test_public_stream_delivers_speech_before_tool_finishes(
         "complete",
     ]
     if initializing:
-        assert events[0]["session_token"]
+        stored = create_session.await_args.kwargs["session_token"]
+        assert events[0]["session_token"] == stored
         assert events[0]["workflow_run_id"] == 123
     assert [event["index"] for event in events if event["type"] == "message"] == [0, 1]
     assert len(executions) == 1
