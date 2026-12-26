@@ -29,7 +29,9 @@ document, still encrypted, plus the binding. An encrypted value that cannot be
 opened (CREDENTIALS_MASTER_KEY missing, malformed or another key) aborts the
 migration by name in any environment, and the revision is not stamped.
 provider_connections holds the credentials in clear until d9e5b1f7c240
-encrypts that column.
+encrypts that column. That revision refuses while another client session is
+connected, and this one is committed by then, so with CREDENTIALS_MASTER_KEY set
+the upgrade makes the same check here, before it writes.
 
 A partial override never joins a credential and a destination from different
 sides (see _lay_over), and a workflow with a definition that cannot be converted
@@ -341,6 +343,44 @@ def _insert_connections(connection, rows):
                 "of the organization and its workflows",
             )
     _write(connection, "provider_connections", _INSERT_CONNECTION_SQL, rows)
+
+
+# --- Frozen copy of the open-sessions check of d9e5b1f7c240 ---
+
+
+def _refuse_other_sessions(conn):
+    """An older release still connected would go on saving keys this revision no longer sees."""
+    others = _other_sessions(conn)
+    if others:
+        raise _Abort(
+            "credentials_at_rest_sessions_open",
+            "pg_stat_activity",
+            f"{others} other client sessions are connected to this database, and a process of an older "
+            "release would keep saving model settings the catalog does not read",
+            "stop api, call, arq and coordinator processes (and close psql or monitoring sessions on this "
+            "database), then run the migration again",
+        )
+
+
+def _other_sessions(conn):
+    rows = conn.execute(
+        sa.text(
+            "SELECT backend_type, usesysid FROM pg_stat_activity "
+            "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+        )
+    ).fetchall()
+    return _count_other_sessions(rows)
+
+
+def _count_other_sessions(rows):
+    """Client backends, plus the sessions this role cannot classify: without pg_read_all_stats another role's
+    rows show backend_type NULL, and failing open there would let an older release keep running."""
+    return sum(
+        1
+        for backend_type, usesysid in rows
+        if backend_type == "client backend"
+        or (backend_type is None and usesysid is not None)
+    )
 
 
 # --- The conversion ---
@@ -840,7 +880,11 @@ def migrate(connection):
 
 
 def upgrade() -> None:
-    summary = migrate(op.get_bind())
+    connection = op.get_bind()
+    # Not _keys(): it refuses a missing key, and without one d9e5b1f7c240 does not check either.
+    if any(item.strip() for item in os.environ.get(_ENV, "").split(",")):
+        _refuse_other_sessions(connection)
+    summary = migrate(connection)
     print(
         "Model catalog backfill: "
         f"{summary['organizations']} organization(s), "
