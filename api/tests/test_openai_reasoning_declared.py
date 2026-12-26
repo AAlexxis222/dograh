@@ -19,6 +19,7 @@ from openai.types.responses import (
     ResponseTextDeltaEvent,
 )
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     FunctionCallsFromLLMInfoFrame,
 )
@@ -686,6 +687,52 @@ async def test_transition_without_speech_and_other_tools_run_at_once():
         await one_responses_turn(llm, [_text(" ... "), *_call("transition", "1")])
         await one_responses_turn(llm, [_text("Un momento."), *_call("lookup", "2")])
         assert _names(run) == [["transition"], ["lookup"]]
+
+
+def _bot(llm, *frames):
+    async def play():
+        for frame in frames:
+            await llm.process_frame(frame, FrameDirection.UPSTREAM)
+
+    return play
+
+
+def _played(llm):
+    return _bot(llm, BotStartedSpeakingFrame(), BotStoppedSpeakingFrame())
+
+
+async def test_a_transition_that_arrives_after_its_speech_ended_runs_at_once():
+    # The stop that would release it has already passed.
+    llm = _service()
+    with patch.object(LLMService, "run_function_calls", new_callable=AsyncMock) as run:
+        await one_responses_turn(
+            llm, [_text("Un momento."), _played(llm), *_call("transition", "1")]
+        )
+        assert _names(run) == [["transition"]]
+
+
+async def test_a_transition_waits_for_the_text_still_to_be_played():
+    llm = _service()
+    events = [
+        _text("Un momento."),
+        _played(llm),
+        _text("Le paso con ventas."),
+        *_call("transition", "1"),
+    ]
+    with patch.object(LLMService, "run_function_calls", new_callable=AsyncMock) as run:
+        await one_responses_turn(llm, events)
+        run.assert_not_awaited()
+        await _played(llm)()
+        assert _names(run) == [["transition"]]
+
+
+async def test_an_interrupted_playback_drops_the_waiting_transition():
+    llm = _service()
+    with patch.object(LLMService, "run_function_calls", new_callable=AsyncMock) as run:
+        await one_responses_turn(llm, [_text("Adiós."), *_call("transition", "1")])
+        await _bot(llm, BotStoppedSpeakingFrame(interrupted=True))()
+        await _played(llm)()
+        run.assert_not_awaited()
 
 
 async def test_a_new_response_discards_a_transition_never_released():

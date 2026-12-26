@@ -178,7 +178,11 @@ def responses_tuning(**options):
 
 
 def _fake_transport(service, events=()):
-    """Replace the HTTP client: capture each request, stream ``events`` back."""
+    """Replace the HTTP client: capture each request, stream ``events`` back.
+
+    A coroutine function among the events is awaited in its place, for what
+    happens in the call while the response is still streaming.
+    """
     sent: list[dict] = []
 
     async def create(**params):
@@ -186,7 +190,10 @@ def _fake_transport(service, events=()):
 
         async def stream():
             for event in events:
-                yield event
+                if callable(event):
+                    await event()
+                else:
+                    yield event
 
         return stream()
 
