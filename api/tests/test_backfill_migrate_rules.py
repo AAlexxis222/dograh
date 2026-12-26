@@ -286,6 +286,7 @@ SECRET_URLS = {
     "query": f"https://proxy.example/v1?t={URL_TOKEN}",
     "fragment": f"https://proxy.example/v1#{URL_TOKEN}",
     "no-scheme": f"{USER_INFO}@proxy.example/v1",
+    "leading-slashes": f"//{USER_INFO}@proxy.example/v1",
 }
 SECRET_URL_OVERRIDES = {
     "partial": lambda stt: {"model_overrides": {"stt": stt}},
@@ -348,6 +349,7 @@ def test_a_secret_in_an_override_url_leaves_that_workflow_inheriting_and_names_i
         "http://10.0.0.4:8000/t/deepgram",
         "wss://proxy.example/v2/listen",
         "proxy.example/v1",
+        "//proxy.example/v1",
     ],
 )
 def test_an_ordinary_proxy_url_converts(url):
