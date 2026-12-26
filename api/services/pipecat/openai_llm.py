@@ -154,8 +154,8 @@ def _translate(plan: TuningPlan, model: str, api: str, wire: dict) -> TuningPlan
     verbatim (openai/base_llm.py:356-358), and a reasoning model rejects both
     over this API: the completion cap has to arrive as
     ``max_completion_tokens``, and temperature only travels where the matrix
-    puts it in ``wire``. The Responses service reads the cap only as
-    ``max_completion_tokens`` too. The cap is translated (lossless); a
+    takes one next to the effort in ``wire``. The Responses service reads the
+    cap only as ``max_completion_tokens`` too. The cap is translated (lossless); a
     temperature the model cannot take fails the run start by name rather than
     starting a run that silently differs from the document (spec §1.2, R20).
     An explicitly tuned ``max_completion_tokens`` wins over a translated
@@ -268,5 +268,5 @@ def build_openai_llm(
     if provider == ServiceProviders.OPENAI.value and plan != EMPTY_PLAN:
         refuse_tools_by_chat(model, wire.get("reasoning_effort"))
     settings = build_settings(OpenAILLMSettings, base, plan)
-    settings.extra.update({k: v for k, v in wire.items() if k != "temperature"})
+    settings.extra.update(wire)
     return OpenAILLMService(api_key=api_key, settings=settings, **kwargs)

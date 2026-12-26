@@ -2,7 +2,9 @@
 
 Every impact knob the conversation LLM sends is declared here per (model,
 api), so neither pipecat nor the API picks it by default (VOZ-AC-B1-17):
-pipecat's Responses service sends ``effort: "none"`` when nobody sets it.
+pipecat's Responses service sends the lowest effort of its own table when
+nobody sets one. A temperature is not one of them: its value comes from the
+model configuration, and the row only says whether it may travel.
 
 Values are OpenAI's documented ones (docs-closure-a PB-03, UV-51a-e). On
 chat/completions the row reproduces what production sent before this table
@@ -41,7 +43,6 @@ class EffortRow:
     default: str | None  # declared on Responses when nobody asks
     chat_default: Mapping[str, str]  # today's chat/completions extras
     temperature: Rule
-    temperature_value: float | None  # today's value for this model
     tools_by_chat: Rule
     top_p: Rule  # over Responses; chat/completions sends it as it did before
     apis: frozenset[str] = field(default=_BOTH_APIS)
@@ -55,7 +56,6 @@ _NO_REASONING = EffortRow(
     default=None,
     chat_default={},
     temperature="any",
-    temperature_value=0.1,
     tools_by_chat="any",
     top_p="any",
 )
@@ -67,7 +67,6 @@ _UNLISTED = EffortRow(
     default=None,
     chat_default={},
     temperature="any",
-    temperature_value=0.1,
     tools_by_chat="any",
     top_p="any",
     apis=frozenset({"chat_completions"}),
@@ -77,7 +76,6 @@ _GPT5_ORIGINAL = EffortRow(
     default="medium",
     chat_default=_GPT5_TODAY,
     temperature="never",
-    temperature_value=None,
     tools_by_chat="any",
     top_p="only_with_effort_none",
 )
@@ -90,7 +88,6 @@ _GPT5_POINT = EffortRow(
     default="medium",
     chat_default=_GPT5_POINT_CHAT,
     temperature="only_with_effort_none",
-    temperature_value=None,
     tools_by_chat="any",
     top_p="only_with_effort_none",
 )
@@ -99,7 +96,6 @@ _GPT5_6 = EffortRow(
     default="medium",
     chat_default=_GPT5_POINT_CHAT,
     temperature="only_with_effort_none",
-    temperature_value=None,
     tools_by_chat="any",
     top_p="only_with_effort_none",
 )
@@ -108,7 +104,6 @@ _GPT6 = EffortRow(
     default="medium",
     chat_default=_DECLARED_MEDIUM,
     temperature="only_with_effort_none",
-    temperature_value=0.1,
     tools_by_chat="only_with_effort_none",
     top_p="only_with_effort_none",
     chat_effort_checked=True,
@@ -119,7 +114,6 @@ _GPT6_REASONING_ONLY = EffortRow(
     default="medium",
     chat_default=_DECLARED_MEDIUM,
     temperature="only_with_effort_none",
-    temperature_value=0.1,
     tools_by_chat="never",
     top_p="only_with_effort_none",
     chat_effort_checked=True,
@@ -169,12 +163,10 @@ def wire_params(
     requested_verbosity: str | None = None,
     requested_summary: str | None = None,
 ) -> dict[str, Any]:
-    """The reasoning, verbosity and temperature ``model`` sends over ``api``.
+    """The reasoning and verbosity ``model`` sends over ``api``.
 
     Chat/completions keys are the request's own (``reasoning_effort``,
     ``verbosity``); Responses ones are nested (``reasoning``, ``text``).
-    ``temperature`` is today's value for the model and travels only where
-    the row's rule allows it with the effective effort.
     """
     row = row_for(model)
     if api not in row.apis:
@@ -219,7 +211,6 @@ def wire_params(
             params["reasoning_effort"] = requested_effort
         if requested_verbosity is not None:
             params["verbosity"] = requested_verbosity
-        effort = params.get("reasoning_effort")
     else:
         effort = requested_effort or row.default
         params = {}
@@ -229,8 +220,6 @@ def wire_params(
                 params["reasoning"]["summary"] = requested_summary
         if requested_verbosity is not None:
             params["text"] = {"verbosity": requested_verbosity}
-    if row.temperature_value is not None and takes_temperature(model, effort):
-        params["temperature"] = row.temperature_value
     return params
 
 

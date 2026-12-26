@@ -29,7 +29,7 @@ from pipecat.services.openai.responses.llm import (
 )
 
 from api.errors.knob_refusal import KnobRefusal
-from api.services.pipecat.openai_efforts import wire_params
+from api.services.pipecat.openai_efforts import takes_temperature, wire_params
 from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
 from api.services.pipecat.service_factory import create_llm_service_from_provider
 from api.tests.service_tuning._transport import (
@@ -135,9 +135,8 @@ def test_none_is_rejected_where_the_model_forbids_it():
 
 
 def test_temperature_only_with_effort_none():
-    assert "temperature" not in wire_params(
-        model="gpt-6-luna", requested_effort="medium", api="responses"
-    )
+    assert takes_temperature("gpt-6-luna", "none")
+    assert not takes_temperature("gpt-6-luna", "medium")
 
 
 def test_gpt5_chat_keeps_todays_behaviour():  # VOZ-AC-B1-47 «exponer ≠ cambiar»
@@ -184,13 +183,10 @@ def test_minimal_and_max_live_only_where_the_docs_put_them(model, effort):
     }
 
 
-def test_effort_none_carries_todays_temperature():
+def test_a_requested_none_travels_as_the_only_matrix_param():
     assert wire_params(
         model="gpt-6-luna", requested_effort="none", api="responses"
-    ) == {
-        "reasoning": {"effort": "none"},
-        "temperature": 0.1,
-    }
+    ) == {"reasoning": {"effort": "none"}}
 
 
 def test_a_model_outside_the_matrix_cannot_use_responses():
