@@ -21,4 +21,13 @@ describe("voicemail settings save", () => {
         expect(voicemailPatch(stored, { ...stored, enabled: false }, { voicemail_detection: stored }))
             .toEqual({ set: [{ path: ["voicemail_detection", "enabled"], value: false }], unset: [] });
     });
+
+    it("stores a typed classifier key with the inherited provider and model it was typed for", () => {
+        const typed = createUuid();
+        expect(voicemailPatch(inherited, { ...inherited, api_key: typed }, {}).set).toEqual(expect.arrayContaining([
+            { path: ["voicemail_detection", "provider"], value: "groq" },
+            { path: ["voicemail_detection", "model"], value: "llama" },
+            { path: ["voicemail_detection", "api_key"], value: typed },
+        ]));
+    });
 });
