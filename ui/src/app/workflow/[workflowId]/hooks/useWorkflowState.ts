@@ -551,10 +551,10 @@ export const useWorkflowState = ({
         }
     }, [setRfInstance]);
 
-    // Validate workflow on mount
+    // Validate the workflow once the store holds it: there is nothing to mark before.
     useEffect(() => {
-        validateWorkflow();
-    }, [validateWorkflow]);
+        if (initialized) void validateWorkflow();
+    }, [initialized, validateWorkflow]);
 
     return {
         rfInstance,
