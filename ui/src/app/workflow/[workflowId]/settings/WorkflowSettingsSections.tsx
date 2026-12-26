@@ -58,7 +58,7 @@ import {
     normalizeCallDispositions,
     validateCallDispositionRows,
 } from "./components/CallDispositionEditor";
-import { GENERAL_LEAVES, isUserTurnStopTimeoutValid, UnsavedChangesHint, useGeneralEdits, UserTurnStopTimeoutField } from "./components/generalEdits";
+import { GENERAL_LEAVES, generalPatch, isUserTurnStopTimeoutValid, UnsavedChangesHint, UserTurnStopTimeoutField } from "./components/generalEdits";
 import { PromptCachingSection } from "./components/PromptCachingSection";
 import { VOICEMAIL_ROOT, voicemailPatch } from "./components/voicemailLeaves";
 
@@ -324,10 +324,12 @@ function GeneralSection({
         [callDispositionRows],
     );
 
-    const { patch, isDirty } = useGeneralEdits(configuration, externalPbxIntegrationsEnabled, {
-        name,
-        workflowName,
-        ambientNoiseConfig,
+    const patch = generalPatch(configuration, externalPbxIntegrationsEnabled, {
+        ambientEnabled: ambientNoiseConfig.enabled,
+        ambientVolume: ambientNoiseConfig.volume,
+        ambientStorageKey: ambientNoiseConfig.storage_key,
+        ambientStorageBackend: ambientNoiseConfig.storage_backend,
+        ambientOriginalFilename: ambientNoiseConfig.original_filename,
         maxCallDuration,
         maxUserIdleTimeout,
         userTurnStopTimeout,
@@ -337,11 +339,12 @@ function GeneralSection({
         turnStopStrategy,
         contextCompactionEnabled,
         ttsCacheEnabled,
-        normalizedCallDispositions,
-        includeTranscriptEndTimestamps,
+        callDispositions: normalizedCallDispositions,
+        transcriptEndTimestamps: includeTranscriptEndTimestamps,
         externalPbxFieldMappings,
-        externalPbxLeadHeaders,
+        externalPbxLeadHeaders: externalPbxLeadHeaders.map((field) => field.trim()),
     });
+    const isDirty = name !== workflowName || !isPatchEmpty(patch);
 
     useUnsavedChanges("general", isDirty);
 
