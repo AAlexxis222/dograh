@@ -32,7 +32,10 @@ from api.services.configuration.cascade import (
     load_effective_workflow_configurations,
     run_config_with_credentials,
 )
-from api.services.configuration.client_urls import flux_tuned_url_refusal
+from api.services.configuration.client_urls import (
+    deepgram_nova_host_refusal,
+    flux_tuned_url_refusal,
+)
 from api.services.configuration.registry import ServiceProviders
 from api.services.configuration.run_model_configuration import (
     resolve_run_model_configuration,
@@ -695,16 +698,16 @@ async def _effective_config_or_refusal(
     if checked_sections is not None and "stt" not in checked_sections:
         return user_config, None
     # The factory refuses the same thing inside the pipeline; here it is refused before the run exists.
-    flux_refusal = flux_tuned_url_refusal(
+    stt_refusal = flux_tuned_url_refusal(
         user_config.stt, (workflow_configurations or {}).get("service_tuning")
-    )
-    if flux_refusal is not None:
+    ) or deepgram_nova_host_refusal(user_config.stt)
+    if stt_refusal is not None:
         return None, _refused_start(
             workflow_id,
-            flux_refusal.code,
-            flux_refusal.where,
-            flux_refusal.reason,
-            flux_refusal.hint,
+            stt_refusal.code,
+            stt_refusal.where,
+            stt_refusal.reason,
+            stt_refusal.hint,
         )
     return user_config, None
 

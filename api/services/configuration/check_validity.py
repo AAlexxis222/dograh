@@ -19,9 +19,9 @@ from api.services.configuration.client_urls import (
     SERVICE_URL_FIELDS,
     deepgram_client_url,
     service_client_url,
+    uses_deepgram_nova,
     validate_deepgram_nova_url,
 )
-from api.services.configuration.options import DEEPGRAM_FLUX_MODELS
 from api.services.configuration.registry import (
     HOPPER_API_BASE_URL,
     ServiceConfig,
@@ -201,11 +201,7 @@ class UserConfigurationValidator:
 
         # A Nova model's client cannot be pinned, so in a cell only Deepgram's own hosts pass: saved exactly when a
         # call can use it (the factory applies the same rule).
-        if (
-            service_name == "stt"
-            and provider == ServiceProviders.DEEPGRAM.value
-            and service_config.model not in DEEPGRAM_FLUX_MODELS
-        ):
+        if service_name == "stt" and uses_deepgram_nova(service_config):
             validate_deepgram_nova_url(
                 deepgram_client_url(getattr(service_config, "base_url", None) or "")
             )

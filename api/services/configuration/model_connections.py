@@ -28,6 +28,7 @@ from api.schemas.model_connections import (
     ModelConfigurationSpec,
 )
 from api.services.configuration.check_validity import UserConfigurationValidator
+from api.services.configuration.client_urls import deepgram_nova_host_refusal
 from api.services.configuration.registry import (
     REGISTRY,
     ServiceType,
@@ -453,8 +454,29 @@ async def _apply_model_patch(config, patch, get_connection):
         config[role] = {"provider_connection_uuid": new_uuid, "settings": settings}
 
 
+def _usable_by_a_call(resolved):
+    """*resolved*, or a 422 when a call could not connect to its STT. Only for saves: a transfer destination resolves
+    its models too, and never builds their STT."""
+    refusal = deepgram_nova_host_refusal(resolved.effective.stt)
+    if refusal is not None:
+        raise _invalid(str(refusal))
+    return resolved
+
+
 async def resolve_inline_model_configuration(organization_id, configuration):
-    return await _resolve_spec(organization_id, configuration, [], {})
+    """Resolve a named configuration that is about to be saved or put to use."""
+    return _usable_by_a_call(
+        await _resolve_spec(organization_id, configuration, [], {})
+    )
+
+
+async def check_workflow_model_override(organization_id, workflow_override):
+    """Refuse a workflow's link to the catalog that is about to be saved or published and that no call could use."""
+    _usable_by_a_call(
+        await resolve_model_configuration(
+            organization_id, workflow_override=workflow_override
+        )
+    )
 
 
 async def resolve_pre_call_model_configuration(

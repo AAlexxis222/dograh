@@ -1140,11 +1140,11 @@ async def publish_workflow(
     )
     if model_override is not None:
         from api.services.configuration.model_connections import (
-            resolve_model_configuration,
+            check_workflow_model_override,
         )
 
-        await resolve_model_configuration(
-            user.selected_organization_id, workflow_override=model_override
+        await check_workflow_model_override(
+            user.selected_organization_id, model_override
         )
 
     errors = await _validate_workflow_definition(
@@ -1485,14 +1485,12 @@ async def update_workflow(
                 )
             if workflow_configurations.get("model_configuration_override") is not None:
                 from api.services.configuration.model_connections import (
-                    resolve_model_configuration,
+                    check_workflow_model_override,
                 )
 
-                await resolve_model_configuration(
+                await check_workflow_model_override(
                     user.selected_organization_id,
-                    workflow_override=workflow_configurations[
-                        "model_configuration_override"
-                    ],
+                    workflow_configurations["model_configuration_override"],
                 )
 
         # Reject upfront if any new trigger path collides with another

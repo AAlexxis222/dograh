@@ -72,6 +72,35 @@ def validate_deepgram_nova_url(base_url: str) -> None:
     )
 
 
+def uses_deepgram_nova(stt_config) -> bool:
+    """Whether the STT section runs a Deepgram model that connects through the Deepgram SDK client."""
+    return (
+        getattr(stt_config, "provider", None) == ServiceProviders.DEEPGRAM.value
+        and getattr(stt_config, "model", None) not in DEEPGRAM_FLUX_MODELS
+    )
+
+
+def deepgram_nova_host_refusal(stt_config) -> KnobRefusal | None:
+    """The refusal of an STT section whose Nova model would connect to a host the cell does not let it reach.
+
+    For the places that know the model a call will use: the save of a configuration and the run start. A connection
+    alone is not judged, because the same proxy serves a Flux model and the TTS. ``None`` when there is nothing to
+    refuse.
+    """
+    if not uses_deepgram_nova(stt_config):
+        return None
+    try:
+        validate_deepgram_nova_url(deepgram_client_url(stt_config.base_url or ""))
+    except EgressBlocked as e:
+        return KnobRefusal(
+            code="knob_not_supported",
+            where="stt.deepgram.base_url",
+            reason=e.reason,
+            hint=e.hint,
+        )
+    return None
+
+
 def flux_tuned_url_refusal(stt_config, tuning: dict | None) -> KnobRefusal | None:
     """The refusal for a tuned Flux ``ctor.url`` on another host or port than the STT endpoint the key was saved for.
 
