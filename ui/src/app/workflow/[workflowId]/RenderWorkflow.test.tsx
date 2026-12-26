@@ -98,7 +98,7 @@ const version = (number: number, status: string): WorkflowVersionResponse => ({
 
 beforeEach(() => {
     vi.clearAllMocks();
-    useWorkflowStore.setState({ workflowId: 12 });
+    useWorkflowStore.setState({ workflowId: 12, versionId: null });
     mocks.query = 'version=3&source=campaign';
     mocks.state.nodes = [];
     mocks.builderEnabled = true;
@@ -133,9 +133,10 @@ it('leaves the canvas alone when the builder finishes after another workflow was
 });
 
 describe.each([
-    ['is still open', 12, true],
-    ['was left for another workflow', 13, false],
-])('when the answer arrives and the editor %s', (_case, openWorkflow, written) => {
+    ['is still open', {}, true],
+    ['was left for another workflow', { workflowId: 13 }, false],
+    ['was left for another version', { versionId: 103 }, false],
+])('when the answer arrives and the editor %s', (_case, opened, written) => {
     it.each([
         ['a new draft', mocks.createDraft, () => screen.getByRole('button', { name: 'Back to draft' }), version(22, 'draft')],
         ['a tidied layout', mocks.layout, () => document.querySelector('.lucide-brush-cleaning')!.closest('button')!, { positions: [{ id: 'start', x: 40, y: 80 }] }],
@@ -149,7 +150,7 @@ describe.each([
         render(<RenderWorkflow workflowId={12} initialWorkflowName="Agent" user={{ id: '1' }} />);
         fireEvent.click(button());
         expect(request).toHaveBeenCalledOnce();
-        useWorkflowStore.setState({ workflowId: openWorkflow });
+        useWorkflowStore.setState(opened);
         await act(async () => { answer({ data }); });
         expect(mocks.state.setNodes).toHaveBeenCalledTimes(written ? 1 : 0);
         expect(mocks.state.setIsDirty).toHaveBeenCalledTimes(written ? 1 : 0);

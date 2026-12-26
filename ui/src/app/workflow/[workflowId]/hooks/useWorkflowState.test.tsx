@@ -308,7 +308,11 @@ describe("useWorkflowState configuration provenance", () => {
         expect(result.current.workflowName).toBe("New");
     });
 
-    it.each(["canvas", "variables"])("a %s save that answers after its editor was left writes nothing into the next one", async (kind) => {
+    const NEXT_EDITORS = [
+        ["another workflow", { workflowId: 43 }],
+        ["another version of the workflow", { versionId: 103 }],
+    ] as const;
+    it.each(NEXT_EDITORS.flatMap(([next, props]) => ["canvas", "variables"].map((kind) => [kind, next, props] as const)))("a %s save that answers after its editor was left writes nothing into %s", async (kind, _next, props) => {
         const first = renderState({ initialTemplateContextVariables: { customer: "Ada" } });
         await waitFor(() => expect(first.result.current.configurationState).not.toBeNull());
         first.result.current.rfInstance.current = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }) } as never;
@@ -319,7 +323,7 @@ describe("useWorkflowState configuration provenance", () => {
             : first.result.current.saveTemplateContextVariables({ customer: "Eve" });
         first.unmount();
         const variables = { plan: "gold" };
-        const next = renderState({ workflowId: 43, initialTemplateContextVariables: variables });
+        const next = renderState({ ...props, initialTemplateContextVariables: variables });
         await act(async () => {
             answer({ data: { workflow_definition: { nodes: [{ id: "of-42", data: {} }], edges: [] } } });
             await saved;
@@ -328,13 +332,13 @@ describe("useWorkflowState configuration provenance", () => {
         expect(next.result.current.templateContextVariables).toEqual(variables);
     });
 
-    it("a validation that answers after its editor was left marks nothing in the next one", async () => {
+    it.each(NEXT_EDITORS)("a validation that answers after its editor was left marks nothing in %s", async (_next, props) => {
         let answer: (value: unknown) => void = () => {};
         mocks.validateWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
         const first = renderState();
         await waitFor(() => expect(first.result.current.configurationState).not.toBeNull());
         first.unmount();
-        const next = renderState({ workflowId: 43 });
+        const next = renderState(props);
         await waitFor(() => expect(next.result.current.configurationState).not.toBeNull());
         await act(async () => {
             answer({ error: { detail: { is_valid: false, errors: [{ kind: "workflow", id: null, field: null, message: "No end node" }] } } });
