@@ -12,7 +12,9 @@ from api.services.quota_service import INVALID_MODEL_CONFIGURATION, QuotaCheckRe
 # RFC 6455 §5.5: a close frame carries 125 bytes, two of them the status code.
 _CLOSE_REASON_BYTES = 123
 # A named refusal is read by its code; its text (reason, where and hint) does not fit in a close reason.
-_NAMED_REFUSAL_CODES = frozenset({MASKED_SECRET_UNMATCHED, *KNOB_REFUSAL_STATUS})
+_NAMED_REFUSAL_CODES = frozenset(
+    {MASKED_SECRET_UNMATCHED, INVALID_MODEL_CONFIGURATION, *KNOB_REFUSAL_STATUS}
+)
 
 
 def is_configuration_refusal(result: QuotaCheckResult) -> bool:

@@ -11,6 +11,7 @@ from api.services.call_concurrency import (
 )
 from api.services.configuration.client_urls import flux_tuned_url_refusal
 from api.services.quota_service import (
+    INVALID_MODEL_CONFIGURATION,
     OSS_HOSTED_KEY_QUOTA_EXCEEDED_MESSAGE,
     SERVICE_TOKEN_ORG_MISMATCH_MESSAGE,
     QuotaCheckResult,
@@ -250,12 +251,22 @@ _FLUX_REFUSED = _refused_start(
 )
 
 
+# Its message is the owner's: the caller of the public socket gets the code, as the HTTP trigger does.
+_INVALID_MODELS = QuotaCheckResult(
+    has_quota=False,
+    error_code=INVALID_MODEL_CONFIGURATION,
+    error_message="Provider connection not found",
+    status_code=404,
+)
+
+
 @pytest.mark.parametrize(
     ("refused", "close_reason"),
     [
         (_REFUSED, "masked_secret_unmatched"),
         # RUL-r1-2, red before: the whole 167-byte message, above the 123 bytes of a close reason
         (_FLUX_REFUSED, "knob_not_supported"),
+        (_INVALID_MODELS, "invalid_model_configuration"),
     ],
 )
 @pytest.mark.asyncio
