@@ -461,6 +461,52 @@ def test_asking_for_an_update_twice_gives_the_same_one():
 
 
 @pytest.mark.asyncio
+async def test_a_refused_update_leaves_the_tuning_to_put_back_at_the_next_transfer():
+    config = registry.SmallestAISTTConfiguration(
+        api_key="test-key", model="pulse-2", language="en"
+    )
+    stt = service_factory.create_stt_service(
+        SimpleNamespace(stt=config),
+        SimpleNamespace(transport_in_sample_rate=16000),
+        tuning={"stt": {"smallest": {"settings": {"redact_pii": True}}}},
+    )
+    on_a_call(stt)
+    factory = factory_for(stt, config)
+
+    with pytest.raises(ValueError, match="English-only"):
+        await retune(factory, config.model_copy(update={"language": "pl"}))
+    assert stt._settings.redact_pii is True
+
+    assert await retune(factory, config)
+    assert stt._settings.redact_pii is False
+    assert not await retune(factory, config)
+
+
+@pytest.mark.asyncio
+async def test_an_update_that_fails_halfway_leaves_its_tuning_to_put_back():
+    # Flux keeps the new settings when the message that carries them fails.
+    config = registry.DeepgramSTTConfiguration(
+        api_key="test-key", model="flux-general-multi"
+    )
+    stt = create_stt(config)
+    on_a_call(stt)
+    stt._transport_send_json = AsyncMock(side_effect=[ConnectionError, None])
+    factory = factory_for(stt, config)
+
+    with pytest.raises(ConnectionError):
+        await retune(
+            factory,
+            config,
+            {"stt": {"deepgram": {"settings": {"eot_threshold": 0.9}}}},
+        )
+    assert stt._settings.eot_threshold == 0.9
+
+    await stt._on_configure_acked()
+    assert await retune(factory, config)
+    assert stt._settings.eot_threshold == 0.7
+
+
+@pytest.mark.asyncio
 async def test_ink_2_reconnects_only_when_a_tuned_setting_changes():
     config = registry.CartesiaSTTConfiguration(
         api_key="test-key", model="ink-2", language="es"
