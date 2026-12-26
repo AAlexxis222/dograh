@@ -46,7 +46,9 @@ def _v2(**sections):
     }
 
 
-def _row(kind, row_id, configurations, workflow_id=WORKFLOW, archived=False):
+def _row(
+    kind, row_id, configurations, workflow_id=WORKFLOW, archived=False, in_use=True
+):
     return SimpleNamespace(
         organization_id=ORGANIZATION,
         workflow_id=workflow_id,
@@ -55,6 +57,7 @@ def _row(kind, row_id, configurations, workflow_id=WORKFLOW, archived=False):
         row_id=row_id,
         configuration=json.dumps(configurations),
         on_its_own=archived or kind == "workflows",
+        in_use=in_use,
     )
 
 
@@ -274,6 +277,44 @@ def test_a_refused_definition_withdraws_its_siblings_and_not_the_workflows_row(
     )
     models = connection.models_of("workflows", WORKFLOW)
     assert models["llm"][3] == {"model": "gpt-4.1-mini"}
+
+
+def test_the_archived_versions_left_unconverted_are_counted_by_workflow(
+    monkeypatch, capsys
+):
+    def left(row_id, configurations, workflow_id=WORKFLOW):
+        return _row(
+            "workflow_definitions",
+            row_id,
+            configurations,
+            workflow_id,
+            archived=True,
+            in_use=False,
+        )
+
+    own = {"model_overrides": {"llm": {"model": "gpt-4.1-mini"}}}
+    connection = _Connection(
+        _v2(),
+        left(60, own),
+        left(61, {"model_configuration_v2_override": _v2()}),
+        # Nothing of its own, and one that was published after an earlier run bound it.
+        left(62, {"model_overrides": {}}),
+        left(63, {**own, "model_configuration_override": {"tts": {}}}),
+        _definition(PUBLISHED, llm={"model": "gpt-4.1-mini"}),
+        left(80, own, workflow_id=8),
+        left(90, {"model_overrides": {}}, workflow_id=9),
+    )
+
+    output = _upgrade(monkeypatch, capsys, connection)
+
+    assert [row["id"] for row in connection.written["workflow_definitions"]] == [
+        PUBLISHED
+    ]
+    lines = [line for line in output.splitlines() if "archived version(s)" in line]
+    assert [line.split(" archived")[0].strip() for line in lines] == [
+        f"workflow {WORKFLOW} has 2",
+        "workflow 8 has 1",
+    ]
 
 
 # --- A secret inside a service URL -----------------------------------------------------------------------------------
@@ -600,10 +641,11 @@ async def test_an_archived_version_converts_only_if_a_campaign_pins_it(
     left_alone = await pinned.version(llm={"model": "gpt-4.1-nano"})
     await pinned.campaign(state, _split(None, in_use.id))
 
-    await pinned.migrate()
+    summary = await pinned.migrate()
 
     assert await pinned.is_bound(in_use)
     assert not await pinned.is_bound(left_alone)
+    assert (pinned.workflow.id, 1) in summary["archived_unconverted"]
 
 
 async def test_the_versions_of_an_archived_workflow_convert_like_those_of_a_live_one(
