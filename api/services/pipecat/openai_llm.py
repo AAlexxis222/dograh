@@ -102,13 +102,14 @@ def _reject_unread_on_responses(plan: TuningPlan) -> None:
         )
 
 
-def _reject_top_p_on_responses(plan: TuningPlan, model: str, wire: dict) -> None:
+def _reject_top_p_on_responses(
+    plan: TuningPlan, model: str, effort: str | None
+) -> None:
     """``top_p`` travels over Responses only where the row's rule lets it
     (UV-51d); anything else 400s every turn."""
     if "top_p" not in plan.settings:
         return
     rule = row_for(model).top_p
-    effort = wire.get("reasoning", {}).get("effort")
     if rule == "any" or (rule == "only_with_effort_none" and effort == "none"):
         return
     raise KnobRefusal(
@@ -146,16 +147,19 @@ def _refuse_temperature(model: str, api: str) -> None:
     )
 
 
-def _translate(plan: TuningPlan, model: str, api: str, wire: dict) -> TuningPlan:
-    """Translate the plan into what ``model`` accepts over ``api``; a no-op
-    for a model that does not reason over chat/completions.
+def _translate(
+    plan: TuningPlan, model: str, api: str, effort: str | None
+) -> TuningPlan:
+    """Translate the plan into what ``model`` accepts over ``api`` when it runs
+    at ``effort``; a no-op for a model that does not reason over
+    chat/completions.
 
     ``build_chat_completion_params`` sends ``temperature`` and ``max_tokens``
     verbatim (openai/base_llm.py:356-358), and a reasoning model rejects both
     over this API: the completion cap has to arrive as
     ``max_completion_tokens``, and temperature only travels where the matrix
-    takes one next to the effort in ``wire``. The Responses service reads the
-    cap only as ``max_completion_tokens`` too. The cap is translated (lossless); a
+    takes one next to ``effort``. The Responses service reads the cap only as
+    ``max_completion_tokens`` too. The cap is translated (lossless); a
     temperature the model cannot take fails the run start by name rather than
     starting a run that silently differs from the document (spec §1.2, R20).
     An explicitly tuned ``max_completion_tokens`` wins over a translated
@@ -163,14 +167,12 @@ def _translate(plan: TuningPlan, model: str, api: str, wire: dict) -> TuningPlan
     """
     if api == "responses":
         _reject_unread_on_responses(plan)
-        _reject_top_p_on_responses(plan, model, wire)
+        _reject_top_p_on_responses(plan, model, effort)
     elif not reasons(model):
         return plan
     if not {"temperature", "max_tokens"} & set(plan.settings):
         return plan
-    if "temperature" in plan.settings and not takes_temperature(
-        model, _effort_of(wire)
-    ):
+    if "temperature" in plan.settings and not takes_temperature(model, effort):
         _refuse_temperature(model, api)
     settings = {
         name: value for name, value in plan.settings.items() if name != "max_tokens"
@@ -180,25 +182,16 @@ def _translate(plan: TuningPlan, model: str, api: str, wire: dict) -> TuningPlan
     return replace(plan, settings=settings)
 
 
-def _chat_base(model: str, temperature: float | None) -> dict[str, Any]:
-    """Base settings for a chat/completions wire: the configured temperature
-    where the matrix lets one travel; a reasoning model rejects the field with
-    any effort but ``none``, so it would start the run and fail every turn
-    (§1.2)."""
-    wire = wire_params(model=model, requested_effort=None, api="chat_completions")
-    return {"model": model, **_temperature_of(model, wire, temperature)}
-
-
 def _effort_of(wire: Mapping[str, Any]) -> str | None:
     return wire.get("reasoning_effort") or wire.get("reasoning", {}).get("effort")
 
 
 def _temperature_of(
-    model: str, wire: Mapping[str, Any], temperature: float | None
+    model: str, effort: str | None, temperature: float | None
 ) -> dict[str, Any]:
     """The matrix says whether a temperature travels, the configuration which
     one; ``None`` leaves the field out."""
-    if temperature is None or not takes_temperature(model, _effort_of(wire)):
+    if temperature is None or not takes_temperature(model, effort):
         return {}
     return {"temperature": temperature}
 
@@ -210,8 +203,9 @@ def openai_chat_inputs(
     """The translated plan and the base settings for an OpenAI-model wire
     that builds its own chat/completions service (``OPENAI_CHAT_WIRES``)."""
     api = _api(plan)
-    plan = _translate(plan, model, api, _wire(model, api, plan.options))
-    return plan, _chat_base(model, temperature)
+    effort = _effort_of(_wire(model, api, plan.options))
+    base = {"model": model, **_temperature_of(model, effort, temperature)}
+    return _translate(plan, model, api, effort), base
 
 
 def _responses_llm(
@@ -256,8 +250,9 @@ def build_openai_llm(
         )
         options = {k: v for k, v in options.items() if k not in dropped}
     wire = _wire(model, api, options)
-    plan = _translate(plan, model, api, wire)
-    base = {"model": model, **_temperature_of(model, wire, temperature)}
+    effort = _effort_of(wire)
+    plan = _translate(plan, model, api, effort)
+    base = {"model": model, **_temperature_of(model, effort, temperature)}
     if api == "responses":
         return _responses_llm(api_key, model, wire, plan, base, kwargs)
     # The service_tuning row reaches the LLM that carries the workflow's
