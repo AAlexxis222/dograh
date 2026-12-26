@@ -245,6 +245,12 @@ not reach it.
 are model-dependent: only a `gpt-5` or `gpt-6` reasoning model sends them, and on any other model
 (`gpt-5-chat` included) they are accepted and dropped with a warning in the run log.
 
+Over chat completions, OpenAI's numbered releases are documented to take function tools only with the
+effort `none`, and a workflow's transitions travel as tools. Any other `reasoning.effort` on
+`gpt-5.1` to `gpt-5.6` starts the run and writes one warning to the run log, because the limit is not
+confirmed for every release; on `gpt-6-luna` and `gpt-6-sol` it fails the run start. To reason with
+tools, set `api` to `responses`.
+
 `stt.openai.options.api` chooses between `segments`, the segmented Audio transcription service, and
 `realtime`, the realtime transcription session. Each has its own settings, and a knob belonging to
 the other one is rejected rather than quietly ignored. The realtime session speaks a websocket, so

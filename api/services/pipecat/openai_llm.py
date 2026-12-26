@@ -21,8 +21,8 @@ from api.errors.knob_refusal import KnobRefusal, http_refusals
 from api.services.configuration.registry import ServiceProviders
 from api.services.pipecat import service_tuning_specs
 from api.services.pipecat.openai_efforts import (
+    check_tools_by_chat,
     reasons,
-    refuse_tools_by_chat,
     row_for,
     takes_temperature,
     wire_params,
@@ -260,11 +260,11 @@ def build_openai_llm(
         return _responses_llm(api_key, model, wire, plan, base, kwargs)
     # The service_tuning row reaches the LLM that carries the workflow's
     # tools; tool-less builds (voicemail classifier, extraction, QA) get no
-    # row unless their scope opts in, so they are not refused here. Only
+    # row unless their scope opts in, so they are not checked here. Only
     # ``llm.openai`` declares the options the refusal's hint names, so the
     # other wires (Atlas Cloud included) keep today's per-turn behaviour.
     if provider == ServiceProviders.OPENAI.value and plan != EMPTY_PLAN:
-        refuse_tools_by_chat(model, wire.get("reasoning_effort"))
+        check_tools_by_chat(model, wire.get("reasoning_effort"))
     settings = build_settings(OpenAILLMSettings, base, plan)
     settings.extra.update(wire)
     return OpenAILLMService(api_key=api_key, settings=settings, **kwargs)

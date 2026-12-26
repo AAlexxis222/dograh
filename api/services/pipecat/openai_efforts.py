@@ -22,16 +22,23 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from typing import Any, Literal
 
+from loguru import logger
+
 from api.errors.knob_refusal import KnobRefusal
 
 Api = Literal["chat_completions", "responses"]
 # When a knob may travel: always, only next to ``effort: "none"``, or never.
 Rule = Literal["any", "only_with_effort_none", "never"]
+# "warn_without_effort_none": the run starts and one warning names the limit.
+ToolsRule = Literal["any", "warn_without_effort_none", "only_with_effort_none", "never"]
 
 _BOTH_APIS: frozenset[str] = frozenset({"chat_completions", "responses"})
 _GPT5_TODAY = {"reasoning_effort": "minimal", "verbosity": "low"}
 # The numbered releases reject "minimal" and, on chat/completions, take function
-# tools only with "none" (VOZ-SYNC-R3).
+# tools only with "none" (VOZ-SYNC-R3). That second rule comes from a comment in
+# Dograh's service factory and has no source per release: third parties report a
+# 400 on gpt-5.4 and 5.5 and a 200 on 5.2 (pydantic/pydantic-ai issue 13512,
+# cloudwego/eino-ext issue 782). So an explicit effort warns, it is not refused.
 _GPT5_POINT_CHAT = {"reasoning_effort": "none", "verbosity": "low"}
 _DECLARED_MEDIUM = {"reasoning_effort": "medium"}
 _EFFORT = "llm.openai.options.reasoning.effort"
@@ -49,7 +56,7 @@ class EffortRow:
     api_default: str | None
     chat_default: Mapping[str, str]  # today's chat/completions extras
     temperature: Rule
-    tools_by_chat: Rule
+    tools_by_chat: ToolsRule
     top_p: Rule  # over Responses; chat/completions sends it as it did before
     apis: frozenset[str] = field(default=_BOTH_APIS)
     # Whether chat/completions checks an explicit effort against ``allowed``:
@@ -105,7 +112,7 @@ _GPT5_POINT = EffortRow(
     api_default="none",
     chat_default=_GPT5_POINT_CHAT,
     temperature="only_with_effort_none",
-    tools_by_chat="any",
+    tools_by_chat="warn_without_effort_none",
     top_p="only_with_effort_none",
 )
 # gpt-5.5 and every pro and codex variant reason unless told otherwise.
@@ -117,7 +124,7 @@ _GPT5_6 = EffortRow(
     api_default="medium",
     chat_default=_GPT5_POINT_CHAT,
     temperature="only_with_effort_none",
-    tools_by_chat="any",
+    tools_by_chat="warn_without_effort_none",
     top_p="only_with_effort_none",
 )
 _GPT6 = EffortRow(
@@ -248,14 +255,23 @@ def wire_params(
     return params
 
 
-def refuse_tools_by_chat(model: str, effort: str | None) -> None:
+def check_tools_by_chat(model: str, effort: str | None) -> None:
     """Raise where ``model`` takes no tools over chat/completions with ``effort``.
 
     The API answers a tool-carrying turn there with a 400 (UV-51d), so the
-    run fails at start instead of on every turn.
+    run fails at start instead of on every turn. Where the limit has no source
+    for the release it only warns.
     """
     rule = row_for(model).tools_by_chat
-    if rule == "any" or (rule == "only_with_effort_none" and effort == "none"):
+    if rule == "any" or (rule != "never" and effort == "none"):
+        return
+    if rule == "warn_without_effort_none":
+        logger.warning(
+            f"service_tuning: {_EFFORT} is {effort!r} for model {model}: over "
+            "chat/completions it is documented to take function tools only with "
+            "effort 'none', so turns that carry tools may be rejected; set "
+            "llm.openai.options.api to responses or the effort to none"
+        )
         return
     raise KnobRefusal(
         code="knob_out_of_range",
