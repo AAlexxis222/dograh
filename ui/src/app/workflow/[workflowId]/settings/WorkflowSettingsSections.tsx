@@ -58,7 +58,7 @@ import {
     normalizeCallDispositions,
     validateCallDispositionRows,
 } from "./components/CallDispositionEditor";
-import { GENERAL_LEAVES, generalPatch, isUserTurnStopTimeoutValid, UnsavedChangesHint, UserTurnStopTimeoutField } from "./components/generalEdits";
+import { GENERAL_LEAVES, generalPatch, hasGeneralEdits, isUserTurnStopTimeoutValid, UnsavedChangesHint, useAgentName, UserTurnStopTimeoutField } from "./components/generalEdits";
 import { PromptCachingSection } from "./components/PromptCachingSection";
 import { classifierPromptToStore, VOICEMAIL_ROOT, voicemailPatch } from "./components/voicemailLeaves";
 
@@ -259,10 +259,7 @@ function GeneralSection({
 }) {
     const { externalPbxIntegrationsEnabled } = useOrgConfig();
     const { effective, base } = configuration;
-    // Set only while the user has typed another name here: a rename made in the
-    // editor's header shows in the field, and a save does not revert it.
-    const [editedName, setEditedName] = useState<string | null>(null);
-    const name = editedName ?? workflowName;
+    const { name, editedName, setName, followCurrentName } = useAgentName(workflowName);
     const [ambientNoiseConfig, setAmbientNoiseConfig] = useState<AmbientNoiseConfiguration>(
         effective.ambient_noise_configuration,
     );
@@ -347,7 +344,7 @@ function GeneralSection({
         externalPbxFieldMappings,
         externalPbxLeadHeaders: externalPbxLeadHeaders.map((field) => field.trim()),
     });
-    const isDirty = name !== workflowName || !isPatchEmpty(patch);
+    const isDirty = hasGeneralEdits(patch, editedName);
 
     useUnsavedChanges("general", isDirty);
 
@@ -422,8 +419,8 @@ function GeneralSection({
         setIsSaving(true);
         const callDispositionRowsAtSave = callDispositionRows;
         try {
-            await onSave(patch, editedName ?? undefined);
-            setEditedName(null);
+            await onSave(patch, editedName);
+            followCurrentName();
             setCallDispositionRows((current) => (
                 current === callDispositionRowsAtSave
                     ? current.map((row, index) => ({
@@ -459,7 +456,7 @@ function GeneralSection({
                     <Input
                         id="workflow_name"
                         value={name}
-                        onChange={(e) => setEditedName(e.target.value === workflowName ? null : e.target.value)}
+                        onChange={(e) => setName(e.target.value)}
                         placeholder="Enter Agent name"
                     />
                 </div>
@@ -1001,10 +998,9 @@ export function TemplateVariablesSection({
     const [newValue, setNewValue] = useState("");
     const [isSaving, setIsSaving] = useState(false);
 
-    const isDirty = useMemo(() => {
-        const pendingVars = newKey && newValue ? { ...contextVars, [newKey]: newValue } : contextVars;
-        return JSON.stringify(pendingVars) !== JSON.stringify(templateContextVariables);
-    }, [contextVars, newKey, newValue, templateContextVariables]);
+    // A variable typed but not added yet counts as part of the list.
+    const pendingVars = newKey && newValue ? { ...contextVars, [newKey]: newValue } : contextVars;
+    const isDirty = JSON.stringify(pendingVars) !== JSON.stringify(templateContextVariables);
 
     useUnsavedChanges("variables", isDirty);
 
@@ -1027,12 +1023,8 @@ export function TemplateVariablesSection({
     const handleSave = async () => {
         setIsSaving(true);
         try {
-            let varsToSave = contextVars;
-            if (newKey && newValue) {
-                varsToSave = { ...varsToSave, [newKey]: newValue };
-                handleAdd();
-            }
-            await onSave(varsToSave);
+            if (newKey && newValue) handleAdd();
+            await onSave(pendingVars);
             toast.success(`Template variables saved. ${PUBLISH_WORKFLOW_REMINDER}`);
         } catch (error) {
             console.error("Failed to save variables:", error);

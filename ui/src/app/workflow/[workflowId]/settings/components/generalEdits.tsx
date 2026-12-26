@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -5,6 +7,7 @@ import {
     type ConfigurationPatch,
     getAtPath,
     hasPath,
+    isPatchEmpty,
     type LeafPath,
 } from "@/lib/workflowConfigurationLeaves";
 import type { WorkflowConfigurationState } from "@/types/workflow-configurations";
@@ -88,6 +91,21 @@ export type GeneralForm = Record<keyof typeof GENERAL_LEAVES, unknown>;
 // when edited here.
 const EXTERNAL_PBX_KEYS = ["externalPbxFieldMappings", "externalPbxLeadHeaders"];
 
+/**
+ * The agent name in the form. It follows the current one until the user types
+ * another: a rename made in the editor's header shows in the field, and a save,
+ * which sends `editedName` only, does not revert it.
+ */
+export function useAgentName(workflowName: string) {
+    const [edited, setEdited] = useState<string | null>(null);
+    return {
+        name: edited ?? workflowName,
+        editedName: edited ?? undefined,
+        setName: (name: string) => setEdited(name === workflowName ? null : name),
+        followCurrentName: () => setEdited(null),
+    };
+}
+
 /** What a save of the general form would send. */
 export function generalPatch(
     configuration: WorkflowConfigurationState,
@@ -99,6 +117,9 @@ export function generalPatch(
         .map((key) => ({ path: GENERAL_LEAVES[key], value: form[key] }));
     return buildConfigurationPatch(configuration.effective, configuration.own, leaves);
 }
+
+export const hasGeneralEdits = (patch: ConfigurationPatch, editedName: string | undefined): boolean =>
+    editedName !== undefined || !isPatchEmpty(patch);
 
 export function UnsavedChangesHint({ isDirty }: { isDirty: boolean }) {
     return isDirty ? <span className="text-xs text-muted-foreground">Unsaved changes</span> : null;

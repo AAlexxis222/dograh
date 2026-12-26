@@ -1,10 +1,10 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { getAtPath, type SparseDocument } from "@/lib/workflowConfigurationLeaves";
 import type { WorkflowConfigurations, WorkflowConfigurationState } from "@/types/workflow-configurations";
 
-import { GENERAL_LEAVES, type GeneralForm, generalPatch, isUserTurnStopTimeoutValid, UnsavedChangesHint, UserTurnStopTimeoutField } from "./generalEdits";
+import { GENERAL_LEAVES, type GeneralForm, generalPatch, isUserTurnStopTimeoutValid, UnsavedChangesHint, useAgentName, UserTurnStopTimeoutField } from "./generalEdits";
 
 const base = {
     ambient_noise_configuration: { enabled: false, volume: 0.3 },
@@ -51,6 +51,15 @@ describe("general settings save", () => {
         expect(generalPatch(state, false, form).set).toEqual([]);
         expect(generalPatch(state, true, form).set).toEqual([{ path: ["external_pbx_lead_headers"], value: ["first_name"] }]);
     });
+});
+
+it("counts a name typed back to the current one as not edited", () => {
+    const { result, rerender } = renderHook((name: string) => useAgentName(name), { initialProps: "Old" });
+    act(() => result.current.setName("Olda"));
+    expect(result.current.editedName).toBe("Olda");
+    act(() => result.current.setName("Old"));
+    rerender("New");
+    expect([result.current.name, result.current.editedName]).toEqual(["New", undefined]);
 });
 
 describe("user turn stop timeout", () => {
