@@ -30,10 +30,9 @@ interface UseWorkflowConfigurationProps {
 
 /**
  * The workflow's configuration layers and the organization envelope the
- * settings read, with the queue that saves them sparsely. Independent of the
- * canvas: useWorkflowState spreads the result into its own.
+ * settings read, loaded on mount and again on request.
  */
-export const useWorkflowConfiguration = ({ workflowId, user, reportVersion }: UseWorkflowConfigurationProps) => {
+const useConfigurationLayers = (workflowId: number) => {
     // Set ⇒ the configuration editor is blocked until reloadConfiguration succeeds.
     const [configurationLoadError, setConfigurationLoadError] = useState<string | null>(null);
     const [defaultCallDispositions, setDefaultCallDispositions] =
@@ -125,6 +124,29 @@ export const useWorkflowConfiguration = ({ workflowId, user, reportVersion }: Us
         void loadConfiguration({ reset: true });
     }, [loadConfiguration]);
 
+    return {
+        /** What the settings render. */
+        loaded: {
+            configurationState,
+            configurationLoadError,
+            reloadConfiguration,
+            defaultCallDispositions,
+            defaultAnswerClassifierPrompt,
+            textChatInactivityTimeoutConstraints,
+            widgetTextDefaults,
+        },
+        latestConfiguration,
+        loadConfiguration,
+    };
+};
+
+/**
+ * The configuration layers with the queue that saves them sparsely. Independent
+ * of the canvas: useWorkflowState spreads the result into its own.
+ */
+export const useWorkflowConfiguration = ({ workflowId, user, reportVersion }: UseWorkflowConfigurationProps) => {
+    const { loaded, latestConfiguration, loadConfiguration } = useConfigurationLayers(workflowId);
+
     // Saves run back to back. Sections save independently, and the PUT carries
     // the whole stored document, so a save that started from the `own` of a
     // still-unfinished save would drop the other section's leaves. Each save
@@ -188,21 +210,11 @@ export const useWorkflowConfiguration = ({ workflowId, user, reportVersion }: Us
         // The chain link never rejects; the caller still gets `run` and owns its failure.
         saveChain.current = run.catch(() => {});
         return run;
-    }, [workflowId, user, loadConfiguration, reportVersion]);
+    }, [workflowId, user, latestConfiguration, loadConfiguration, reportVersion]);
 
     const saveDictionary = useCallback((dictionary: string) => saveWorkflowConfigurations(
         { set: [{ path: ["dictionary"], value: dictionary }], unset: [] },
     ), [saveWorkflowConfigurations]);
 
-    return {
-        configurationState,
-        configurationLoadError,
-        reloadConfiguration,
-        defaultCallDispositions,
-        defaultAnswerClassifierPrompt,
-        textChatInactivityTimeoutConstraints,
-        widgetTextDefaults,
-        saveWorkflowConfigurations,
-        saveDictionary,
-    };
+    return { ...loaded, saveWorkflowConfigurations, saveDictionary };
 };

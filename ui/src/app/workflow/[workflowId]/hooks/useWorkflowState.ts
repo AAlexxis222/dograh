@@ -92,6 +92,9 @@ function specAllowInterrupt(
 /** The version a save landed in, from the update response. */
 export type SavedVersion = { versionNumber?: number; versionStatus?: string };
 
+const savedVersion = (data: { version_number?: number | null; version_status?: string | null }): SavedVersion =>
+    ({ versionNumber: data.version_number ?? undefined, versionStatus: data.version_status ?? undefined });
+
 interface UseWorkflowStateProps {
     editingDisabled?: boolean;
     /**
@@ -131,7 +134,7 @@ export const useWorkflowState = ({
 }: UseWorkflowStateProps) => {
     const reportVersion = useCallback((data: { version_number?: number | null; version_status?: string | null } | undefined) => {
         if (!data || !onVersionSaved) return;
-        onVersionSaved({ versionNumber: data.version_number ?? undefined, versionStatus: data.version_status ?? undefined });
+        onVersionSaved(savedVersion(data));
     }, [onVersionSaved]);
     const router = useRouter();
     const rfInstance = useRef<ReactFlowInstance<FlowNode, FlowEdge> | null>(null);
@@ -394,10 +397,7 @@ export const useWorkflowState = ({
                         | undefined;
                     if (wf?.nodes) setNodes(wf.nodes);
                     if (wf?.edges) setEdges(wf.edges);
-                    result = {
-                        versionNumber: response.data.version_number ?? undefined,
-                        versionStatus: response.data.version_status ?? undefined,
-                    };
+                    result = savedVersion(response.data);
                     saveSucceeded = true;
                 }
             }
