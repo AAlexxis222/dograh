@@ -6,12 +6,13 @@ Revises: a7128e93bc40
 Each organization's MODEL_CONFIGURATION_V2 row becomes provider connections
 plus an "Organization default" named configuration, which becomes the
 organization's default. Each active workflow row, its current published
-definition and its drafts that carry an inline V2 override or partial
+definition, its drafts and the versions a campaign that can still dial pins
+(fork patch) that carry an inline V2 override or partial
 model_overrides get a named configuration of their own (identical setups
 within an organization share one row) and a model_configuration_override
 binding. Rows without inline settings get no binding, which the application
 reads as "inherit the organization default". Archived workflows and
-historical definitions are left untouched.
+historical definitions that no such campaign pins are left untouched.
 
 The conversion is a frozen copy of the application's V2 compile and
 credential split at this revision, operating on raw JSON, so the migration
@@ -122,8 +123,17 @@ SELECT w.organization_id,
        d.workflow_configurations::text
 FROM workflow_definitions d
 JOIN workflows w ON w.id = d.workflow_id
-WHERE w.status <> 'archived'
-  AND (d.status = 'draft' OR (d.status = 'published' AND d.is_current))
+WHERE ((w.status <> 'archived'
+        AND (d.status = 'draft' OR (d.status = 'published' AND d.is_current)))
+       -- The dispatcher runs a pinned version even when it or its workflow is archived.
+       OR (w.organization_id, to_jsonb(d.id)) IN (
+           SELECT c.organization_id, pins.definition_id
+           FROM campaigns c
+           CROSS JOIN LATERAL jsonb_path_query(
+               c.orchestrator_metadata::jsonb,
+               '$.traffic_split.variants[*].workflow_definition_id'
+           ) AS pins(definition_id)
+           WHERE c.state NOT IN ('completed', 'failed')))
   AND jsonb_exists_any(COALESCE(d.workflow_configurations, '{}')::jsonb,
                        ARRAY[:full_key, :partial_key])
 ORDER BY 1, 2, 4, 5
