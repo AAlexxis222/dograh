@@ -271,6 +271,34 @@ def test_an_ordinary_proxy_url_converts(url):
     ]
 
 
+# --- What the catalog cannot run -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("provider", [{}, {"provider": None}, {"provider": 7}])
+def test_a_section_without_a_provider_refuses_its_workflow_and_not_the_upgrade(
+    monkeypatch, capsys, provider
+):
+    nameless = {"api_key": OWN_KEY, "voice": "v", **provider}
+    connection = _Connection(
+        _v2(),
+        _row(
+            "workflow_definitions",
+            PUBLISHED,
+            {"model_configuration_v2_override": _v2(tts=nameless)},
+        ),
+        _definition(80, workflow_id=8, llm={"model": "gpt-4.1-mini"}),
+    )
+
+    output = _upgrade(monkeypatch, capsys, connection)
+
+    assert (
+        f"workflow_definitions {PUBLISHED} inherits the organization default: "
+        "tts_without_provider" in output
+    )
+    assert connection.models_of("workflow_definitions", PUBLISHED) is None
+    assert connection.models_of("workflow_definitions", 80) is not None
+
+
 # --- Archived versions a campaign pins, on real SQL ------------------------------------------------------------------
 
 
