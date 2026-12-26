@@ -9,7 +9,7 @@ from pipecat.transcriptions.language import Language
 
 from api.services.configuration import registry
 from api.services.configuration.registry import ServiceProviders
-from api.services.pipecat import service_factory
+from api.services.pipecat import service_plans
 from api.services.pipecat.agent_runtime_factory import AgentRuntimeFactory
 from api.services.pipecat.service_factory import create_stt_service
 from api.tests.service_tuning._transport import (
@@ -275,33 +275,33 @@ def test_control_no_drop_logs_nothing(warnings):
 def test_nova_split_is_derived_from_the_specs_table(monkeypatch):
     # Flux gained profanity_filter and redact in pipecat 1.12
     # (deepgram/flux/stt_base.py:171-172), both wire parameters Nova already had.
-    assert service_factory._nova_shared_settings() == {
+    assert service_plans._nova_shared_settings() == {
         "numerals",
         "keyterm",
         "profanity_filter",
         "redact",
     }
-    assert service_factory._nova_ctor_allowed() == {"tag"}
+    assert service_plans.nova_ctor_allowed() == {"tag"}
     # If the table changes, the split follows it.
     monkeypatch.setattr(
-        service_factory,
+        service_plans,
         "NOVA_SETTINGS",
-        service_factory.NOVA_SETTINGS | {"eot_threshold"},
+        service_plans.NOVA_SETTINGS | {"eot_threshold"},
     )
-    spec = service_factory.SPECS[("stt", "deepgram")]
+    spec = service_plans.SPECS[("stt", "deepgram")]
     monkeypatch.setitem(
-        service_factory.SPECS,
+        service_plans.SPECS,
         ("stt", "deepgram"),
         replace(spec, ctor_allowed=spec.ctor_allowed | {"extra_kw"}),
     )
-    assert service_factory._nova_shared_settings() == {
+    assert service_plans._nova_shared_settings() == {
         "numerals",
         "keyterm",
         "profanity_filter",
         "redact",
         "eot_threshold",
     }
-    assert service_factory._nova_ctor_allowed() == {"tag", "extra_kw"}
+    assert service_plans.nova_ctor_allowed() == {"tag", "extra_kw"}
 
 
 def test_non_flux_dograh_logs_every_knob_it_drops(warnings):

@@ -701,7 +701,7 @@ SPECS[("llm", "aws_bedrock")] = _llm_row(
 # pydantic objects (``SessionProperties``, ``AudioInput``, ``Reasoning``,
 # Ultravox ``OneShotInputParams``), so the allow-list is written out and the
 # value shape is declared in ``settings_types``/``settings_choices`` instead of
-# being read off a field. ``service_factory.REALTIME_FIELDS`` says where each
+# being read off a field. ``service_plans.REALTIME_FIELDS`` says where each
 # knob lands, and test_realtime.py keeps the two in step so no knob is orphaned.
 #
 # No realtime row is nullable: every destination already defaults to "unset",
@@ -741,7 +741,7 @@ _GEMINI_REALTIME_TYPES: dict[str, type | tuple[type, ...]] = {
     "context_window_compression": dict,
     "temperature": (int, float),
 }
-# The models ``service_factory._GEMINI_REALTIME_COERCIONS`` builds them into.
+# The models ``service_plans.GEMINI_REALTIME_COERCIONS`` builds them into.
 _GEMINI_REALTIME_MODELS: dict[str, Any] = {
     "thinking": ThinkingConfig,
     "proactivity": ProactivityConfig,

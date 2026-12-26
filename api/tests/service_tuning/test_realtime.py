@@ -4,7 +4,7 @@ Realtime is the one part of the plan without a pipecat ``Settings`` mapping
 for the session: each branch builds provider pydantic objects
 (``SessionProperties``, ``AudioInput``, ``Reasoning``, Ultravox
 ``OneShotInputParams``), so every knob is mapped onto an explicit destination
-declared in ``service_factory.REALTIME_FIELDS``. Turn-detection knobs are
+declared in ``service_plans.REALTIME_FIELDS``. Turn-detection knobs are
 absent on purpose — they belong to the turn PR.
 
 The service classes are patched (not the Settings classes), so what these
@@ -20,10 +20,10 @@ from loguru import logger
 from pipecat.services.settings import NOT_GIVEN
 
 from api.services.pipecat.service_factory import (
-    REALTIME_FIELDS,
     create_realtime_llm_service,
     create_stt_service,
 )
+from api.services.pipecat.service_plans import REALTIME_FIELDS
 from api.services.pipecat.service_tuning_specs import SPECS
 from api.services.security.egress_guard import EgressTarget
 from api.tests.service_tuning._transport import audio_config, user_config_stt
