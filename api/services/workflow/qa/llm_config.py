@@ -8,6 +8,7 @@ from api.services.configuration.run_model_configuration import (
     get_effective_ai_model_configuration_for_run,
 )
 from api.services.managed_model_services import get_mps_correlation_id
+from api.services.pipecat.extraction_llm import retry_unresolved_host
 from api.services.pipecat.service_factory import (
     create_llm_service_from_provider,
     create_llm_service_with_model_override,
@@ -38,21 +39,24 @@ async def create_qa_llm_service(
         if not api_key:
             return None
 
+        # Custom OpenAI-compatible endpoints are supported only when QA reuses
+        # the workflow LLM; the QA-specific endpoint field is Azure-only.
         kwargs = {}
         if provider == "azure":
             kwargs["endpoint"] = qa_data.qa_endpoint or ""
-        # Custom OpenAI-compatible endpoints are supported only when QA reuses
-        # the workflow LLM; the QA-specific endpoint field is Azure-only.
-        llm = await build_resolving_service_hosts(
-            create_llm_service_from_provider,
-            provider,
-            model,
-            api_key,
-            correlation_id=correlation_id,
-            usage_context=QA_USAGE_CONTEXT,
-            **kwargs,
-        )
-        return llm, model
+
+        async def build_own_llm():
+            return await build_resolving_service_hosts(
+                create_llm_service_from_provider,
+                provider,
+                model,
+                api_key,
+                correlation_id=correlation_id,
+                usage_context=QA_USAGE_CONTEXT,
+                **kwargs,
+            )
+
+        return await retry_unresolved_host(build_own_llm), model
 
     if workflow_run is None or workflow_run.workflow is None:
         return None
@@ -72,14 +76,17 @@ async def create_qa_llm_service(
         qa_data.qa_model if qa_data.qa_model and qa_data.qa_model != "default" else None
     )
     model = model_override or user_configuration.llm.model
-    llm = await build_resolving_service_hosts(
-        create_llm_service_with_model_override,
-        user_configuration,
-        model_override,
-        correlation_id=correlation_id,
-        usage_context=QA_USAGE_CONTEXT,
-    )
-    return llm, model
+
+    async def build_workflow_llm():
+        return await build_resolving_service_hosts(
+            create_llm_service_with_model_override,
+            user_configuration,
+            model_override,
+            correlation_id=correlation_id,
+            usage_context=QA_USAGE_CONTEXT,
+        )
+
+    return await retry_unresolved_host(build_workflow_llm), model
 
 
 def accumulate_token_usage(total: dict, response) -> None:
