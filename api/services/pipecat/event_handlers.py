@@ -435,7 +435,7 @@ def register_event_handlers(
                         )
                     )
         except Exception as e:
-            logger.error(f"Error recording circuit breaker failure: {e}")
+            logger.error(f"Error recording circuit breaker outcome: {e}")
 
     async def dispose_call(reason: str, error: ErrorFrame | None = None) -> None:
         """Dispose of a call whose pipeline asked to stop.

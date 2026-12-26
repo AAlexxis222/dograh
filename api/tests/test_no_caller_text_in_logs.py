@@ -576,7 +576,7 @@ BRACED_ERROR = 'upstream answered {"error": "unauthorized"}'
 @pytest.mark.parametrize(
     ("site", "logged"),
     [
-        ("circuit_breaker", "Error recording circuit breaker failure"),
+        ("circuit_breaker", "Error recording circuit breaker outcome"),
         ("integration", "Error finalizing integration runtime session 'tuner'"),
         ("feedback_events", "Error saving realtime feedback logs"),
         ("artifacts_upload", "Error uploading call artifacts"),
