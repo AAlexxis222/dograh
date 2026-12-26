@@ -13,9 +13,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
-from api.services.configuration.ai_model_configuration import (
-    ResolvedAIModelConfiguration,
-)
 from api.services.configuration.masking import MaskedSecretUnmatched
 from api.services.configuration.registry import (
     DeepgramSTTConfiguration,
@@ -73,11 +70,8 @@ def _workflow_client():
 
 
 @contextmanager
-def _workflow_route(
-    stored_configs, *, organization: EffectiveAIModelConfiguration | None = None
-):
-    """The PUT /workflow/{id} route with storage stubbed (pattern of test_workflow_create_route.py:313-368).
-    *organization* is the organization's configuration, ``_stored()`` when left out."""
+def _workflow_route(stored_configs):
+    """The PUT /workflow/{id} and GET /workflow/fetch/{id} routes with storage stubbed."""
     stored = SimpleNamespace(
         workflow_json={"nodes": [], "edges": []},
         workflow_configurations=stored_configs,
@@ -93,11 +87,7 @@ def _workflow_route(
         current_definition_id=7,
         call_disposition_codes=None,
         released_definition=stored,
-    )
-    # R18: the only sources get_resolved_ai_model_configuration returns are organization_v2 and empty
-    # (ai_model_configuration.py:73-82), so the v1 branch runs its organization_v2 arms (routes/workflow.py:1340-1346, :1355-1363).
-    resolved = ResolvedAIModelConfiguration(
-        effective=organization or _stored(), source="organization_v2"
+        workflow_uuid=None,
     )
     with (
         patch("api.routes.workflow.db_client") as db,
@@ -105,14 +95,9 @@ def _workflow_route(
             "api.routes.workflow.apply_external_pbx_mapping_policy",
             AsyncMock(side_effect=lambda document, **_: document),
         ),
-        patch(
-            "api.routes.workflow.get_resolved_ai_model_configuration",
-            AsyncMock(return_value=resolved),
-        ),
-        patch("api.routes.workflow.UserConfigurationValidator") as validator,
     ):
-        validator.return_value.validate = AsyncMock()
         db.get_workflow = AsyncMock(return_value=workflow)
         db.get_draft_version = AsyncMock(return_value=stored)
+        db.get_workflow_origin = AsyncMock(return_value=("blank", False))
         db.update_workflow = AsyncMock(return_value=workflow)
         yield db

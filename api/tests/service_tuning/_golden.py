@@ -8,9 +8,10 @@ model-dependent branch — the service class is replaced by a mock and the
 kwargs it receives are serialised. ``golden/untuned_construction.json`` is
 that capture taken from a base commit (see test_harness_controls.py for the
 method), and the test compares today's capture against it with an explicit
-allow-list of the declared changes. The base was ``ac8ed47d`` and was re-taken
-at upstream ``6c6cc6cb`` (pipecat 1.12) by the same method (VOZ-G0-09): upstream's
-own untuned construction under 1.12 is what "unchanged" means now.
+allow-list of the declared changes. The base was ``ac8ed47d``, was re-taken
+at upstream ``6c6cc6cb`` (pipecat 1.12) by the same method (VOZ-G0-09), and again
+at upstream ``5aa68b9e`` (Dograh v1.53.0, pipecat 1.16) (VOZ-SYNC-33): upstream's
+own untuned construction there is what "unchanged" means now.
 
 Self-contained on purpose: the same file is loaded by path against the base
 worktree to produce the golden, so it must not import anything this branch
@@ -22,6 +23,7 @@ from __future__ import annotations
 import dataclasses
 import enum
 import importlib
+import importlib.util
 import re
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -53,9 +55,11 @@ SERVICE_CLASSES = [
     ("pipecat.services.smallest.stt", "SmallestSTTService"),
     ("pipecat.services.elevenlabs.stt", "ElevenLabsRealtimeSTTService"),
     ("pipecat.services.deepgram.tts", "DeepgramTTSService"),
+    ("pipecat.services.deepgram.flux.tts", "DeepgramFluxTTSService"),
     ("pipecat.services.openai.tts", "OpenAITTSService"),
     ("pipecat.services.google.tts", "GoogleTTSService"),
     ("pipecat.services.elevenlabs.tts", "ElevenLabsTTSService"),
+    ("pipecat.services.elevenlabs.dialogue.tts", "ElevenLabsDialogueTTSService"),
     ("pipecat.services.cartesia.tts", "CartesiaTTSService"),
     ("pipecat.services.inworld.tts", "InworldTTSService"),
     ("pipecat.services.dograh.tts", "DograhTTSService"),
@@ -63,7 +67,9 @@ SERVICE_CLASSES = [
     ("pipecat.services.speaches.tts", "SpeachesTTSService"),
     ("pipecat.services.rime.tts", "RimeTTSService"),
     ("pipecat.services.sarvam.tts", "SarvamTTSService"),
-    ("api.services.pipecat.minimax_tts", "MiniMaxOwnedSessionTTSService"),
+    ("pipecat.services.minimax.tts", "MiniMaxTTSService"),
+    ("api.services.pipecat.murf_tts", "MurfTTSService"),
+    ("api.services.pipecat.speechify_tts", "SpeechifyOwnedSessionTTSService"),
     ("pipecat.services.azure.tts", "AzureTTSService"),
     ("pipecat.services.smallest.tts", "SmallestTTSService"),
     ("pipecat.services.xai.tts", "XAITTSService"),
@@ -152,9 +158,11 @@ STT_CASES: dict[str, Any] = {
 }
 TTS_CASES: dict[str, Any] = {
     "tts.deepgram": _tts("deepgram", "aura-2-thalia-en", voice="aura-2-thalia-en"),
+    "tts.deepgram/flux": _tts("deepgram", "flux", voice="flux-alexis-en"),
     "tts.openai": _tts("openai", "gpt-4o-mini-tts", voice="alloy"),
     "tts.google": _tts("google", "chirp_3_hd", voice="en-US-Chirp3-HD-Charon", speed=1.2, language="es-ES"),
     "tts.elevenlabs": _tts("elevenlabs", "eleven_flash_v2_5", voice="Elena - abc", base_url=_EL),
+    "tts.elevenlabs/dialogue": _tts("elevenlabs", "eleven_v3", voice="Elena - abc", base_url=_EL),
     "tts.cartesia": _tts("cartesia", "sonic-3.6", language="es"),
     "tts.cartesia/speed-volume": _tts("cartesia", "sonic-3.6", speed=1.2, volume=0.8, language="es"),
     "tts.inworld": _tts("inworld", "inworld-tts-1", voice="Ashley", speed=1.1, language="es-ES"),
@@ -164,6 +172,8 @@ TTS_CASES: dict[str, Any] = {
     "tts.rime": _tts("rime", "arcana", voice="luna", speed=1.2, language="es"),
     "tts.sarvam": _tts("sarvam", "bulbul:v2", voice="Anushka", speed=1.2, language="hi-IN"),
     "tts.minimax": _tts("minimax", "speech-02-hd", voice="Wise_Woman", speed=1.1, group_id="grp-1"),
+    "tts.murf": _tts("murf", "falcon-2", voice="Will", locale="es-ES"),
+    "tts.speechify": _tts("speechify", "simba-3.2", voice="beatrice_32", language="es"),
     "tts.azure_speech": _tts("azure_speech", "neural", voice="es-ES-ElviraNeural", speed=1.25, language="es-ES"),
     "tts.smallest": _tts("smallest", "lightning-v2", voice="emily", speed=1.1, language="es"),
     "tts.xai": _tts("xai", "grok-tts", voice="eve", language="es"),
@@ -194,7 +204,7 @@ LLM_CASES: dict[str, dict[str, Any]] = {
 REALTIME_CASES: dict[str, Any] = {
     "realtime.openai_realtime": _realtime("openai_realtime", "gpt-realtime", voice="alloy", language="es"),
     "realtime.grok_realtime": _realtime("grok_realtime", "grok-realtime", voice="Ara", language=None),
-    "realtime.ultravox_realtime": _realtime("ultravox_realtime", "ultravox-v0.6", voice="Jessica", language=None),
+    "realtime.ultravox_realtime": _realtime("ultravox_realtime", "ultravox-v0.6", voice="Jessica", language=None, temperature=0.0),
     "realtime.google_realtime": _realtime("google_realtime", "gemini-live", voice="Puck", language="es", temperature=0.7),
     "realtime.google_vertex_realtime": _realtime("google_vertex_realtime", "gemini-live", voice=None, language=None, project_id="p", location=None, credentials="c"),
     "realtime.azure_realtime": _realtime("azure_realtime", "gpt-realtime", voice="alloy", language="es", endpoint="https://x.openai.azure.com", api_version=None),
@@ -264,7 +274,10 @@ def capture() -> dict[str, dict[str, Any]]:
     """``{case id: {"class": name, "kwargs": {...}}}`` for every case."""
     factory = importlib.import_module("api.services.pipecat.service_factory")
     # Modules that bind service classes by name and build them for the factory.
-    importers = (factory, importlib.import_module("api.services.pipecat.openai_llm"))
+    # openai_llm is this fork's: the base commit has no such module.
+    importers = [factory]
+    if importlib.util.find_spec("api.services.pipecat.openai_llm"):
+        importers.append(importlib.import_module("api.services.pipecat.openai_llm"))
     out: dict[str, dict[str, Any]] = {}
     # Import everything before patching anything: a module imported after
     # its base class was mocked would subclass the mock.
@@ -275,17 +288,19 @@ def capture() -> dict[str, dict[str, Any]]:
             mock = MagicMock(name=name)
             module = modules[module_name]
             # A branch may build the settings through the class
-            # (``Cls.Settings(...)``); keep that a real object, not a mock.
+            # (``Cls.Settings(...)``, ``Cls.InputParams(...)``); keep that a
+            # real object, not a mock.
             real = getattr(module, name, None)
-            if real is not None and hasattr(real, "Settings"):
-                mock.Settings = real.Settings
+            for nested in ("Settings", "InputParams"):
+                if hasattr(real, nested):
+                    setattr(mock, nested, getattr(real, nested))
             if hasattr(module, name):
                 stack.enter_context(patch.object(module, name, mock))
             for importer in importers:
                 if module is not importer and hasattr(importer, name):
                     stack.enter_context(patch.object(importer, name, mock))
             mocks[name] = mock
-        # MiniMax opens its own session before constructing the service.
+        # Speechify opens its own session before constructing the service.
         stack.enter_context(patch.object(factory.aiohttp, "ClientSession"))
         for case, build in _builders(factory).items():
             for mock in mocks.values():

@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from api import constants
 from api.services.security.egress_guard import reset_service_resolutions
 from api.services.workflow.dto import (
     AgentNodeData,
@@ -100,10 +101,7 @@ class MockWorkflowRun:
 
 @dataclass
 class MockUserConfig:
-    """Mock user configuration for testing.
-
-    Use this when mocking db_client.get_user_configurations() responses.
-    """
+    """Mock effective model configuration for testing."""
 
     stt: Optional[Any] = None
     tts: Optional[Any] = None
@@ -120,6 +118,12 @@ class MockToolModel:
     description: str
     definition: Dict[str, Any]
     category: str = "http_api"
+
+
+@pytest.fixture
+def workflow_builder_enabled(monkeypatch):
+    """Switches on Dograh's chat builder, which the fork ships off (VOZ-SYNC-R11)."""
+    monkeypatch.setattr(constants, "ENABLE_WORKFLOW_BUILDER", True)
 
 
 @pytest.fixture

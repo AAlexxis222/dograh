@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import posthog from "posthog-js";
 import React, { ReactNode } from "react";
 
+import { NewUserOnboarding } from "@/components/onboarding/NewUserOnboarding";
 import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
 import { PostHogEvent } from "@/constants/posthog-events";
@@ -89,56 +90,32 @@ function BackendStatusBanner() {
 
 interface AppLayoutProps {
   children: ReactNode;
-  headerActions?: ReactNode;
-  stickyTabs?: ReactNode;
 }
 
-const AppLayout: React.FC<AppLayoutProps> = ({
-  children,
-  headerActions,
-  stickyTabs,
-}) => {
+const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   const pathname = usePathname();
 
   // Check if current route should have sidebar
   // Hide sidebar for root (/), /handler routes (Stack Auth routes), and /auth routes
-  const shouldShowSidebar = pathname !== "/" && !pathname.startsWith("/handler") && !pathname.startsWith("/auth");
+  const shouldShowSidebar = pathname !== "/" && !pathname.startsWith("/handler") && !pathname.startsWith("/auth") && !pathname.startsWith("/get-service-key") && pathname !== "/connect";
 
   // Only match the exact editor page /workflow/<id>, not sub-routes like /workflow/<id>/runs
   const isWorkflowEditor = /^\/workflow\/\d+$/.test(pathname);
 
   // Always render SidebarProvider to keep the component tree shape consistent
   // across route changes (avoids React hooks ordering violations during navigation).
+  // Start collapsed (icon rail) on each fresh load; expanding persists within the
+  // session (the provider lives in the root layout) but resets on a hard reload.
   return (
-    <SidebarProvider defaultOpen>
+    <SidebarProvider defaultOpen={false}>
       {shouldShowSidebar ? (
         <LeadFormsProvider>
+          <NewUserOnboarding />
           <div className="flex min-h-screen w-full">
             <AppSidebar />
             <SidebarInset className="flex-1">
               <BackendStatusBanner />
               {!isWorkflowEditor && <AppHeader />}
-              {/* Optional header area for specific pages */}
-              {headerActions && (
-                <header className="sticky top-[var(--event-banner-h,0px)] z-50 w-full border-b border-border/60 bg-background/70 backdrop-blur-md supports-[backdrop-filter]:bg-background/55">
-                  <div className="container mx-auto px-4 py-4">
-                    <div className="flex items-center justify-center">
-                      {headerActions}
-                    </div>
-                  </div>
-                </header>
-              )}
-
-              {/* Optional sticky tabs */}
-              {stickyTabs && (
-                <div className="sticky top-[var(--event-banner-h,0px)] z-40 bg-[#2a2e39] border-b border-gray-700">
-                  <div className="container mx-auto px-4">
-                    <div className="flex items-center justify-center py-2">
-                      {stickyTabs}
-                    </div>
-                  </div>
-                </div>
-              )}
 
               {/* Main content area */}
               <main className="app-surface flex-1">

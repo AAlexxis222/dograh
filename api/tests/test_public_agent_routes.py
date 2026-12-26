@@ -5,11 +5,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from api.errors.masked_secret import (
-    RUN_TIME_DESTINATION_CHANGED,
-    RUN_TIME_DESTINATION_CHANGED_HINT,
-    MaskedSecretUnmatched,
-)
+from api.errors.masked_secret import SecretDestinationChanged
 from api.routes.public_agent import (
     ResolvedAgentTarget,
     TriggerCallRequest,
@@ -34,16 +30,18 @@ DOWN_RECORD = {
     "hint": DOWN.hint,
 }
 
-_REFUSAL = MaskedSecretUnmatched(
-    "model_overrides:stt.api_key",
-    reason=RUN_TIME_DESTINATION_CHANGED,
-    hint=RUN_TIME_DESTINATION_CHANGED_HINT,
-)
+_REFUSAL = SecretDestinationChanged("provider_connections:connection-uuid.api_key")
 _REFUSED = QuotaCheckResult(
     has_quota=False,
     error_code=_REFUSAL.code,
     error_message=f"{_REFUSAL.reason} ({_REFUSAL.where}). {_REFUSAL.hint}",
     refusal=_REFUSAL,
+)
+_INVALID_MODELS = QuotaCheckResult(
+    has_quota=False,
+    error_code="invalid_model_configuration",
+    error_message="Invalid model configuration; review fields: llm",
+    status_code=422,
 )
 
 
@@ -161,7 +159,18 @@ async def test_public_agent_rejects_incomplete_outbound_setup_before_run_creatio
     provider.initiate_call.assert_not_awaited()
 
 
-def test_trigger_route_executes_as_workflow_owner():
+@pytest.mark.parametrize(
+    "model_overrides",
+    [
+        None,
+        {
+            "model_configuration_uuid": "11111111-1111-4111-8111-111111111111",
+            "llm": {"settings": {"temperature": 0.4}},
+            "tts": {"settings": {"voice": "Alice"}},
+        },
+    ],
+)
+def test_trigger_route_executes_as_workflow_owner(model_overrides):
     app = _make_test_app()
     client = TestClient(app)
 
@@ -214,7 +223,7 @@ def test_trigger_route_executes_as_workflow_owner():
         response = client.post(
             "/public/agent/trigger-uuid-123",
             headers={"X-API-Key": "test-api-key"},
-            json={"phone_number": "+15551234567"},
+            json={"phone_number": "+15551234567", "model_overrides": model_overrides},
         )
 
     assert response.status_code == 200
@@ -233,6 +242,8 @@ def test_trigger_route_executes_as_workflow_owner():
     mock_db.get_workflow.assert_awaited_once_with(workflow.id, organization_id=11)
 
     create_kwargs = mock_db.create_workflow_run.await_args.kwargs
+    assert create_kwargs["model_configuration_overrides"] == model_overrides
+    assert "model_overrides" not in create_kwargs["initial_context"]
     assert create_kwargs["workflow_id"] == workflow.id
     assert create_kwargs["user_id"] == workflow.user_id
     assert create_kwargs["organization_id"] == workflow.organization_id
@@ -778,7 +789,8 @@ def test_trigger_route_rejects_when_concurrency_limit_reached(reason, status, de
     mock_db.create_workflow_run.assert_not_called()
 
 
-def test_trigger_route_releases_concurrency_slot_when_quota_fails():
+@pytest.mark.parametrize("status_code", [402, 422])
+def test_trigger_route_releases_concurrency_slot_when_quota_fails(status_code):
     app = _make_test_app()
     client = TestClient(app)
 
@@ -786,7 +798,10 @@ def test_trigger_route_releases_concurrency_slot_when_quota_fails():
     provider = _provider()
     quota_mock = AsyncMock(
         return_value=SimpleNamespace(
-            has_quota=False, error_message="Quota exceeded", error_code=""
+            has_quota=False,
+            error_message="Quota exceeded",
+            error_code="",
+            status_code=status_code,
         )
     )
     mark_failed_mock = AsyncMock()
@@ -835,10 +850,26 @@ def test_trigger_route_releases_concurrency_slot_when_quota_fails():
             json={"phone_number": "+15551234567"},
         )
 
-    assert response.status_code == 402
+    assert response.status_code == status_code
     mark_failed_mock.assert_awaited_once_with(501, "Quota exceeded")
     mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
     provider.initiate_call.assert_not_awaited()
+
+
+def test_trigger_rejects_inline_credentials_without_echoing_or_creating_run():
+    client = TestClient(_make_test_app())
+    with patch("api.routes.public_agent.db_client") as mock_db:
+        response = client.post(
+            "/public/agent/trigger-uuid-123",
+            headers={"X-API-Key": "test-api-key"},
+            json={
+                "phone_number": "+15551234567",
+                "model_overrides": {"llm": {"settings": {"api_key": "must-not-leak"}}},
+            },
+        )
+    assert response.status_code == 422
+    assert "must-not-leak" not in response.text
+    mock_db.create_workflow_run.assert_not_called()
 
 
 def test_workflow_uuid_route_rejects_archived_workflows():
@@ -866,13 +897,18 @@ def test_workflow_uuid_route_rejects_archived_workflows():
     assert not mock_db.create_workflow_run.called
 
 
-def test_trigger_route_answers_422_with_only_the_code_when_the_configuration_is_refused():
+@pytest.mark.parametrize(
+    "refused", [_REFUSED, _INVALID_MODELS], ids=lambda refused: refused.error_code
+)
+def test_trigger_route_answers_422_with_only_the_code_when_the_configuration_is_refused(
+    refused,
+):
     app = _make_test_app()
     client = TestClient(app)
 
     workflow = _active_workflow(trigger_path="trigger-uuid-123")
     provider = _provider()
-    quota_mock = AsyncMock(return_value=_REFUSED)
+    quota_mock = AsyncMock(return_value=refused)
     mark_failed_mock = AsyncMock()
 
     with (
@@ -923,12 +959,13 @@ def test_trigger_route_answers_422_with_only_the_code_when_the_configuration_is_
         response.text
     )  # red today: 402 (routes/public_agent.py:330)
     assert response.json()["detail"] == {
-        "code": "masked_secret_unmatched",
+        "code": refused.error_code,
         "reason": "the agent's model configuration cannot start a call",
     }
     assert (
-        "model_overrides" not in response.text
-        and RUN_TIME_DESTINATION_CHANGED_HINT not in response.text
+        _REFUSAL.where not in response.text
+        and _REFUSAL.hint not in response.text
+        and refused.error_message not in response.text
     )
     mock_concurrency.release_workflow_run_slot.assert_awaited_once_with(501)
     provider.initiate_call.assert_not_awaited()

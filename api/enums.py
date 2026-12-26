@@ -69,6 +69,7 @@ class WorkflowRunMode(Enum):
     CLOUDONIX = "cloudonix"
     EXOTEL = "exotel"
     TELNYX = "telnyx"
+    WHATSAPP = "whatsapp"
     WEBRTC = "webrtc"
     SMALLWEBRTC = "smallwebrtc"
     TEXTCHAT = "textchat"
@@ -105,6 +106,7 @@ WORKFLOW_RUN_MODES_BY_CHANNEL: dict[str, tuple[str, ...]] = {
         WorkflowRunMode.CLOUDONIX.value,
         WorkflowRunMode.EXOTEL.value,
         WorkflowRunMode.TELNYX.value,
+        WorkflowRunMode.WHATSAPP.value,
         WorkflowRunMode.STASIS.value,
         WorkflowRunMode.VOICE.value,
     ),
@@ -171,23 +173,21 @@ class OrganizationConfigurationKey(Enum):
     LANGFUSE_CREDENTIALS = (
         "LANGFUSE_CREDENTIALS"  # Org-level Langfuse tracing credentials
     )
-    MODEL_CONFIGURATION_V2 = (
-        "MODEL_CONFIGURATION_V2"  # Org-level v2 AI model configuration
-    )
+    MODEL_CONFIGURATION_DEFAULT_UUID = "MODEL_CONFIGURATION_DEFAULT_UUID"
+    MODEL_CONFIGURATION_V2 = "MODEL_CONFIGURATION_V2"  # Retired; rows kept for audit after the catalog backfill, nothing reads them
     ORGANIZATION_PREFERENCES = "ORGANIZATION_PREFERENCES"  # Org-level defaults such as timezone/test call number
     MODEL_CONFIGURATION_PREFERENCES = "MODEL_CONFIGURATION_PREFERENCES"  # Deprecated; read fallback for old org preferences
     ORGANIZATION_BOOTSTRAP = (
         "ORGANIZATION_BOOTSTRAP"  # Single-winner lease for post-signup provisioning
     )
     WORKFLOW_CONFIGURATION_DEFAULTS = "WORKFLOW_CONFIGURATION_DEFAULTS"  # Org-level base of the workflow configuration cascade
+    MPS_SIGNUP_GRANT = "MPS_SIGNUP_GRANT"  # Team grant / per-actor claim results
 
 
 class UserConfigurationKey(Enum):
     """Keys for the per-user keyed JSON store (user_configurations)."""
 
-    MODEL_CONFIGURATION = (
-        "MODEL_CONFIGURATION"  # Legacy per-user v1 AI model configuration
-    )
+    MODEL_CONFIGURATION = "MODEL_CONFIGURATION"  # Retired per-user v1 model configuration; rows kept, nothing reads them
     ONBOARDING = "ONBOARDING"  # Post-signup onboarding state (gate, tooltips, actions)
 
 
@@ -252,6 +252,12 @@ class PostHogEvent(str, Enum):
     WORKFLOW_CREATED = "workflow_created"
     WORKFLOW_PUBLISHED = "workflow_published"
     WORKFLOW_DUPLICATED = "workflow_duplicated"
+    # Agent-builder lifecycle (fired from the builder worker, survives stream
+    # disconnects). Dedupe by `session_id` for funnels -- a multi-turn build can
+    # emit BUILDER_AGENT_BUILT on each successful turn.
+    BUILDER_AGENT_BUILT = "builder_agent_built"
+    BUILDER_SAVED = "builder_saved"
+    BUILDER_ERROR = "builder_error"
     CALL_STARTED = "call_started"
     CALL_COMPLETED = "call_completed"
     CALL_FAILED = "call_failed"
@@ -259,6 +265,7 @@ class PostHogEvent(str, Enum):
     KNOWLEDGE_BASE_CREATED = "knowledge_base_created"
     KNOWLEDGE_BASE_UPDATED = "knowledge_base_updated"
     TOOL_CREATED = "tool_created"
+    TOOL_UPDATED = "tool_updated"
     AGENT_EMBEDDED = "agent_embedded"
     SIGNED_UP = "signed_up"
     SIGNED_IN = "signed_in"

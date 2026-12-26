@@ -48,7 +48,7 @@ async def test_rewrite_with_local_turn_open_replaces_instead_of_appending():
     )
     assert finals(rec) == [
         ("PromotedTranscriptionFrame", "quiero reservar para el", False, "flux"),
-        ("TranscriptionReplaceFrame", "Quiero cancelar para el sábado.", None, "flux"),
+        ("TranscriptionReplaceFrame", "Quiero cancelar para el sábado.", True, "flux"),
     ]
     assert absorber.stats["rewrite_replaced"] == 1
 

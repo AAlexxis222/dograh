@@ -5,9 +5,11 @@ Each row represents one provider account that an organization has connected
 ``OrganizationConfiguration(TELEPHONY_CONFIGURATION)`` storage.
 """
 
+import hmac
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional
 
+from loguru import logger
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.future import select
@@ -178,6 +180,60 @@ class TelephonyConfigurationClient(BaseDBClient):
                 )
             )
             return list(result.scalars().all())
+
+    async def list_active_whatsapp_configurations_by_waba_id(
+        self, waba_id: str
+    ) -> list[TelephonyConfigurationModel]:
+        """Every active WhatsApp configuration holding this Business Account."""
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(TelephonyConfigurationModel).where(
+                    TelephonyConfigurationModel.provider == "whatsapp",
+                    TelephonyConfigurationModel.account_id == waba_id,
+                    TelephonyConfigurationModel.inactive.is_(False),
+                )
+            )
+            return list(result.scalars().all())
+
+    async def get_whatsapp_configuration_by_waba_id(
+        self, waba_id: str
+    ) -> Optional[TelephonyConfigurationModel]:
+        """The active WhatsApp configuration for this WhatsApp Business Account.
+
+        Meta's webhook names the account in ``entry[].id`` and carries no
+        tenant, so this is the only thing that routes a call to an
+        organization. Two active configurations claiming the same account is
+        therefore refused rather than guessed between.
+        """
+        rows = await self.list_active_whatsapp_configurations_by_waba_id(waba_id)
+        if len(rows) > 1:
+            ids = ", ".join(str(r.id) for r in rows)
+            logger.error(
+                f"[WhatsApp] waba_id={waba_id!r} matches "
+                f"{len(rows)} active configurations ({ids}); refusing to route."
+            )
+            return None
+        return rows[0] if rows else None
+
+    async def get_whatsapp_configuration_by_verify_token(
+        self, verify_token: str
+    ) -> Optional[TelephonyConfigurationModel]:
+        """Look up an active WhatsApp config matching a webhook verify token.
+
+        Compared in Python over the loaded rows, never in SQL: ``credentials``
+        is opaque to the database.
+        """
+        for row in await self.list_active_telephony_configurations_by_provider(
+            "whatsapp"
+        ):
+            stored = credential_value(row.credentials, "webhook_verify_token")
+            # Bytes: compare_digest refuses non-ASCII text, and the token
+            # comes from the request.
+            if isinstance(stored, str) and hmac.compare_digest(
+                stored.encode(), verify_token.encode()
+            ):
+                return row
+        return None
 
     async def set_telephony_configuration_inactive(
         self, config_id: int, organization_id: int, reason: str

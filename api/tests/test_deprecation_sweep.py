@@ -274,8 +274,161 @@ def _run_main(monkeypatch, capsys, docs, text_rows=()):
     return code, capsys.readouterr().out
 
 
+def _run_main_on_tables(monkeypatch, capsys, tables):
+    """The whole sweep, its own queries included, on a database of rows by table: {table: [row by column]}."""
+
+    class Connection:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def execute(self, statement, parameters=None):
+            columns, _, rest = str(statement).partition(" FROM ")
+            if not rest:
+                return []
+            table, _, where = rest.partition(" ")
+            rows = tables.get(table, [])
+            for column, value in re.findall(r"(\w+) <> '(\w+)'", where):
+                rows = [row for row in rows if row[column] != value]
+            names = [name.strip() for name in columns.split("SELECT")[1].split(",")]
+            return [tuple(row[name] for name in names) for row in rows]
+
+    class Engine:
+        def connect(self):
+            return Connection()
+
+        async def dispose(self):
+            pass
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://unused")
+    monkeypatch.setattr(
+        "sqlalchemy.ext.asyncio.create_async_engine", lambda url: Engine()
+    )
+    code = sweep.main(["--horizon-days", "3650"])
+    return code, capsys.readouterr().out
+
+
+def _catalog_tables(configuration, **providers):
+    """The two catalog tables: one configuration, and a connection per provider whose uuid is its keyword."""
+    return {
+        "model_configurations": [{"id": 9, "configuration": configuration}],
+        "provider_connections": [
+            {"uuid": uuid, "provider": provider} for uuid, provider in providers.items()
+        ],
+    }
+
+
+def _selection(uuid, **settings):
+    return {"provider_connection_uuid": uuid, "settings": settings}
+
+
+def test_a_retired_model_of_the_catalog_fails_the_sweep(monkeypatch, capsys):
+    tables = _catalog_tables(
+        {"version": 3, "mode": "pipeline", "tts": _selection("c1", model="sonic-2")},
+        c1="cartesia",
+    )
+    code, out = _run_main_on_tables(monkeypatch, capsys, tables)
+    assert code == 1 and "where=model_configuration#9:tts state=shutdown" in out
+
+
+def test_a_catalog_model_is_judged_by_the_service_that_runs_it(monkeypatch, capsys):
+    """An account names its provider; the retirements are written by service: the realtime one of an OpenAI account."""
+    configuration = {
+        "version": 3,
+        "mode": "realtime",
+        # Azure's model is a deployment name: the id OpenAI retires says nothing here.
+        "llm": _selection("c1", model="gpt-4.1-mini"),
+        "realtime": _selection("c2", model="gpt-realtime"),
+        "llm_fallback": {
+            "version": 1,
+            "rules": [
+                {
+                    "condition": {"type": "error"},
+                    "target": _selection("c2", model="gpt-4.1"),
+                }
+            ],
+        },
+    }
+    tables = _catalog_tables(configuration, c1="azure", c2="openai")
+    code, out = _run_main_on_tables(monkeypatch, capsys, tables)
+    assert code == 1
+    assert [line.split()[1] for line in out.splitlines()] == [
+        "where=model_configuration#9:realtime",
+        "where=model_configuration#9:llm_fallback.rules[0].target",
+    ]
+    assert "openai_realtime/gpt-realtime retired" in out
+
+
+def test_a_catalog_service_without_a_model_runs_the_default_of_its_provider():
+    from api.services.configuration.registry import OpenAILLMService
+
+    read = sweep._as_read({"llm": _selection("c1", temperature=0.2)}, {"c1": "openai"})
+    assert read["llm"] == {
+        "provider": "openai",
+        "model": OpenAILLMService.model_fields["model"].default,
+        "temperature": 0.2,
+    }
+
+
+def test_a_catalog_model_whose_account_is_unknown_is_still_reported(
+    monkeypatch, capsys
+):
+    tables = _catalog_tables({"tts": _selection("gone", model="sonic-2")})
+    code, out = _run_main_on_tables(monkeypatch, capsys, tables)
+    assert code == 1 and "unstructured_hit where=model_configuration#9:" in out
+    # The hint sends the operator to what the sweep reads.
+    assert "provider_connections" in out and "model_overrides" not in out
+
+
+def test_the_retired_places_no_run_reads_are_not_reported(monkeypatch, capsys):
+    retired = {"tts": {"provider": "cartesia", "model": "sonic-2"}}
+    inline = {
+        "model_overrides": retired,
+        "model_configuration_v2_override": retired,
+        "max_call_duration": 60,
+    }
+    tables = {
+        "workflows": [{"id": 1, "workflow_configurations": inline}],
+        "workflow_definitions": [
+            {"id": 2, "workflow_configurations": inline, "workflow_json": {}}
+        ],
+        "organization_configurations": [
+            {"id": 3, "key": "MODEL_CONFIGURATION_V2", "value": retired}
+        ],
+        "user_configurations": [
+            {"id": 4, "key": "MODEL_CONFIGURATION", "configuration": retired}
+        ],
+    }
+    assert _run_main_on_tables(monkeypatch, capsys, tables) == (0, "")
+
+
+def test_a_model_the_definition_still_uses_is_found_next_to_a_retired_key(
+    monkeypatch, capsys
+):
+    configurations = {
+        "model_overrides": {"tts": {"provider": "cartesia", "model": "sonic-turbo"}},
+        "voicemail_detection": {"provider": "openai", "model": "gpt-4.1-mini"},
+        "model_configuration_override": {"tts": _selection("c1", model="sonic-2")},
+    }
+    tables = {
+        **_catalog_tables({}, c1="cartesia"),
+        "workflow_definitions": [
+            {"id": 2, "workflow_configurations": configurations, "workflow_json": {}}
+        ],
+    }
+    code, out = _run_main_on_tables(monkeypatch, capsys, tables)
+    assert code == 1 and "sonic-turbo" not in out
+    assert "where=workflow_definition#2:voicemail_detection state=shutdown" in out
+    assert (
+        "where=workflow_definition#2:model_configuration_override.tts state=shutdown"
+        in out
+    )
+
+
 def _run_main_with_sql_regex(monkeypatch, capsys, docs):
-    """Like _run_main, but the text rows come from the sweep's own regex, as the case-sensitive SQL ``~`` marks them."""
+    """Like _run_main, but the text rows come from the sweep's own regex, as _load_rows marks them."""
 
     async def fake_load(url, pattern):
         return list(docs), [
@@ -478,6 +631,89 @@ def test_sources_cover_draft_definitions_templates_and_user_configs_with_real_co
             assert "'draft'" in s.where and "'published'" in s.where
 
 
+_DEFINITION_SOURCES = [s for s in sweep._SOURCES if s.table == "workflow_definitions"]
+
+
+@pytest.mark.parametrize("source", _DEFINITION_SOURCES, ids=lambda s: s.column)
+def test_the_versions_a_campaign_pins_are_those_of_the_catalog_backfill(source):
+    from api.tests._migration_sql import load_migration
+
+    def squeezed(sql):
+        return "".join(sql.split())
+
+    backfill = squeezed(load_migration("b3c1d9e4f7a2")._LEGACY_ROWS_SQL)
+    pinned = re.search(
+        r"\(SELECTc\.organization_id,.*?ASpins\(definition_id\)\)", backfill
+    )
+    assert pinned and pinned.group() in squeezed(source.where)
+
+
+@pytest.mark.parametrize("source", _DEFINITION_SOURCES, ids=lambda s: s.column)
+async def test_an_archived_version_is_read_only_if_a_campaign_of_its_organization_pins_it(
+    async_session, source
+):
+    from sqlalchemy import text
+
+    from api.db.models import CampaignModel, WorkflowDefinitionModel
+    from api.tests._at_rest_seed import new_context
+
+    context, other = await new_context(async_session), await new_context(async_session)
+    workflow = context["workflow"]
+    versions = {
+        name: WorkflowDefinitionModel(
+            workflow_id=workflow.id, workflow_json={}, status=status
+        )
+        for name, status in {
+            "draft": "draft",
+            "published": "published",
+            "pinned": "archived",
+            "pinned-by-another-organization": "archived",
+            "not-pinned": "archived",
+        }.items()
+    }
+    async_session.add_all(versions.values())
+    await async_session.flush()
+
+    def campaign(organization_id, metadata):
+        return CampaignModel(
+            name="c",
+            organization_id=organization_id,
+            workflow_id=workflow.id,
+            created_by=context["user"].id,
+            source_id="test",
+            state="completed",
+            orchestrator_metadata=metadata,
+        )
+
+    def split(*names):
+        ids = [None, *(versions[name].id for name in names)]
+        return {
+            "traffic_split": {"variants": [{"workflow_definition_id": i} for i in ids]}
+        }
+
+    async_session.add_all(
+        [
+            campaign(workflow.organization_id, split("pinned")),
+            campaign(workflow.organization_id, {}),
+            campaign(
+                other["workflow"].organization_id,
+                split("pinned-by-another-organization"),
+            ),
+        ]
+    )
+    await async_session.flush()
+
+    found = await async_session.execute(
+        text(f"SELECT id FROM {source.table} {source.where}")
+    )
+    read = set(found.scalars())
+    assert {name for name, row in versions.items() if row.id in read} == {
+        "draft",
+        "published",
+        "pinned",
+    }
+
+
 def _retired_at_horizon(provider, model):
     return (
         status_for(provider, model, today=TODAY + dt.timedelta(days=14)).state
@@ -486,10 +722,10 @@ def _retired_at_horizon(provider, model):
 
 
 @pytest.mark.parametrize("model", ["sonic-2", "Sonic-2", "SONIC-2"])
-async def test_the_sql_text_pass_marks_a_pair_model_only_where_status_for_retires_it(
+async def test_the_text_pass_on_stored_rows_marks_a_pair_model_only_where_status_for_retires_it(
     setup_test_database, test_engine, model
 ):
-    """The Postgres text match agrees with status_for (case-sensitive), run on a real row by the sweep's own query."""
+    """The text match agrees with status_for (case-sensitive), run on a real row by the sweep's own queries."""
     from sqlalchemy import text
 
     doc = json.dumps({"tts": {"provider": "cartesia", "model": model}})

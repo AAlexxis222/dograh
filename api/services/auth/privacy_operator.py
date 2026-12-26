@@ -9,19 +9,19 @@ write sent there during a rolling deploy or after a rollback could land on the
 wrong organization. On the new routes a previous-version pod answers 404.
 
 Fork-only policy, kept out of the shared auth module (depends.py) so upstream
-syncs and the future organization role model (VOZ-FU-N0-31-org-roles) touch it
-in one place.
+syncs do not touch it. Who is an operator is decided in xpand_operator.py, the
+one place the future organization role model (VOZ-FU-N0-31-org-roles) changes.
 """
 
 from dataclasses import dataclass
 from typing import Annotated, NoReturn
 
-from fastapi import Depends, HTTPException, Path, Request
+from fastapi import Depends, Path, Request
 
 from api.db import db_client
 from api.db.models import UserModel
-from api.errors.knob_refusal import KnobRefusal
 from api.services.auth.depends import get_user
+from api.services.auth.xpand_operator import require_xpand_operator, route_refusal
 
 # organizations.id is a 32-bit Integer column: a larger id names nothing, and
 # Postgres would refuse it as a parameter instead of returning no row.
@@ -40,34 +40,16 @@ class PrivacyTarget:
     organization_id: int
 
 
-def _privacy_refusal(
-    status: int, code: str, request: Request, reason: str, hint: str
-) -> HTTPException:
-    return HTTPException(
-        status_code=status,
-        detail=KnobRefusal(
-            code=code,
-            where=f"{request.method} {request.url.path}",
-            reason=reason,
-            hint=hint,
-        ).as_detail(),
-    )
-
-
 def _require_operator(request: Request, user: UserModel, hint: str) -> None:
-    """There is no organization role model yet, so the operator is an XPAND
-    superuser; real organization roles arrive with the control plane
-    (VOZ-FU-N0-31-org-roles)."""
-    if not user.is_superuser:
-        raise _privacy_refusal(
-            403,
-            "privacy_knob_forbidden",
-            request,
-            reason="only XPAND operators change an organization's workflow "
-            "configuration defaults and telemetry credentials, or read them "
-            "for a named organization",
-            hint=hint,
-        )
+    require_xpand_operator(
+        request,
+        user,
+        code="privacy_knob_forbidden",
+        reason="only XPAND operators change an organization's workflow "
+        "configuration defaults and telemetry credentials, or read them "
+        "for a named organization",
+        hint=hint,
+    )
 
 
 async def _resolve_target_organization(
@@ -79,7 +61,7 @@ async def _resolve_target_organization(
     _require_operator(request, user, hint)
     # Parsed here, not by FastAPI, so a client's malformed value stays a 403.
     if not (organization_id.isascii() and organization_id.isdigit()):
-        raise _privacy_refusal(
+        raise route_refusal(
             422,
             "privacy_target_organization_required",
             request,
@@ -94,7 +76,7 @@ async def _resolve_target_organization(
     if target > _MAX_ORGANIZATION_ID or not await db_client.get_organization_by_id(
         target
     ):
-        raise _privacy_refusal(
+        raise route_refusal(
             404,
             "organization_not_found",
             request,
@@ -142,7 +124,7 @@ async def refuse_untargeted_privacy_write(
     own organization, so here it must not mean anything either."""
     _require_operator(request, user, hint="ask an XPAND operator to make this change")
     collection, setting = request.url.path.rsplit("/", 1)
-    raise _privacy_refusal(
+    raise route_refusal(
         422,
         "privacy_target_organization_required",
         request,

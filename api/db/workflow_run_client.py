@@ -19,7 +19,7 @@ from api.db.models import (
     WorkflowModel,
     WorkflowRunModel,
 )
-from api.enums import CallType, StorageBackend, WorkflowRunMode
+from api.enums import CallType, StorageBackend, WorkflowRunMode, WorkflowRunState
 from api.schemas.workflow import WorkflowRunResponseSchema
 from api.services import public_links
 from api.services.configuration.credential_refs import check_no_credential_values
@@ -40,6 +40,23 @@ def append_unique_tags(existing_tags: object, new_tags: object) -> list:
     return tags
 
 
+def merge_run_extra(stored_extra: dict | None, extra: dict) -> dict:
+    """Merge ``extra`` keys into a run's stored ``extra``.
+
+    A pending ``workflow_completion`` only initializes the completion record:
+    repeating it must not reset a worker's progress on a record already there.
+    """
+    stored_extra = stored_extra or {}
+    updates = dict(extra)
+    completion_update = updates.get("workflow_completion") or {}
+    if (
+        stored_extra.get("workflow_completion")
+        and completion_update.get("status") == "pending"
+    ):
+        updates.pop("workflow_completion")
+    return {**stored_extra, **updates}
+
+
 class WorkflowRunClient(BaseDBClient):
     async def create_workflow_run(
         self,
@@ -58,6 +75,7 @@ class WorkflowRunClient(BaseDBClient):
         effective_configurations: dict | None = None,
         use_draft: bool = False,
         campaign_traffic_split: dict | None = None,
+        model_configuration_overrides: dict | None = None,
     ) -> WorkflowRunModel:
         """Create a run."""
         async with self.async_session() as session:
@@ -104,6 +122,7 @@ class WorkflowRunClient(BaseDBClient):
                 definition_id=definition_id,
                 effective_configurations=effective_configurations,
                 initial_context=initial_context or {},
+                model_configuration_overrides=model_configuration_overrides,
                 gathered_context=gathered_context or {},
                 logs=logs or {},
                 campaign_id=campaign_id,
@@ -127,6 +146,59 @@ class WorkflowRunClient(BaseDBClient):
                 raise e
             await session.refresh(new_run)
         return new_run
+
+    async def store_model_configuration_snapshot_if_absent(
+        self, run_id: int, organization_id: int, snapshot: dict
+    ) -> dict:
+        """Pin a run's resolved model configuration once; return what is pinned.
+
+        Two workers authorizing the same run resolve the same inputs, but the
+        resolve picks among pooled credentials, so the first write wins and the
+        other caller executes the stored choice rather than its own.
+        """
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(WorkflowRunModel)
+                .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
+                .where(
+                    WorkflowRunModel.id == run_id,
+                    WorkflowModel.organization_id == organization_id,
+                )
+                .with_for_update(of=WorkflowRunModel)
+            )
+            run = result.scalar_one_or_none()
+            if run is None:
+                raise ValueError("Workflow run not found")
+            if run.model_configuration_snapshot:
+                return run.model_configuration_snapshot
+            run.model_configuration_snapshot = snapshot
+            await session.commit()
+            return snapshot
+
+    async def mark_workflow_run_running(
+        self, run_id: int, organization_id: int
+    ) -> bool:
+        """Move a run from initialized to running; return whether it moved.
+
+        Only an initialized run moves, so a terminal status that landed first
+        is never reopened.
+        """
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(WorkflowRunModel)
+                .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
+                .where(
+                    WorkflowRunModel.id == run_id,
+                    WorkflowModel.organization_id == organization_id,
+                )
+                .with_for_update(of=WorkflowRunModel)
+            )
+            run = result.scalar_one_or_none()
+            if run is None or run.state != WorkflowRunState.INITIALIZED.value:
+                return False
+            run.state = WorkflowRunState.RUNNING.value
+            await session.commit()
+            return True
 
     async def get_all_workflow_runs(self) -> list[WorkflowRunModel]:
         async with self.async_session() as session:
@@ -224,6 +296,25 @@ class WorkflowRunClient(BaseDBClient):
                 )
 
             return formatted_runs, total_count
+
+    async def get_prompt_replay_runs(
+        self, workflow_id: int, organization_id: int, limit: int = 10
+    ):
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(WorkflowRunModel)
+                .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
+                .where(
+                    WorkflowModel.organization_id == organization_id,
+                    WorkflowRunModel.workflow_id == workflow_id,
+                    WorkflowRunModel.is_completed.is_(True),
+                )
+                .order_by(
+                    WorkflowRunModel.created_at.desc(), WorkflowRunModel.id.desc()
+                )
+                .limit(min(max(limit, 1), 500))
+            )
+            return list(result.scalars().all())
 
     async def get_workflow_run(
         self, run_id: int, user_id: int = None, organization_id: int = None
@@ -414,7 +505,13 @@ class WorkflowRunClient(BaseDBClient):
         state: str | None = None,
         annotations: dict | None = None,
         extra: dict | None = None,
+        model_configuration_snapshot: dict | None = None,
     ) -> WorkflowRunModel:
+        """Merge supplied fields under a row lock.
+
+        Pass only changed context keys, not a previously read context snapshot;
+        incoming values take precedence over the current stored values.
+        """
         async with self.async_session() as session:
             # Use SELECT FOR UPDATE to lock the row during the update
             result = await session.execute(
@@ -425,6 +522,10 @@ class WorkflowRunClient(BaseDBClient):
             run = result.scalars().first()
             if not run:
                 raise ValueError(f"Workflow run with ID {run_id} not found")
+            if model_configuration_snapshot:
+                # Replaced wholesale: the pre-call fetch re-resolves the run's
+                # whole setup, so a merge would mix two credential selections.
+                run.model_configuration_snapshot = model_configuration_snapshot
             if recording_url:
                 run.recording_url = recording_url
             if transcript_url:
@@ -467,7 +568,7 @@ class WorkflowRunClient(BaseDBClient):
             if annotations:
                 run.annotations = {**run.annotations, **annotations}
             if extra:
-                run.extra = {**run.extra, **extra}
+                run.extra = merge_run_extra(run.extra, extra)
             if is_completed:
                 run.is_completed = is_completed
             if state:

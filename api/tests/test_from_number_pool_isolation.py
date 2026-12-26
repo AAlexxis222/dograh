@@ -183,6 +183,7 @@ def _make_slot(org_id: int) -> CallConcurrencySlot:
 
 def _mock_db(org_id: int) -> MagicMock:
     db = MagicMock()
+    db.get_campaign = AsyncMock(return_value=SimpleNamespace(state="running"))
     db.get_workflow = AsyncMock(
         return_value=SimpleNamespace(
             id=1,

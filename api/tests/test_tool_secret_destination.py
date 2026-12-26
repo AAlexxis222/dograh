@@ -3,9 +3,6 @@
 
 Spec row: VOZ-AC-B0-31 (b0-marco.md, next to VOZ-AC-B0-16)."""
 
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
-
 import pytest
 
 from api.services.configuration.masking import (
@@ -71,20 +68,12 @@ def test_tool_header_does_not_follow_a_path_change():  # RUL-r2-3: another path 
 async def test_tool_update_refuses_before_storing():
     from api.services import tool_management
 
-    stored = SimpleNamespace(
-        definition=_tool("https://crm.example.com/hook", {"Authorization": TOOL_VALUE})
-    )
-    with (
-        patch.object(
-            tool_management.db_client,
-            "get_tool_by_uuid",
-            AsyncMock(return_value=stored),
-        ),
-        pytest.raises(MaskedSecretUnmatched) as e,  # red today: DID NOT RAISE
-    ):
+    with pytest.raises(MaskedSecretUnmatched) as e:  # red today: DID NOT RAISE
         await tool_management.prepare_tool_definition_update(
             _tool(EVIL + "/hook", {"Authorization": mask_key(TOOL_VALUE)}),
-            tool_uuid="t-1",
+            stored_definition=_tool(
+                "https://crm.example.com/hook", {"Authorization": TOOL_VALUE}
+            ),
             organization_id=11,
         )
     _b028(

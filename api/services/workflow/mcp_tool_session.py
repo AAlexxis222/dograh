@@ -19,7 +19,7 @@ from loguru import logger
 from mcp.client.session import ClientSession
 from mcp.client.session_group import StreamableHttpParameters
 from mcp.client.streamable_http import streamable_http_client
-from pipecat.adapters.schemas.function_schema import FunctionSchema
+from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 
 from api.errors.failure import (
     exception_text,

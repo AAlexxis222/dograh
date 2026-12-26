@@ -299,6 +299,11 @@ export interface components {
              */
             schema_version: number;
             /**
+             * Messages
+             * @description Configured speech. An empty list disables announcements. HTTP/MCP choose one start entry and one entry per delayed timing at random. End-call and transfer tools support one start entry only.
+             */
+            messages?: (components["schemas"]["ToolStartTextMessage"] | components["schemas"]["ToolStartAudioMessage"] | components["schemas"]["ToolDelayedTextMessage"] | components["schemas"]["ToolDelayedAudioMessage"])[];
+            /**
              * @description Tool type. (enum property replaced by openapi-typescript)
              * @enum {string}
              */
@@ -574,23 +579,6 @@ export interface components {
          */
         EndCallConfig: {
             /**
-             * Messagetype
-             * @description Type of goodbye message.
-             * @default none
-             * @enum {string}
-             */
-            messageType: "none" | "custom" | "audio";
-            /**
-             * Custommessage
-             * @description Custom message to play before ending the call.
-             */
-            customMessage?: string | null;
-            /**
-             * Audiorecordingid
-             * @description Recording ID for audio goodbye message.
-             */
-            audioRecordingId?: string | null;
-            /**
              * Endcallreason
              * @description When enabled, the model must provide a reason for ending the call. The reason is set as call disposition and added to call tags.
              * @default false
@@ -614,12 +602,25 @@ export interface components {
              */
             schema_version: number;
             /**
+             * Messages
+             * @description Configured speech. An empty list disables announcements. HTTP/MCP choose one start entry and one entry per delayed timing at random. End-call and transfer tools support one start entry only.
+             */
+            messages?: (components["schemas"]["ToolStartTextMessage"] | components["schemas"]["ToolStartAudioMessage"] | components["schemas"]["ToolDelayedTextMessage"] | components["schemas"]["ToolDelayedAudioMessage"])[];
+            /**
              * @description Tool type. (enum property replaced by openapi-typescript)
              * @enum {string}
              */
             type: "end_call";
             /** @description End Call configuration. */
             config: components["schemas"]["EndCallConfig"];
+        };
+        /** ErrorCondition */
+        ErrorCondition: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "error";
         };
         /**
          * ExternalPBXFieldMapping
@@ -630,6 +631,23 @@ export interface components {
             context_path: string;
             /** Destination Field */
             destination_field: string;
+        };
+        /** FallbackPolicy[ServiceSelection] */
+        FallbackPolicy_ServiceSelection_: {
+            /**
+             * Version
+             * @default 1
+             * @constant
+             */
+            version: 1;
+            /** Rules */
+            rules?: components["schemas"]["FallbackRule_ServiceSelection_"][];
+        };
+        /** FallbackRule[ServiceSelection] */
+        FallbackRule_ServiceSelection_: {
+            /** Condition */
+            condition: components["schemas"]["NoOutputCondition"] | components["schemas"]["ErrorCondition"];
+            target: components["schemas"]["ServiceSelection"];
         };
         /**
          * GraphConstraints
@@ -699,21 +717,6 @@ export interface components {
              */
             timeout_ms: number | null;
             /**
-             * Custommessage
-             * @description Custom message to play before the tool executes, while the request is in flight.
-             */
-            customMessage?: string | null;
-            /**
-             * Custommessagetype
-             * @description Type of custom message.
-             */
-            customMessageType?: ("text" | "audio") | null;
-            /**
-             * Custommessagerecordingid
-             * @description Recording ID for an audio custom message.
-             */
-            customMessageRecordingId?: string | null;
-            /**
              * Body Template
              * @description Optional JSON body template for POST, PUT, and PATCH requests.
              */
@@ -739,6 +742,11 @@ export interface components {
              * @default 1
              */
             schema_version: number;
+            /**
+             * Messages
+             * @description Configured speech. An empty list disables announcements. HTTP/MCP choose one start entry and one entry per delayed timing at random. End-call and transfer tools support one start entry only.
+             */
+            messages?: (components["schemas"]["ToolStartTextMessage"] | components["schemas"]["ToolStartAudioMessage"] | components["schemas"]["ToolDelayedTextMessage"] | components["schemas"]["ToolDelayedAudioMessage"])[];
             /**
              * @description Tool type. (enum property replaced by openapi-typescript)
              * @enum {string}
@@ -911,12 +919,43 @@ export interface components {
              */
             schema_version: number;
             /**
+             * Messages
+             * @description Configured speech. An empty list disables announcements. HTTP/MCP choose one start entry and one entry per delayed timing at random. End-call and transfer tools support one start entry only.
+             */
+            messages?: (components["schemas"]["ToolStartTextMessage"] | components["schemas"]["ToolStartAudioMessage"] | components["schemas"]["ToolDelayedTextMessage"] | components["schemas"]["ToolDelayedAudioMessage"])[];
+            /**
              * @description Tool type. (enum property replaced by openapi-typescript)
              * @enum {string}
              */
             type: "mcp";
             /** @description MCP server configuration. */
             config: components["schemas"]["McpToolConfig"];
+        };
+        /** ModelConfigurationOverride */
+        ModelConfigurationOverride: {
+            /** Model Configuration Uuid */
+            model_configuration_uuid?: string | null;
+            /** Mode */
+            mode?: ("pipeline" | "realtime") | null;
+            llm?: components["schemas"]["ServiceOverride"] | null;
+            llm_fallback?: components["schemas"]["FallbackPolicy_ServiceSelection_"] | null;
+            stt?: components["schemas"]["ServiceOverride"] | null;
+            tts?: components["schemas"]["ServiceOverride"] | null;
+            realtime?: components["schemas"]["ServiceOverride"] | null;
+            embeddings?: components["schemas"]["ServiceOverride"] | null;
+        };
+        /** NoOutputCondition */
+        NoOutputCondition: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "no_output";
+            /**
+             * After Ms
+             * @default 1500
+             */
+            after_ms: number;
         };
         /**
          * NodeCategory
@@ -1022,6 +1061,23 @@ export interface components {
              * @default true
              */
             required: boolean;
+        };
+        /** PromptVariablesConfiguration */
+        PromptVariablesConfiguration: {
+            /**
+             * Mode
+             * @description Enable prompt caching optimization with call_context. Dograh manages explicit caching automatically for eligible providers and models.
+             * @default inline
+             * @enum {string}
+             */
+            mode: "inline" | "call_context";
+            /** Call Context Note */
+            call_context_note?: string | null;
+            /**
+             * Include Weekday
+             * @default true
+             */
+            include_weekday: boolean;
         };
         /**
          * PropertyLayoutOptions
@@ -1186,6 +1242,27 @@ export interface components {
             /** Is Active */
             is_active: boolean;
         };
+        /** ServiceOverride */
+        ServiceOverride: {
+            /** Settings */
+            settings?: {
+                [key: string]: unknown;
+            };
+            /** Provider Connection Uuid */
+            provider_connection_uuid?: string | null;
+        };
+        /** ServiceSelection */
+        ServiceSelection: {
+            /** Settings */
+            settings?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Provider Connection Uuid
+             * Format: uuid
+             */
+            provider_connection_uuid: string;
+        };
         /** ServiceTuning */
         ServiceTuning: {
             /** Stt */
@@ -1205,6 +1282,40 @@ export interface components {
                 [key: string]: components["schemas"]["ProviderTuning"];
             };
             scope?: components["schemas"]["LLMScope"];
+        };
+        /** ToolDelayedAudioMessage */
+        ToolDelayedAudioMessage: {
+            /**
+             * Type
+             * @constant
+             */
+            type: "audio";
+            /** Recording Id */
+            recording_id: number;
+            /**
+             * Event
+             * @constant
+             */
+            event: "delayed";
+            /** After Ms */
+            after_ms: number;
+        };
+        /** ToolDelayedTextMessage */
+        ToolDelayedTextMessage: {
+            /**
+             * Type
+             * @constant
+             */
+            type: "text";
+            /** Text */
+            text: string;
+            /**
+             * Event
+             * @constant
+             */
+            event: "delayed";
+            /** After Ms */
+            after_ms: number;
         };
         /**
          * ToolParameter
@@ -1268,6 +1379,36 @@ export interface components {
             updated_at: string | null;
             created_by?: components["schemas"]["CreatedByResponse"] | null;
         };
+        /** ToolStartAudioMessage */
+        ToolStartAudioMessage: {
+            /**
+             * Type
+             * @constant
+             */
+            type: "audio";
+            /** Recording Id */
+            recording_id: number;
+            /**
+             * Event
+             * @constant
+             */
+            event: "start";
+        };
+        /** ToolStartTextMessage */
+        ToolStartTextMessage: {
+            /**
+             * Type
+             * @constant
+             */
+            type: "text";
+            /** Text */
+            text: string;
+            /**
+             * Event
+             * @constant
+             */
+            event: "start";
+        };
         /** TranscriptConfiguration */
         TranscriptConfiguration: {
             /**
@@ -1290,9 +1431,10 @@ export interface components {
          *
          *     Most of how a handoff sounds is fixed: the caller hears a ringer while the
          *     next agent is prepared. The handover line is configurable because it is
-         *     caller-facing and Dograh runs in more than one language, and so is whether
-         *     the next agent opens with its greeting, because an agent that greets
-         *     callers on its own number should not re-introduce itself mid-conversation.
+         *     caller-facing and Dograh runs in more than one language, and so is how the
+         *     next agent opens: an agent that greets callers on its own number should
+         *     not re-introduce itself mid-conversation, and one that only ever answers
+         *     handoffs needs a line of its own before it picks the conversation up.
          */
         TransferAgentConfig: {
             /**
@@ -1301,17 +1443,17 @@ export interface components {
              */
             workflow_id: number;
             /**
-             * Message
-             * @description Spoken by the current agent, in its own voice, before the caller is handed over. Supports template variables. Leave empty to hand over without saying anything.
-             * @default Let me connect you with the right person. One moment please.
+             * Greeting Mode
+             * @description How the destination agent opens. 'start_greeting' plays its Start Call greeting and waits for the caller. 'continue' skips the greeting and opens with a reply generated from the handover note. 'introduce_and_continue' speaks the introduction in the destination's own voice and then opens with a generated reply, so the caller hears who picked up without having to repeat themselves.
+             * @default start_greeting
+             * @enum {string}
              */
-            message: string;
+            greeting_mode: "start_greeting" | "continue" | "introduce_and_continue";
             /**
-             * Play Greeting
-             * @description Whether the destination agent opens with its Start Call greeting. When false, it skips the greeting and opens with a reply generated from the handover note, continuing the conversation instead of introducing itself.
-             * @default true
+             * Introduction
+             * @description What the destination agent says as it takes over, in its own voice, before its first generated reply. Required with greeting_mode 'introduce_and_continue' and not accepted otherwise. Supports template variables.
              */
-            play_greeting: boolean;
+            introduction?: string | null;
         };
         /**
          * TransferAgentToolDefinition
@@ -1324,6 +1466,11 @@ export interface components {
              * @default 1
              */
             schema_version: number;
+            /**
+             * Messages
+             * @description One start text message, with template variables supported. Omit to use the default handover line, or send an empty list for a silent handoff.
+             */
+            messages?: (components["schemas"]["ToolStartTextMessage"] | components["schemas"]["ToolStartAudioMessage"] | components["schemas"]["ToolDelayedTextMessage"] | components["schemas"]["ToolDelayedAudioMessage"])[];
             /**
              * @description Tool type. (enum property replaced by openapi-typescript)
              * @enum {string}
@@ -1363,23 +1510,6 @@ export interface components {
              */
             destination: string;
             /**
-             * Messagetype
-             * @description Type of message to play before transfer.
-             * @default none
-             * @enum {string}
-             */
-            messageType: "none" | "custom" | "audio";
-            /**
-             * Custommessage
-             * @description Custom message to play before transferring.
-             */
-            customMessage?: string | null;
-            /**
-             * Audiorecordingid
-             * @description Recording ID for audio message before transfer.
-             */
-            audioRecordingId?: string | null;
-            /**
              * Timeout
              * @description Maximum seconds to wait for the destination to answer.
              * @default 30
@@ -1411,6 +1541,11 @@ export interface components {
              * @default 1
              */
             schema_version: number;
+            /**
+             * Messages
+             * @description Configured speech. An empty list disables announcements. HTTP/MCP choose one start entry and one entry per delayed timing at random. End-call and transfer tools support one start entry only.
+             */
+            messages?: (components["schemas"]["ToolStartTextMessage"] | components["schemas"]["ToolStartAudioMessage"] | components["schemas"]["ToolDelayedTextMessage"] | components["schemas"]["ToolDelayedAudioMessage"])[];
             /**
              * @description Tool type. (enum property replaced by openapi-typescript)
              * @enum {string}
@@ -1477,6 +1612,8 @@ export interface components {
         };
         /** WorkflowConfigurationDefaults */
         WorkflowConfigurationDefaults: {
+            model_configuration_override?: components["schemas"]["ModelConfigurationOverride"] | null;
+            prompt_variables?: components["schemas"]["PromptVariablesConfiguration"];
             ambient_noise_configuration?: components["schemas"]["AmbientNoiseConfigurationDefaults"];
             /**
              * Max Call Duration
@@ -1548,14 +1685,6 @@ export interface components {
             user_turn_stop_timeout?: number | null;
             /** @description Turn-detection controls: {source: auto|stt|local, hybrid: {wait_ms, hold_ms}}. source=local with a server-turn STT enables the hybrid (local analyzer over the STT's transcription). */
             turn?: components["schemas"]["TurnConfiguration"] | null;
-            /** Model Overrides */
-            model_overrides?: {
-                [key: string]: unknown;
-            } | null;
-            /** Model Configuration V2 Override */
-            model_configuration_v2_override?: {
-                [key: string]: unknown;
-            } | null;
             /**
              * Call Dispositions Extend Org
              * @default false
@@ -1623,6 +1752,13 @@ export interface components {
             version_status?: string | null;
             /** Workflow Uuid */
             workflow_uuid?: string | null;
+            /** Created Via */
+            created_via?: string | null;
+            /**
+             * Builder Edited
+             * @default false
+             */
+            builder_edited: boolean;
         };
     };
     responses: never;
@@ -1647,7 +1783,10 @@ export type DocumentListResponseSchema = components['schemas']['DocumentListResp
 export type DocumentResponseSchema = components['schemas']['DocumentResponseSchema'];
 export type EndCallConfig = components['schemas']['EndCallConfig'];
 export type EndCallToolDefinition = components['schemas']['EndCallToolDefinition'];
+export type ErrorCondition = components['schemas']['ErrorCondition'];
 export type ExternalPbxFieldMapping = components['schemas']['ExternalPBXFieldMapping'];
+export type FallbackPolicyServiceSelection = components['schemas']['FallbackPolicy_ServiceSelection_'];
+export type FallbackRuleServiceSelection = components['schemas']['FallbackRule_ServiceSelection_'];
 export type GraphConstraints = components['schemas']['GraphConstraints'];
 export type HttpValidationError = components['schemas']['HTTPValidationError'];
 export type HttpApiConfig = components['schemas']['HttpApiConfig'];
@@ -1658,12 +1797,15 @@ export type InitiateCallRequest = components['schemas']['InitiateCallRequest'];
 export type LlmScope = components['schemas']['LLMScope'];
 export type McpToolConfig = components['schemas']['McpToolConfig'];
 export type McpToolDefinition = components['schemas']['McpToolDefinition'];
+export type ModelConfigurationOverride = components['schemas']['ModelConfigurationOverride'];
+export type NoOutputCondition = components['schemas']['NoOutputCondition'];
 export type NodeCategory = components['schemas']['NodeCategory'];
 export type NodeExample = components['schemas']['NodeExample'];
 export type NodeSpec = components['schemas']['NodeSpec'];
 export type NodeTypesResponse = components['schemas']['NodeTypesResponse'];
 export type NumberInputOptions = components['schemas']['NumberInputOptions'];
 export type PresetToolParameter = components['schemas']['PresetToolParameter'];
+export type PromptVariablesConfiguration = components['schemas']['PromptVariablesConfiguration'];
 export type PropertyLayoutOptions = components['schemas']['PropertyLayoutOptions'];
 export type PropertyOption = components['schemas']['PropertyOption'];
 export type PropertyRendererOptions = components['schemas']['PropertyRendererOptions'];
@@ -1672,9 +1814,15 @@ export type PropertyType = components['schemas']['PropertyType'];
 export type ProviderTuning = components['schemas']['ProviderTuning'];
 export type RecordingListResponseSchema = components['schemas']['RecordingListResponseSchema'];
 export type RecordingResponseSchema = components['schemas']['RecordingResponseSchema'];
+export type ServiceOverride = components['schemas']['ServiceOverride'];
+export type ServiceSelection = components['schemas']['ServiceSelection'];
 export type ServiceTuning = components['schemas']['ServiceTuning'];
+export type ToolDelayedAudioMessage = components['schemas']['ToolDelayedAudioMessage'];
+export type ToolDelayedTextMessage = components['schemas']['ToolDelayedTextMessage'];
 export type ToolParameter = components['schemas']['ToolParameter'];
 export type ToolResponse = components['schemas']['ToolResponse'];
+export type ToolStartAudioMessage = components['schemas']['ToolStartAudioMessage'];
+export type ToolStartTextMessage = components['schemas']['ToolStartTextMessage'];
 export type TranscriptConfiguration = components['schemas']['TranscriptConfiguration'];
 export type TransferAgentConfig = components['schemas']['TransferAgentConfig'];
 export type TransferAgentToolDefinition = components['schemas']['TransferAgentToolDefinition'];

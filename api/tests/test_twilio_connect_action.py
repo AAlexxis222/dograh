@@ -25,6 +25,7 @@ from api.services.telephony.providers.twilio.provider import (
 )
 from api.services.telephony.providers.twilio.routes import router
 from api.services.workflow.run_ending import RunEnding
+from api.services.workflow_run_failure import mark_workflow_run_failed
 
 ROUTES = "api.services.telephony.providers.twilio.routes"
 RUN_ID = 42
@@ -128,9 +129,12 @@ def _post(client, twilio, *, query=None, signed=True):
     return client.post(url, data=FORM, headers=headers)
 
 
-def _set_state(db, state):
+def _set_state(db, state, gathered_context=None):
     db.get_workflow_run_by_id.return_value = SimpleNamespace(
-        id=RUN_ID, workflow_id=7, state=state
+        id=RUN_ID,
+        workflow_id=7,
+        state=state,
+        gathered_context=gathered_context or {},
     )
 
 
@@ -233,6 +237,26 @@ def test_completed_run_gets_only_a_hangup(client, twilio, db, no_secret):
     _set_state(db, "completed")
     resp = _post(client, twilio)
     assert resp.text == "<Response><Hangup/></Response>"
+
+
+async def test_a_run_refused_after_answer_is_announced(
+    client, twilio, db, no_secret, no_disposition_mapping
+):
+    """The refusal also completes the row, but the caller has heard nothing yet."""
+    with (
+        patch("api.services.workflow_run_failure.db_client") as runs,
+        patch("api.tasks.arq.enqueue_job", AsyncMock()),
+    ):
+        runs.update_workflow_run = AsyncMock()
+        runs.get_organization_id_by_workflow_run_id = AsyncMock(return_value=11)
+        await mark_workflow_run_failed(RUN_ID, "invalid_model_configuration: gone")
+    written = runs.update_workflow_run.await_args.kwargs
+    _set_state(db, written["state"], written["gathered_context"])
+
+    resp = _post(client, twilio)
+
+    assert "Ahora mismo no podemos atender tu llamada." in resp.text
+    assert resp.text.endswith("<Hangup/></Response>")
 
 
 def test_state_comes_from_the_database_not_from_twilio_parameters(

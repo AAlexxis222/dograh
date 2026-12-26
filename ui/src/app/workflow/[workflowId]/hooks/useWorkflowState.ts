@@ -12,19 +12,14 @@ import posthog from "posthog-js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { useWorkflowStore } from "@/app/workflow/[workflowId]/stores/workflowStore";
+import { isWorkflowOpen, useWorkflowStore } from "@/app/workflow/[workflowId]/stores/workflowStore";
 import {
     createWorkflowRunApiV1WorkflowWorkflowIdRunsPost,
-    getWorkflowConfigurationEffectiveDefaultsApiV1OrganizationsWorkflowConfigurationEffectiveDefaultsGet,
-    getWorkflowEffectiveConfigurationApiV1WorkflowWorkflowIdConfigurationEffectiveGet,
     updateWorkflowApiV1WorkflowWorkflowIdPut,
     validateWorkflowApiV1WorkflowWorkflowIdValidatePost
 } from "@/client";
 import {
-    CallDispositionOption,
     NodeSpec,
-    TextChatInactivityTimeoutConstraints,
-    WidgetTexts,
     WorkflowError,
 } from "@/client/types.gen";
 import { useNodeSpecs } from "@/components/flow/renderer";
@@ -33,12 +28,8 @@ import { PostHogEvent } from "@/constants/posthog-events";
 import { detailFromError } from "@/lib/apiError";
 import logger from '@/lib/logger';
 import { getNextNodeId, getRandomId } from "@/lib/utils";
-import {
-    applyConfigurationPatch,
-    type ConfigurationPatch,
-    isPatchEmpty,
-} from "@/lib/workflowConfigurationLeaves";
-import { resolveWorkflowConfigurations } from "@/types/workflow-configurations";
+
+import { useWorkflowConfiguration } from "./useWorkflowConfiguration";
 
 // Pull a WorkflowError[] out of any validate-shaped payload — works whether
 // the body is the raw `{ is_valid, errors }` (validate success-with-errors)
@@ -98,9 +89,28 @@ function specAllowInterrupt(
     return prop?.default as boolean | undefined;
 }
 
+/** The version a save landed in, from the update response. */
+export type SavedVersion = { versionNumber?: number; versionStatus?: string };
+
+const savedVersion = (data: { version_number?: number | null; version_status?: string | null }): SavedVersion =>
+    ({ versionNumber: data.version_number ?? undefined, versionStatus: data.version_status ?? undefined });
+
 interface UseWorkflowStateProps {
+    editingDisabled?: boolean;
+    /**
+     * Called after a settings, variables or dictionary save with the version
+     * it landed in: saving a published workflow turns it into a draft.
+     */
+    onVersionSaved?: (version: SavedVersion) => void;
     initialWorkflowName: string;
     workflowId: number;
+    /** The saved version this editor shows; null for the one being edited. */
+    versionId?: number | null;
+    /**
+     * How the agent was first created (builder | template | blank | unknown),
+     * for analytics attribution on manual node edits. Immutable.
+     */
+    createdVia?: string | null;
     initialFlow?: {
         nodes: FlowNode[];
         edges: FlowEdge[];
@@ -117,21 +127,20 @@ interface UseWorkflowStateProps {
 export const useWorkflowState = ({
     initialWorkflowName,
     workflowId,
+    versionId = null,
     initialFlow,
     initialTemplateContextVariables,
+    createdVia,
     user,
+    onVersionSaved,
+    editingDisabled = false,
 }: UseWorkflowStateProps) => {
+    const reportVersion = useCallback((data: { version_number?: number | null; version_status?: string | null } | undefined) => {
+        if (!data || !onVersionSaved) return;
+        onVersionSaved(savedVersion(data));
+    }, [onVersionSaved]);
     const router = useRouter();
     const rfInstance = useRef<ReactFlowInstance<FlowNode, FlowEdge> | null>(null);
-    // Set ⇒ the configuration editor is blocked until reloadConfiguration succeeds.
-    const [configurationLoadError, setConfigurationLoadError] = useState<string | null>(null);
-    const [defaultCallDispositions, setDefaultCallDispositions] =
-        useState<CallDispositionOption[]>([]);
-    const [defaultAnswerClassifierPrompt, setDefaultAnswerClassifierPrompt] =
-        useState<string>("");
-    const [textChatInactivityTimeoutConstraints, setTextChatInactivityTimeoutConstraints] =
-        useState<TextChatInactivityTimeoutConstraints | null>(null);
-    const [widgetTextDefaults, setWidgetTextDefaults] = useState<WidgetTexts | null>(null);
 
     // Spec catalog. Workflow init waits on this to populate defaults; node
     // creation looks up per-type schemas through it.
@@ -146,22 +155,27 @@ export const useWorkflowState = ({
         isAddNodePanelOpen,
         workflowValidationErrors,
         templateContextVariables,
-        configurationState,
         initializeWorkflow,
         commitDeletion,
         setNodes,
         setEdges,
-        setWorkflowName,
+        applySavedCanvas,
         setIsDirty,
         setIsAddNodePanelOpen,
         setWorkflowValidationErrors,
         setTemplateContextVariables,
-        setConfigurationState,
         clearValidationErrors,
         markNodeAsInvalid,
         markEdgeAsInvalid,
         setRfInstance,
+        setCreatedVia,
     } = useWorkflowStore();
+
+    // Publish the immutable creation origin into the store so node-level
+    // handlers can stamp workflow_origin on manual edit/delete analytics.
+    useEffect(() => {
+        setCreatedVia(createdVia ?? null);
+    }, [createdVia, setCreatedVia]);
 
     // Get undo/redo functions from the store
     const undo = useWorkflowStore((state) => state.undo);
@@ -169,75 +183,10 @@ export const useWorkflowState = ({
     const canUndo = useWorkflowStore((state) => state.canUndo());
     const canRedo = useWorkflowStore((state) => state.canRedo());
 
-    // Load sequence: the store is module-global and loads can overlap (mount,
-    // reloadConfiguration, the re-read after a save), so only the latest call
-    // may write its outcome; earlier ones become no-ops when they resolve.
-    const loadSeq = useRef(0);
-
-    // Load the three configuration layers for this workflow plus the
-    // organization envelope (dispositions catalog, widget text defaults,
-    // text-chat constraints). Both must succeed for the editor to unblock.
-    // Returns false when this call observed a failure and blocked the editor;
-    // a superseded call returns true because the newer load owns the outcome.
-    // `reset` drops the current document before fetching: right for a mount or
-    // a workflow change, wrong for the re-read after a save, which must leave
-    // the editor mounted so unsaved edits in other sections survive.
-    const loadConfiguration = useCallback(async ({ reset }: { reset: boolean }): Promise<boolean> => {
-        const seq = ++loadSeq.current;
-        // A save issued while a resetting load is in flight (e.g. right after
-        // switching workflows) must throw "not loaded" rather than PUT the
-        // prior workflow's own leaves.
-        if (reset) {
-            setConfigurationState(null);
-            setConfigurationLoadError(null);
-        }
-        // Total: a throw resolves to `false` through the same seq guard as an
-        // `{error}` result, so callers never have to catch this.
-        try {
-            const [layers, envelope] = await Promise.all([
-                getWorkflowEffectiveConfigurationApiV1WorkflowWorkflowIdConfigurationEffectiveGet({
-                    path: { workflow_id: workflowId },
-                }),
-                getWorkflowConfigurationEffectiveDefaultsApiV1OrganizationsWorkflowConfigurationEffectiveDefaultsGet(),
-            ]);
-            if (seq !== loadSeq.current) return true;
-            if (layers.error || !layers.data) {
-                setConfigurationState(null);
-                setConfigurationLoadError(detailFromError(layers.error, "Failed to load workflow configuration"));
-                return false;
-            }
-            if (envelope.error || !envelope.data) {
-                setConfigurationState(null);
-                setConfigurationLoadError(detailFromError(envelope.error, "Failed to load organization defaults"));
-                return false;
-            }
-            setConfigurationState(resolveWorkflowConfigurations(layers.data));
-            setDefaultCallDispositions(envelope.data.default_call_dispositions ?? []);
-            setDefaultAnswerClassifierPrompt(envelope.data.default_answer_classifier_prompt ?? "");
-            setTextChatInactivityTimeoutConstraints(envelope.data.text_chat_inactivity_timeout_constraints);
-            setWidgetTextDefaults(envelope.data.widget_text_defaults);
-            // Counts only, never the document.
-            if (layers.data.warnings?.length) {
-                logger.warn(`Workflow configuration warnings: ${layers.data.warnings.length}`);
-            }
-            return true;
-        } catch (error) {
-            if (seq !== loadSeq.current) return true;
-            setConfigurationState(null);
-            setConfigurationLoadError(String(error));
-            return false;
-        }
-    }, [workflowId, setConfigurationState]);
-
-    // Retry from the blocked editor: nothing is on screen to preserve.
-    const reloadConfiguration = useCallback(
-        () => loadConfiguration({ reset: true }),
-        [loadConfiguration],
-    );
-
-    useEffect(() => {
-        void loadConfiguration({ reset: true });
-    }, [loadConfiguration]);
+    // The configuration layers and their save queue load and save on their own.
+    const configuration = useWorkflowConfiguration({ workflowId, user, reportVersion });
+    // The name and the template variables reach the store with the canvas below.
+    const [initialized, setInitialized] = useState(false);
 
     // Initialize the canvas on mount. Waits for the spec catalog so defaults
     // (allow_interrupt, prompt placeholders, etc.) come from one source; it
@@ -273,12 +222,15 @@ export const useWorkflowState = ({
             initialNodes,
             initialFlow?.edges ?? [],
             initialTemplateContextVariables,
+            versionId,
         );
-    }, [workflowId, initialWorkflowName, initialFlow?.nodes, initialFlow?.edges, initialTemplateContextVariables, initializeWorkflow, specsLoading, bySpecName]);
+        setInitialized(true);
+    }, [workflowId, versionId, initialWorkflowName, initialFlow?.nodes, initialFlow?.edges, initialTemplateContextVariables, initializeWorkflow, specsLoading, bySpecName]);
 
     // Set up keyboard shortcuts for undo/redo
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
+            if (editingDisabled) return;
             // Check if we're in an input field
             const target = e.target as HTMLElement;
             if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {
@@ -306,7 +258,7 @@ export const useWorkflowState = ({
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [undo, redo, canUndo, canRedo]);
+    }, [undo, redo, canUndo, canRedo, editingDisabled]);
 
     const handleNodeSelect = useCallback((nodeType: string) => {
         if (!rfInstance.current) return;
@@ -336,14 +288,11 @@ export const useWorkflowState = ({
         posthog.capture(PostHogEvent.WORKFLOW_NODE_ADDED, {
             node_type: nodeType,
             workflow_id: workflowId,
+            workflow_origin: createdVia ?? "unknown",
+            source: "manual",
         });
         setIsAddNodePanelOpen(false);
-    }, [nodes, setIsAddNodePanelOpen, workflowId, bySpecName]);
-
-    const handleNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        setWorkflowName(e.target.value);
-        setIsDirty(true);
-    };
+    }, [nodes, setIsAddNodePanelOpen, bySpecName, createdVia, workflowId]);
 
     // Replace the canvas's validation state with `errors`. Always clears any
     // prior invalid markers first, so passing [] is the "workflow is now
@@ -377,6 +326,7 @@ export const useWorkflowState = ({
                     workflow_id: workflowId,
                 },
             });
+            if (!isWorkflowOpen(workflowId, versionId)) return;
             // 422 surfaces under response.error, 200 with is_valid=true under
             // response.data. extractWorkflowErrors normalises both — empty
             // list means "valid" and clears any stale highlights.
@@ -386,11 +336,11 @@ export const useWorkflowState = ({
         } catch (error: unknown) {
             logger.error(`Unexpected validation error: ${error}`);
         }
-    }, [workflowId, user, applyWorkflowErrors]);
+    }, [workflowId, versionId, user, applyWorkflowErrors]);
 
     // Save workflow function. Returns version info from the API response.
-    const saveWorkflow = useCallback(async (updateWorkflowDefinition: boolean = true): Promise<{ versionNumber?: number; versionStatus?: string } | undefined> => {
-        if (!user?.id || !rfInstance.current) return;
+    const saveWorkflow = useCallback(async (updateWorkflowDefinition: boolean = true): Promise<SavedVersion | undefined> => {
+        if (editingDisabled || !user?.id || !rfInstance.current) return;
         // Read nodes/edges from the Zustand store (synchronously up-to-date)
         // and viewport from the ReactFlow instance to build the flow object.
         // This avoids a race condition where rfInstance.toObject() may return
@@ -416,7 +366,7 @@ export const useWorkflowState = ({
         }
         const viewport = rfInstance.current.getViewport();
         const flow = { nodes: currentNodes, edges: currentEdges, viewport };
-        let result: { versionNumber?: number; versionStatus?: string } | undefined;
+        let result: SavedVersion | undefined;
         let saveSucceeded = false;
         try {
             const response = await updateWorkflowApiV1WorkflowWorkflowIdPut({
@@ -424,10 +374,10 @@ export const useWorkflowState = ({
                     workflow_id: workflowId,
                 },
                 body: {
-                    name: workflowName,
                     workflow_definition: updateWorkflowDefinition ? flow : null,
                 },
             });
+            if (!isWorkflowOpen(workflowId, versionId)) return;
             if (response.error) {
                 // Backend rejected the save (e.g. 409 trigger-path conflict).
                 // When it carries structured WorkflowError items, reuse the
@@ -441,21 +391,9 @@ export const useWorkflowState = ({
                 }
                 logger.error(`Error saving workflow: ${JSON.stringify(response.error)}`);
             } else {
-                setIsDirty(false);
+                applySavedCanvas(flow, response.data?.workflow_definition as Partial<typeof flow> | undefined);
                 if (response.data) {
-                    // Reload server state into the canvas — the backend may
-                    // have mutated the definition (e.g. minted a missing
-                    // trigger_path) and is the source of truth post-save.
-                    // Passing no `changes` arg skips history/dirty tracking.
-                    const wf = response.data.workflow_definition as
-                        | { nodes?: FlowNode[]; edges?: FlowEdge[] }
-                        | undefined;
-                    if (wf?.nodes) setNodes(wf.nodes);
-                    if (wf?.edges) setEdges(wf.edges);
-                    result = {
-                        versionNumber: response.data.version_number ?? undefined,
-                        versionStatus: response.data.version_status ?? undefined,
-                    };
+                    result = savedVersion(response.data);
                     saveSucceeded = true;
                 }
             }
@@ -473,12 +411,11 @@ export const useWorkflowState = ({
         return result;
     }, [
         workflowId,
-        workflowName,
-        setIsDirty,
-        setNodes,
-        setEdges,
+        versionId,
+        applySavedCanvas,
         user,
         validateWorkflow,
+        editingDisabled,
         applyWorkflowErrors,
         specs,
     ]);
@@ -526,12 +463,26 @@ export const useWorkflowState = ({
     const onNodesChange: OnNodesChange = useCallback(
         (changes) => {
             const currentNodes = useWorkflowStore.getState().nodes;
+            // Keyboard / canvas / multi-node deletes arrive here as 'remove'
+            // changes (the per-node trash button uses the store directly and is
+            // captured in GenericNode, so these paths don't double-count).
+            for (const change of changes) {
+                if (change.type === "remove") {
+                    const removed = currentNodes.find(node => node.id === change.id);
+                    posthog.capture(PostHogEvent.WORKFLOW_NODE_DELETED, {
+                        node_type: removed?.type ?? "unknown",
+                        workflow_id: workflowId,
+                        workflow_origin: createdVia ?? "unknown",
+                        source: "manual",
+                    });
+                }
+            }
             const newNodes = applyNodeChanges(changes, currentNodes) as FlowNode[];
             // Cast changes to FlowNode type - safe because setNodes only uses the type field
             // to determine history tracking, not the actual item data
             setNodes(newNodes, changes as NodeChange<FlowNode>[]);
         },
-        [setNodes],
+        [setNodes, createdVia, workflowId],
     );
 
     const onDelete = useCallback(() => {
@@ -562,7 +513,6 @@ export const useWorkflowState = ({
                     workflow_id: workflowId,
                 },
                 body: {
-                    name: workflowName,
                     workflow_definition: null,
                     template_context_variables: variables,
                 },
@@ -572,86 +522,14 @@ export const useWorkflowState = ({
                     detailFromError(response.error, "Failed to save template variables"),
                 );
             }
-            setTemplateContextVariables(variables);
+            if (isWorkflowOpen(workflowId, versionId)) setTemplateContextVariables(variables);
+            reportVersion(response.data);
             logger.info('Template context variables saved successfully');
         } catch (error) {
             logger.error(`Error saving template context variables: ${error}`);
             throw error;
         }
-    }, [workflowId, workflowName, user, setTemplateContextVariables]);
-
-    // Saves run back to back. Sections save independently, and the PUT carries
-    // the whole stored document, so a save that started from the `own` of a
-    // still-unfinished save would drop the other section's leaves. Each save
-    // waits for the previous one to settle before it reads `own`.
-    const saveChain = useRef<Promise<void>>(Promise.resolve());
-
-    // Save workflow configurations as a sparse document: the PUT carries
-    // own ∪ patch only, so leaves the workflow inherits from the organization
-    // stay absent and keep following the cascade. The materialised
-    // `effective` document is never sent.
-    const saveWorkflowConfigurations = useCallback((patch: ConfigurationPatch, newWorkflowName?: string) => {
-        if (!user?.id) return Promise.resolve();
-        const previous = saveChain.current;
-        const run = (async () => {
-            // Never rejects: the chain link below swallows failures, so one
-            // failed save does not block the next one.
-            await previous;
-            const current = useWorkflowStore.getState().configurationState;
-            if (!current) {
-                throw new Error("Workflow configuration not loaded; reload the page before saving");
-            }
-            const name = newWorkflowName ?? useWorkflowStore.getState().workflowName;
-            const nextOwn = applyConfigurationPatch(current.own, patch);
-            try {
-                const response = await updateWorkflowApiV1WorkflowWorkflowIdPut({
-                    path: {
-                        workflow_id: workflowId,
-                    },
-                    body: {
-                        name,
-                        workflow_definition: null,
-                        // Only what the workflow owns: inherited leaves stay absent (sparse save).
-                        ...(isPatchEmpty(patch) ? {} : { workflow_configurations: nextOwn }),
-                    },
-                });
-
-                if (response.error) {
-                    const detail = (response.error as { detail?: unknown }).detail;
-                    let msg = 'Failed to save workflow configurations';
-                    if (typeof detail === 'string') {
-                        msg = detail;
-                    } else if (Array.isArray(detail)) {
-                        msg = detail
-                            .map((e: { model?: string; message?: string; msg?: string }) =>
-                                e.model && e.message ? `${e.model}: ${e.message}` : (e.msg || JSON.stringify(e))
-                            )
-                            .join('\n');
-                    }
-                    throw new Error(msg);
-                }
-
-                // Set name directly in the store to avoid setWorkflowName which marks isDirty: true
-                useWorkflowStore.setState({ workflowName: name });
-                // Re-read the layers: the API is the only merger, so `effective`
-                // and provenance come back from it rather than being recomputed here.
-                // The write already landed; a failed re-read must not read as success
-                // while the editor is blocked.
-                // Keep the current layers on screen while the re-read is in
-                // flight: sections stay mounted, so unsaved edits elsewhere live.
-                if (!(await loadConfiguration({ reset: false }))) {
-                    throw new Error("Saved, but reloading the configuration failed; reload the page");
-                }
-                logger.info('Workflow configurations saved successfully');
-            } catch (error) {
-                logger.error(`Error saving workflow configurations: ${error}`);
-                throw error;
-            }
-        })();
-        // The chain link never rejects; the caller still gets `run` and owns its failure.
-        saveChain.current = run.catch(() => {});
-        return run;
-    }, [workflowId, user, loadConfiguration]);
+    }, [workflowId, versionId, user, setTemplateContextVariables, reportVersion]);
 
     // Name-only PUT: renaming never touches the configuration document.
     const renameWorkflow = useCallback(async (name: string) => {
@@ -663,7 +541,7 @@ export const useWorkflowState = ({
         if (response.error) {
             throw new Error(detailFromError(response.error, "Failed to rename workflow"));
         }
-        useWorkflowStore.setState({ workflowName: name });
+        useWorkflowStore.getState().applySavedName(workflowId, name);
     }, [workflowId, user]);
 
     // Update rfInstance when it changes
@@ -673,10 +551,10 @@ export const useWorkflowState = ({
         }
     }, [setRfInstance]);
 
-    // Validate workflow on mount
+    // Validate the workflow once the store holds it: there is nothing to mark before.
     useEffect(() => {
-        validateWorkflow();
-    }, [validateWorkflow]);
+        if (initialized) void validateWorkflow();
+    }, [initialized, validateWorkflow]);
 
     return {
         rfInstance,
@@ -687,19 +565,16 @@ export const useWorkflowState = ({
         isDirty,
         workflowValidationErrors,
         templateContextVariables,
-        configurationState,
-        configurationLoadError,
-        reloadConfiguration,
-        defaultCallDispositions,
-        defaultAnswerClassifierPrompt,
-        textChatInactivityTimeoutConstraints,
-        widgetTextDefaults,
+        ...configuration,
+        // The forms copy what they edit once, when they mount, and they mount on
+        // this: a form opened before the store holds this workflow's values would
+        // start empty and its save would drop the stored ones.
+        configurationState: initialized ? configuration.configurationState : null,
         setNodes,
         setEdges,
         setIsDirty,
         setIsAddNodePanelOpen,
         handleNodeSelect,
-        handleNameChange,
         saveWorkflow,
         onConnect,
         onEdgesChange,
@@ -707,7 +582,6 @@ export const useWorkflowState = ({
         onDelete,
         onRun,
         saveTemplateContextVariables,
-        saveWorkflowConfigurations,
         renameWorkflow,
         // Export undo/redo state
         undo,

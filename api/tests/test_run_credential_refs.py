@@ -6,18 +6,20 @@ write-back, PBX transfer) read it with references in place (test_run_configurati
 """
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import text
 
 from api.db.models import OrganizationModel, UserModel
 from api.enums import CallType, WorkflowRunMode
-from api.services.configuration.ai_model_configuration import (
-    get_effective_ai_model_configuration_for_workflow,
+from api.services.configuration.cascade import (
+    PASSTHROUGH_KEYS,
+    run_config_with_credentials,
 )
-from api.services.configuration.cascade import run_config_with_credentials
 from api.services.configuration.credential_refs import (
     REDACTED,
+    CredentialRedacted,
     CredentialRefUnresolved,
     CredentialValueRefused,
     credential_ref,
@@ -170,6 +172,94 @@ def test_an_unresolvable_reference_fails_closed_in_b0_28_shape(
     assert CANARY not in str(error)
 
 
+def _run_after_save(saved: dict, definition_id: int = 42) -> SimpleNamespace:
+    """A run made from a draft that held every secret; the draft row now holds *saved*."""
+    document = _secrets_document()
+    return SimpleNamespace(
+        id=9,
+        definition_id=definition_id,
+        effective_configurations=to_credential_refs(document, document, 42),
+        definition=SimpleNamespace(workflow_configurations=saved),
+    )
+
+
+@pytest.mark.parametrize("definition_id", [42, 43], ids=["leaf_gone", "other_row"])
+def test_a_retired_model_key_the_save_dropped_does_not_break_the_run(definition_id):
+    """A save drops the retired keys from the draft in place, and nothing reads them: their references are left out."""
+    document = _secrets_document()
+    saved = {
+        key: value
+        for key, value in document.items()
+        if key not in ("model_overrides", "model_configuration_v2_override")
+    }
+    run = _run_after_save(saved, definition_id)
+    if definition_id != 42:  # only the retired references name another row
+        for key in saved:
+            run.effective_configurations[key] = document[key]
+
+    resolved = run_config_with_credentials(run)
+
+    assert {key: resolved[key] for key in saved} == saved
+    assert "credential_ref" not in json.dumps(resolved)
+    assert resolved["model_overrides"]["llm"] == {"provider": "openai"}
+
+
+@pytest.mark.parametrize("gone", ["voicemail_detection", "service_tuning"])
+def test_a_live_secret_the_definition_lost_still_fails_closed(gone):
+    run = _run_after_save({**_secrets_document(), gone: {}})
+
+    with pytest.raises(CredentialRefUnresolved) as raised:
+        run_config_with_credentials(run)
+
+    assert f"effective_configurations:{gone}." in raised.value.where
+
+
+def _run_redacting(*roots: str) -> SimpleNamespace:
+    """A historic run whose definition no longer held the secrets under *roots* when references replaced values."""
+    document = _secrets_document()
+    held = {key: value for key, value in document.items() if key not in roots}
+    return SimpleNamespace(
+        id=9,
+        definition_id=42,
+        effective_configurations=to_credential_refs(document, held, 42),
+        definition=SimpleNamespace(workflow_configurations=held),
+    )
+
+
+def test_a_redacted_leaf_of_a_retired_model_key_does_not_break_the_run():
+    run = _run_redacting("model_overrides", "model_configuration_v2_override")
+    assert run.effective_configurations["model_overrides"]["llm"]["api_key"] == REDACTED
+
+    resolved = run_config_with_credentials(run)
+
+    assert REDACTED not in json.dumps(resolved)
+    assert resolved["model_overrides"]["llm"] == {"provider": "openai"}
+    assert resolved["model_configuration_v2_override"]["byok"] == {
+        "stt": {},
+        "fallbacks": [{"provider": "a"}],
+    }
+    live = _secrets_document()
+    for key in ("voicemail_detection", "service_tuning"):
+        assert resolved[key] == live[key]
+
+
+@pytest.mark.parametrize("live", ["voicemail_detection", "service_tuning"])
+def test_a_redacted_live_secret_still_fails_closed(live):
+    with pytest.raises(CredentialRedacted) as raised:
+        run_config_with_credentials(_run_redacting("model_overrides", live))
+
+    assert f"effective_configurations:{live}." in raised.value.where
+
+
+def test_only_the_retired_model_keys_hold_a_secret_the_cascade_passes_through():
+    """The guard of what may go missing: a live secret registered under a passed-through key would vanish silently."""
+    roots = {path[0] for path in WORKFLOW_CONFIGURATION_SECRET_PATHS}
+    assert roots & PASSTHROUGH_KEYS == {
+        "model_overrides",
+        "model_configuration_v2_override",
+    }
+
+
 def test_markers_are_recognised_and_values_are_not():
     assert is_credential_marker(REDACTED) and is_credential_marker(credential_ref(5))
     assert not is_credential_marker("<credential_ref:workflow_definitions:x>")
@@ -261,11 +351,10 @@ async def test_a_new_run_stores_references_and_every_reader_resolves_them(
     ):
         resolved = run_config_with_credentials(loaded)
         assert resolved["voicemail_detection"]["api_key"] == f"{CANARY}-vm"
-        # ai_model_configuration.py:85-106 compiles the frozen v2 override with its key.
-        effective = await get_effective_ai_model_configuration_for_workflow(
-            organization_id=org.id, workflow_configurations=resolved
+        # No code reads the retired v2 override any more; the rows that keep it still resolve it.
+        assert resolved["model_configuration_v2_override"] == _v2_override(
+            f"{CANARY}-v2"
         )
-        assert effective.llm.api_key == f"{CANARY}-v2"
 
 
 async def test_the_store_refuses_a_credential_value_in_a_run_row(db_session, org_user):
@@ -305,7 +394,6 @@ async def test_a_reference_whose_definition_lost_the_value_fails_closed(
 
 
 async def test_run_creation_refuses_a_snapshot_that_holds_a_value(monkeypatch):
-    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from api.services.workflow import run_creation

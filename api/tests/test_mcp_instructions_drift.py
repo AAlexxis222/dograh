@@ -1,7 +1,7 @@
-"""Drift guards between the static MCP guide and the live tool surface.
+"""Drift guards between authoring bootstraps and the live tool surfaces.
 
-`api/mcp_server/instructions.py` is free text baked into the client
-system prompt. It is *not* the authoritative description of the tools —
+`api/mcp_server/instructions.py` supplies guidance for MCP hosts to consume.
+It is *not* the authoritative description of the tools —
 names, signatures, and per-tool error codes reach the model dynamically
 via `tools/list`, derived from each tool's own function signature and
 docstring. These tests fail on the two classic drift modes:
@@ -28,7 +28,18 @@ from api.mcp_server.server import mcp
 from api.mcp_server.tools import create_workflow as create_workflow_module
 from api.mcp_server.tools import save_workflow as save_workflow_module
 from api.mcp_server.tools import tool_creation as tool_creation_module
+from api.mcp_server.tools import tool_edit as tool_edit_module
 from api.services import tool_management as tool_management_module
+from api.services.workflow.authoring import authoring_stage
+from api.services.workflow.authoring.contracts import AuthoringStage
+from api.services.workflow.builder import BUILDER_TOOLS
+from api.services.workflow.builder_runtime.agent import (
+    ALLOWED_TOOLS,
+    ITERATION_MCP_TOOLS,
+    STAGE_MCP_TOOLS,
+    builder_instructions,
+    local_tools,
+)
 
 # Every registered MCP tool name starts with one of these verbs. A
 # backticked snake_case token in the guide whose leading word is a verb is
@@ -49,6 +60,10 @@ _TOOL_VERB_PREFIXES = frozenset(
         "add",
         "remove",
         "set",
+        "ask",
+        "propose",
+        "submit",
+        "request",
     }
 )
 
@@ -86,6 +101,16 @@ _SERVICE_ERROR_SOURCES: dict[str, tuple[object, frozenset[str]]] = {
         frozenset(
             {
                 "create_tool_for_user",
+                "validate_tool_references",
+                "_refuse_urls_outside_credential_origin",
+            }
+        ),
+    ),
+    "update_tool": (
+        tool_management_module,
+        frozenset(
+            {
+                "update_tool_for_user",
                 "validate_tool_references",
                 "_refuse_urls_outside_credential_origin",
             }
@@ -153,6 +178,11 @@ def _service_error_codes(tool_name: str) -> set[str]:
 async def test_guide_only_references_registered_tools():
     registered = {tool.name for tool in await mcp.list_tools()}
     referenced = _referenced_tool_names(instructions_module.DOGRAH_MCP_INSTRUCTIONS)
+    for stage in AuthoringStage:
+        referenced |= _referenced_tool_names(authoring_stage(stage)["instructions"])
+        referenced |= _referenced_tool_names(
+            authoring_stage(stage, iteration=True)["instructions"]
+        )
 
     assert referenced, "no tool references extracted — the regex likely broke"
     unknown = sorted(referenced - registered)
@@ -164,12 +194,32 @@ async def test_guide_only_references_registered_tools():
 
 
 @pytest.mark.asyncio
+async def test_builder_guide_only_references_available_tools():
+    registered = {tool.name for tool in await mcp.list_tools()}
+    relayed = ALLOWED_TOOLS - {"preview_workflow", "test_workflow_scenario"}
+    assert relayed <= registered & BUILDER_TOOLS
+    for stage, stage_tools in STAGE_MCP_TOOLS.items():
+        for iteration in (False, True):
+            available = stage_tools | {
+                tool.name for tool in local_tools(stage, iteration=iteration)
+            }
+            if iteration and stage in ("build", "review"):
+                available |= ITERATION_MCP_TOOLS
+            referenced = _referenced_tool_names(
+                builder_instructions(stage, iteration=iteration)
+            )
+            assert referenced
+            assert not referenced - available, (stage, referenced - available)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "tool_name, module",
     [
         ("save_workflow", save_workflow_module),
         ("create_workflow", create_workflow_module),
         ("create_tool", tool_creation_module),
+        ("update_tool", tool_edit_module),
     ],
 )
 async def test_tool_documents_every_error_code_it_returns(tool_name, module):

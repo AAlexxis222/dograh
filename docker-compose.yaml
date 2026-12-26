@@ -271,6 +271,9 @@ services:
       POSTHOG_API_KEY: "${POSTHOG_API_KEY:-}"
       POSTHOG_HOST: "${POSTHOG_HOST:-https://us.i.posthog.com}"
 
+      # Dograh's chat agent builder (/workflow/builder). Off unless set to "true".
+      ENABLE_WORKFLOW_BUILDER: "${ENABLE_WORKFLOW_BUILDER:-false}"
+
     ports:
       - "8000:8000"
     depends_on:
@@ -309,6 +312,9 @@ services:
       # Posthog
       POSTHOG_KEY: "${POSTHOG_KEY:-}"
       POSTHOG_HOST: "${POSTHOG_HOST:-https://us.posthog.com}"
+
+      # Dograh's chat agent builder (/workflow/builder). Off unless set to "true".
+      ENABLE_WORKFLOW_BUILDER: "${ENABLE_WORKFLOW_BUILDER:-false}"
     ports:
       - "3010:3010"
     depends_on:

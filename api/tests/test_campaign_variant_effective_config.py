@@ -102,6 +102,8 @@ async def test_dispatch_call_freezes_the_variant_definitions_configuration(
         ),
     )
     monkeypatch.setattr(dispatcher, "_finish_interrupted_dispatch", AsyncMock())
+    # The campaign below is not stored; the dispatcher reads its state before dialing.
+    monkeypatch.setattr(dispatcher, "_ensure_campaign_running", AsyncMock())
     campaign = SimpleNamespace(
         id=1,
         organization_id=ctx.org.id,

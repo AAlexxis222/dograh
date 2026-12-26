@@ -4,7 +4,7 @@ Realtime is the one part of the plan without a pipecat ``Settings`` mapping
 for the session: each branch builds provider pydantic objects
 (``SessionProperties``, ``AudioInput``, ``Reasoning``, Ultravox
 ``OneShotInputParams``), so every knob is mapped onto an explicit destination
-declared in ``service_factory.REALTIME_FIELDS``. Turn-detection knobs are
+declared in ``service_plans.REALTIME_FIELDS``. Turn-detection knobs are
 absent on purpose — they belong to the turn PR.
 
 The service classes are patched (not the Settings classes), so what these
@@ -19,11 +19,12 @@ from fastapi import HTTPException
 from loguru import logger
 from pipecat.services.settings import NOT_GIVEN
 
+from api.services.configuration.registry import OpenAISTTConfiguration
 from api.services.pipecat.service_factory import (
-    REALTIME_FIELDS,
     create_realtime_llm_service,
     create_stt_service,
 )
+from api.services.pipecat.service_plans import REALTIME_FIELDS
 from api.services.pipecat.service_tuning_specs import SPECS
 from api.services.security.egress_guard import EgressTarget
 from api.tests.service_tuning._transport import audio_config, user_config_stt
@@ -163,7 +164,7 @@ def test_ultravox_extra_reaches_call_creation_params():
         patch("api.services.pipecat.service_factory.DograhUltravoxRealtimeLLMService"),
     ):
         create_realtime_llm_service(
-            _rt("ultravox_realtime", model="fixie-ai/ultravox"),
+            _rt("ultravox_realtime", model="fixie-ai/ultravox", temperature=0.3),
             audio_config(),
             tuning={
                 "realtime": {
@@ -202,6 +203,34 @@ def test_openai_stt_realtime_api_option_switches_service():
     assert cls.call_args.kwargs["turn_detection"] is False
 
 
+def test_gpt_live_names_each_openai_realtime_knob_it_drops():
+    # gpt-live-1 is another protocol behind the same provider, so the save
+    # cannot refuse a knob it does not have.
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="WARNING", format="{message}")
+    try:
+        with patch(
+            "api.services.pipecat.realtime.openai_live.DograhOpenAILiveLLMService"
+        ):
+            create_realtime_llm_service(
+                _rt("openai_realtime", "gpt-live-1", backend_model="gpt-5.4-mini"),
+                audio_config(),
+                tuning={
+                    "realtime": {
+                        "openai_realtime": {
+                            "settings": {"noise_reduction": "near_field", "speed": 1.2}
+                        }
+                    }
+                },
+            )
+    finally:
+        logger.remove(sink)
+    for knob in ("noise_reduction", "speed"):
+        path = f"realtime.openai_realtime.settings.{knob}"
+        assert [line for line in lines if path in line and "gpt-live-1" in line], knob
+    assert len(lines) == 2
+
+
 def test_azure_realtime_shares_the_openai_session_knobs():
     tuning = {
         "realtime": {
@@ -231,7 +260,7 @@ def test_ultravox_temperature_and_max_duration_reach_the_params():
         patch("api.services.pipecat.service_factory.DograhUltravoxRealtimeLLMService"),
     ):
         create_realtime_llm_service(
-            _rt("ultravox_realtime", model="fixie-ai/ultravox"),
+            _rt("ultravox_realtime", model="fixie-ai/ultravox", temperature=0.3),
             audio_config(),
             tuning={
                 "realtime": {
@@ -378,6 +407,19 @@ def test_openai_segmented_stt_sends_the_configured_language():
     # The service seeds ``Language.EN`` (openai/stt.py:120), so without this a
     # Spanish call was transcribed as English.
     assert _openai_segmented_stt("es").language == "es"
+
+
+@pytest.mark.parametrize("api", ["segments", "realtime"])
+def test_openai_stt_transcribes_in_the_language_of_a_saved_configuration(api):
+    # The tests above hand the factory a stand-in; the saved model is what
+    # decides whether a language set in the form exists at all.
+    config = OpenAISTTConfiguration(api_key="test-key", language="pt")
+    service = create_stt_service(
+        SimpleNamespace(stt=config),
+        audio_config(),
+        tuning={"stt": {"openai": {"options": {"api": api}}}},
+    )
+    assert service._settings.language == "pt"
 
 
 def test_control_openai_segmented_stt_without_language_is_unchanged():

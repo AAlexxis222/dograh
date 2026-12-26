@@ -1,16 +1,19 @@
 import secrets
 from typing import Annotated
 
-from fastapi import APIRouter, Header, HTTPException, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 from loguru import logger
 from pydantic import BaseModel
 
+from api import constants
 from api.routes.agent_stream import router as agent_stream_router
 from api.routes.auth import router as auth_router
 from api.routes.campaign import router as campaign_router
 from api.routes.credentials import router as credentials_router
+from api.routes.dograh_account_connect import router as dograh_account_connect_router
 from api.routes.folder import router as folder_router
 from api.routes.knowledge_base import router as knowledge_base_router
+from api.routes.model_connections import router as model_connections_router
 from api.routes.node_types import router as node_types_router
 from api.routes.organization import router as organization_router
 from api.routes.organization_usage import router as organization_usage_router
@@ -29,6 +32,7 @@ from api.routes.turn_credentials import router as turn_credentials_router
 from api.routes.user import router as user_router
 from api.routes.webrtc_signaling import router as webrtc_signaling_router
 from api.routes.workflow import router as workflow_router
+from api.routes.workflow_builder import router as workflow_builder_router
 from api.routes.workflow_embed import router as workflow_embed_router
 from api.routes.workflow_recording import router as workflow_recording_router
 from api.routes.workflow_text_chat import router as workflow_text_chat_router
@@ -40,8 +44,22 @@ router = APIRouter(
     responses={404: {"description": "Not found"}},
 )
 
+
+def _require_workflow_builder() -> None:
+    """Answers 404 on every builder route while the builder is off.
+
+    The router stays included so its routes remain in the OpenAPI schema the UI
+    client is generated from, and the switch is read on each request.
+    """
+    if not constants.ENABLE_WORKFLOW_BUILDER:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+
 router.include_router(telephony_router)
 router.include_router(superuser_router)
+router.include_router(
+    workflow_builder_router, dependencies=[Depends(_require_workflow_builder)]
+)
 router.include_router(workflow_router)
 router.include_router(workflow_text_chat_router)
 router.include_router(user_router)
@@ -49,8 +67,10 @@ router.include_router(campaign_router)
 router.include_router(credentials_router)
 router.include_router(tool_router)
 router.include_router(organization_router)
+router.include_router(model_connections_router)
 router.include_router(s3_router)
 router.include_router(service_keys_router)
+router.include_router(dograh_account_connect_router)
 router.include_router(organization_usage_router)
 router.include_router(reports_router)
 router.include_router(webrtc_signaling_router)

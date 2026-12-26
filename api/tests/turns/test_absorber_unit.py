@@ -69,11 +69,12 @@ class Driver(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
-async def run_steps(steps, *, wait_ms=0, hold_ms=1500):
+async def run_steps(steps, *, wait_ms=0, hold_ms=1500, stt=None):
     """``steps``: ("down", frame) = from the STT side; ("up", frame) = the aggregator's
-    upstream broadcast; (seconds, None) = sleep."""
+    upstream broadcast; ("stt", emit) = ``emit(stt)``, with ``stt`` a ``FluxStub`` in the
+    STT's place; (seconds, None) = sleep."""
     driver, absorber, rec = (
-        Driver(),
+        stt or Driver(),
         TurnSignalAbsorberProcessor(wait_ms=wait_ms, hold_ms=hold_ms),
         Recorder(),
     )
@@ -86,6 +87,8 @@ async def run_steps(steps, *, wait_ms=0, hold_ms=1500):
                 await driver.push_frame(frame)
             elif target == "up":
                 await rec.push_frame(frame, FrameDirection.UPSTREAM)
+            elif target == "stt":
+                await frame(driver)
             else:
                 await asyncio.sleep(target)
             await asyncio.sleep(0.02)

@@ -26,6 +26,7 @@ from pipecat.transports.base_transport import TransportParams
 from api.enums import WorkflowRunMode, WorkflowRunState
 from api.services.observability import active_calls
 from api.services.pipecat.audio_config import create_audio_config
+from api.services.pipecat.pre_call_fetch import PreCallFetchResult
 from api.services.pipecat.run_pipeline import _run_pipeline
 from api.services.pipecat.worker_runner import wait_for_pipeline_worker_started
 from api.tests.integrations._run_pipeline_helpers import (
@@ -313,7 +314,10 @@ async def test_run_pipeline_reads_configuration_from_frozen_snapshot(
         await asyncio.wait_for(run_task, timeout=5.0)
 
     assert engine_cls.call_args.kwargs["context_compaction_enabled"] is False
-    supervisor_cls.assert_not_called()
+    # The supervisor also runs the opening, so it is built with detection off too;
+    # the draft turns detection on.
+    supervisor_cls.assert_called_once()
+    assert supervisor_cls.call_args.args[0].enabled is False
     assert (
         engines[0].call_monitor.max_call_duration_seconds
         == ORGANIZATION_MAX_CALL_DURATION
@@ -349,7 +353,7 @@ async def test_run_pipeline_pre_call_fetch_log_keeps_only_the_origin(
     pre_call_fetch_run_setup,
 ):
     workflow_run, user, workflow = pre_call_fetch_run_setup
-    fetch = AsyncMock(return_value={})
+    fetch = AsyncMock(return_value=PreCallFetchResult(outcome="completed"))
     transport = MockTransport(
         TransportParams(
             audio_in_enabled=True,
@@ -362,7 +366,9 @@ async def test_run_pipeline_pre_call_fetch_log_keeps_only_the_origin(
     try:
         with (
             patch_run_pipeline_externals([]),
-            patch("api.services.pipecat.run_pipeline.execute_pre_call_fetch", fetch),
+            patch(
+                "api.services.pipecat.run_pipeline.execute_pre_call_fetch_result", fetch
+            ),
             patch(
                 "api.services.pipecat.run_pipeline.InMemoryLogsBuffer",
                 side_effect=_StopAfterPreCallFetch,

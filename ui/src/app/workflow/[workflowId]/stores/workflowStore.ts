@@ -4,7 +4,8 @@ import { create } from 'zustand';
 
 import { WorkflowError } from '@/client/types.gen';
 import { FlowEdge, FlowNode } from '@/components/flow/types';
-import { WorkflowConfigurationState } from '@/types/workflow-configurations';
+
+import { canvasAfterSave } from '../utils/savedCanvas';
 
 interface HistoryState {
   nodes: FlowNode[];
@@ -15,6 +16,8 @@ interface HistoryState {
 interface WorkflowState {
   // Workflow identification
   workflowId: number | null;
+  /** The saved version on screen; null for the one being edited. */
+  versionId: number | null;
   workflowName: string;
 
   // Flow state
@@ -34,9 +37,6 @@ interface WorkflowState {
 
   // Configuration
   templateContextVariables: Record<string, string>;
-  // Layered configuration (effective/own/base) with its own lifecycle:
-  // loaded and refreshed by useWorkflowState, never by initializeWorkflow.
-  configurationState: WorkflowConfigurationState | null;
 
   // ReactFlow instance reference
   rfInstance: ReactFlowInstance<FlowNode, FlowEdge> | null;
@@ -49,7 +49,8 @@ interface WorkflowActions {
     workflowName: string,
     nodes: FlowNode[],
     edges: FlowEdge[],
-    templateContextVariables?: Record<string, string>
+    templateContextVariables?: Record<string, string>,
+    versionId?: number | null
   ) => void;
 
   // History management
@@ -65,6 +66,12 @@ interface WorkflowActions {
   updateNode: (nodeId: string, updates: Partial<FlowNode>) => void;
   deleteNode: (nodeId: string) => void;
 
+  /** The answer to a save of `sent`: the server's canvas, except what was edited since. */
+  applySavedCanvas: (
+    sent: { nodes: FlowNode[]; edges: FlowEdge[] },
+    saved?: { nodes?: FlowNode[]; edges?: FlowEdge[] }
+  ) => void;
+
   // Edge operations
   setEdges: (edges: FlowEdge[], changes?: EdgeChange<FlowEdge>[]) => void;
   addEdge: (edge: FlowEdge) => void;
@@ -73,8 +80,13 @@ interface WorkflowActions {
 
   // Workflow metadata
   setWorkflowName: (name: string) => void;
+  /** The name the server now has; nothing to save, and nothing to do if another workflow is open. */
+  applySavedName: (workflowId: number, name: string) => void;
+  // How the agent was first created (builder|template|blank|unknown), for
+  // analytics attribution on manual node edits/deletes. Not history-tracked.
+  createdVia: string | null;
+  setCreatedVia: (value: string | null) => void;
   setTemplateContextVariables: (variables: Record<string, string>) => void;
-  setConfigurationState: (state: WorkflowConfigurationState | null) => void;
 
   // UI state
   setIsDirty: (isDirty: boolean) => void;
@@ -125,7 +137,9 @@ const commitHistory = (
 export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   // Initial state
   workflowId: null,
+  versionId: null,
   workflowName: '',
+  createdVia: null,
   nodes: [],
   edges: [],
   history: [],
@@ -134,14 +148,14 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   isAddNodePanelOpen: false,
   workflowValidationErrors: [],
   templateContextVariables: {},
-  configurationState: null,
   rfInstance: null,
 
   // Actions
-  initializeWorkflow: (workflowId, workflowName, nodes, edges, templateContextVariables = {}) => {
+  initializeWorkflow: (workflowId, workflowName, nodes, edges, templateContextVariables = {}, versionId = null) => {
     const initialHistory: HistoryState = { nodes, edges, workflowName };
     set({
       workflowId,
+      versionId,
       workflowName,
       nodes,
       edges,
@@ -279,6 +293,8 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     });
   },
 
+  applySavedCanvas: (sent, saved) => set((state) => canvasAfterSave(state, sent, saved)),
+
   setEdges: (edges, changes) => {
     // Determine whether to push to history and set isDirty based on change types
     if (changes && changes.length > 0) {
@@ -354,12 +370,16 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     );
   },
 
-  setTemplateContextVariables: (templateContextVariables) => {
-    set({ templateContextVariables });
+  applySavedName: (workflowId, workflowName) => {
+    if (get().workflowId !== workflowId) return;
+    // Undo restores the name of a history entry; the old one would revert the rename.
+    set((state) => ({ workflowName, history: state.history.map((entry) => ({ ...entry, workflowName })) }));
   },
 
-  setConfigurationState: (configurationState) => {
-    set({ configurationState });
+  setCreatedVia: (createdVia) => set({ createdVia }),
+
+  setTemplateContextVariables: (templateContextVariables) => {
+    set({ templateContextVariables });
   },
 
   setIsDirty: (isDirty) => {
@@ -415,6 +435,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   clearStore: () => {
     set({
       workflowId: null,
+      versionId: null,
       workflowName: '',
       nodes: [],
       edges: [],
@@ -424,11 +445,20 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       isAddNodePanelOpen: false,
       workflowValidationErrors: [],
       templateContextVariables: {},
-      configurationState: null,
       rfInstance: null,
     });
   },
 }));
+
+/**
+ * Whether the store still holds this version of this workflow (null: the one being
+ * edited). An answer that arrives after its editor was left must not write: by then
+ * the store belongs to another workflow, or to another version of the same one.
+ */
+export const isWorkflowOpen = (workflowId: number, versionId: number | null) => {
+  const open = useWorkflowStore.getState();
+  return open.workflowId === workflowId && open.versionId === versionId;
+};
 
 // Selectors for common use cases
 export const useWorkflowNodes = () => useWorkflowStore((state) => state.nodes);

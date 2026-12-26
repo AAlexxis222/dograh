@@ -6,10 +6,12 @@ sets it. The effort matrix (``openai_efforts``) declares every impact knob per
 today so the refactor exposes the behaviour instead of changing it.
 """
 
+import re
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
+from loguru import logger
 from openai import NOT_GIVEN
 from openai.types.responses import (
     ResponseFunctionToolCall,
@@ -18,16 +20,31 @@ from openai.types.responses import (
     ResponseTextDeltaEvent,
 )
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     FunctionCallsFromLLMInfoFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.llm_service import LLMService
+from pipecat.services.openai.responses.llm import (
+    OpenAIResponsesHttpLLMService,
+    OpenAIResponsesReasoningConfig,
+)
 
 from api.errors.knob_refusal import KnobRefusal
-from api.services.pipecat.openai_efforts import wire_params
+from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
+from api.services.configuration.temperature import resolve_temperature
+from api.services.pipecat.openai_efforts import (
+    _ROWS,
+    row_for,
+    takes_temperature,
+    wire_params,
+)
 from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
-from api.services.pipecat.service_factory import create_llm_service_from_provider
+from api.services.pipecat.service_factory import (
+    create_llm_service,
+    create_llm_service_from_provider,
+)
 from api.tests.service_tuning._transport import (
     chat_payload,
     one_responses_turn,
@@ -36,6 +53,7 @@ from api.tests.service_tuning._transport import (
 
 _IMPACT_KNOBS = ("temperature", "reasoning_effort", "verbosity")
 _GPT5_TODAY = {"reasoning_effort": "minimal", "verbosity": "low"}
+_GPT5_POINT_CHAT = {"reasoning_effort": "none", "verbosity": "low"}
 _AZURE = {"endpoint": "https://example.openai.azure.com"}
 
 
@@ -55,9 +73,9 @@ TODAY_CHAT = [
     ("openai", "gpt-5", {}, _GPT5_TODAY),
     ("openai", "gpt-5-mini", {}, _GPT5_TODAY),
     ("openai", "gpt-5-nano", {}, _GPT5_TODAY),
-    ("openai", "gpt-5.1", {}, _GPT5_TODAY),
-    ("openai", "gpt-5.4-mini", {}, _GPT5_TODAY),
-    ("openai", "gpt-5.6-luna", {}, _GPT5_TODAY),
+    ("openai", "gpt-5.1", {}, _GPT5_POINT_CHAT),
+    ("openai", "gpt-5.4-mini", {}, _GPT5_POINT_CHAT),
+    ("openai", "gpt-5.6-luna", {}, _GPT5_POINT_CHAT),
     ("openai", "gpt-5-chat-latest", {}, {"temperature": 0.1}),
     ("atlascloud", "gpt-5-mini", {}, _GPT5_TODAY),
     ("openrouter", "openai/gpt-5-mini", {}, {}),
@@ -130,9 +148,8 @@ def test_none_is_rejected_where_the_model_forbids_it():
 
 
 def test_temperature_only_with_effort_none():
-    assert "temperature" not in wire_params(
-        model="gpt-6-luna", requested_effort="medium", api="responses"
-    )
+    assert takes_temperature("gpt-6-luna", "none")
+    assert not takes_temperature("gpt-6-luna", "medium")
 
 
 def test_gpt5_chat_keeps_todays_behaviour():  # VOZ-AC-B1-47 «exponer ≠ cambiar»
@@ -179,13 +196,10 @@ def test_minimal_and_max_live_only_where_the_docs_put_them(model, effort):
     }
 
 
-def test_effort_none_carries_todays_temperature():
+def test_a_requested_none_travels_as_the_only_matrix_param():
     assert wire_params(
         model="gpt-6-luna", requested_effort="none", api="responses"
-    ) == {
-        "reasoning": {"effort": "none"},
-        "temperature": 0.1,
-    }
+    ) == {"reasoning": {"effort": "none"}}
 
 
 def test_a_model_outside_the_matrix_cannot_use_responses():
@@ -219,6 +233,296 @@ def test_chat_completions_declares_what_was_implicit(provider, model, tuning, ex
         provider=provider, model=model, api_key="k", tuning=tuning
     )
     assert _impact_knobs(chat_payload(llm)) == expected
+
+
+# --- wires that send no reasoning_effort: the API's own default decides -------
+# OpenRouter, Azure and Dograh never carry the effort, so gpt-5.5 and 5.6 run at
+# their documented default (medium) there and reject a temperature on every turn.
+NO_EFFORT_WIRES = [
+    ("openrouter", "openai/", {}),
+    ("azure", "", _AZURE),
+    ("dograh", "", {}),
+]
+
+
+# The pro and codex variants never default to none, whatever their release.
+REASONS_BY_DEFAULT = [
+    "gpt-5.5",
+    "gpt-5.6",
+    "gpt-5.6-luna",
+    "gpt-5.4-pro",
+    "gpt-5.1-codex",
+]
+
+
+@pytest.mark.parametrize("model", REASONS_BY_DEFAULT)
+@pytest.mark.parametrize("provider, prefix, kwargs", NO_EFFORT_WIRES)
+def test_a_configured_temperature_stays_off_a_wire_that_sends_no_effort(
+    provider, prefix, kwargs, model
+):
+    llm = create_llm_service_from_provider(
+        provider=provider,
+        model=prefix + model,
+        api_key="k",
+        temperature=0.4,
+        **kwargs,
+    )
+    assert _impact_knobs(chat_payload(llm)) == {}
+
+
+@pytest.mark.parametrize("model", REASONS_BY_DEFAULT)
+@pytest.mark.parametrize("provider, prefix, kwargs", NO_EFFORT_WIRES)
+def test_a_tuned_temperature_is_refused_by_name_on_a_wire_that_sends_no_effort(
+    provider, prefix, kwargs, model
+):
+    with pytest.raises(HTTPException) as info:
+        create_llm_service_from_provider(
+            provider=provider,
+            model=prefix + model,
+            api_key="k",
+            tuning={"llm": {"_all": {"settings": {"temperature": 0.3}}}},
+            **kwargs,
+        )
+    assert info.value.status_code == 400
+    assert prefix + model in info.value.detail
+
+
+@pytest.mark.parametrize("model", ["gpt-5.1", "gpt-5.2", "gpt-5.4", "gpt-5.4-mini"])
+@pytest.mark.parametrize("provider, prefix, kwargs", NO_EFFORT_WIRES)
+def test_a_tuned_temperature_travels_where_the_api_defaults_to_none(
+    provider, prefix, kwargs, model
+):
+    llm = create_llm_service_from_provider(
+        provider=provider,
+        model=prefix + model,
+        api_key="k",
+        tuning={"llm": {"_all": {"settings": {"temperature": 0.3}}}},
+        **kwargs,
+    )
+    assert _impact_knobs(chat_payload(llm)) == {"temperature": 0.3}
+
+
+# --- the numbered chat variants do not reason, as gpt-5-chat does not --------
+NUMBERED_CHAT = ["gpt-5.1-chat-latest", "gpt-5.3-chat-latest"]
+
+
+@pytest.mark.parametrize("model", NUMBERED_CHAT)
+def test_a_numbered_chat_variant_carries_no_reasoning_extras_over_chat(model):
+    llm = create_llm_service_from_provider(provider="openai", model=model, api_key="k")
+    assert _impact_knobs(chat_payload(llm)) == {}
+
+
+@pytest.mark.parametrize("model", NUMBERED_CHAT)
+async def test_a_numbered_chat_variant_carries_no_reasoning_over_responses(model):
+    tuning = responses_tuning()
+    tuning["llm"]["openai"]["settings"] = {"temperature": 0.3}
+    llm = create_llm_service_from_provider(
+        provider="openai", model=model, api_key="k", tuning=tuning
+    )
+    sent = await one_responses_turn(llm)
+    assert "reasoning" not in sent and "include" not in sent
+    assert sent["temperature"] == 0.3
+
+
+@pytest.mark.parametrize(
+    "provider, prefix, kwargs",
+    [*NO_EFFORT_WIRES, ("openai", "", {}), ("atlascloud", "", {})],
+)
+def test_a_numbered_chat_variant_keeps_the_translated_cap(provider, prefix, kwargs):
+    llm = create_llm_service_from_provider(
+        provider=provider,
+        model=f"{prefix}gpt-5.1-chat-latest",
+        api_key="k",
+        tuning={"llm": {"_all": {"settings": {"max_tokens": 400}}}},
+        **kwargs,
+    )
+    payload = chat_payload(llm)
+    assert payload["max_tokens"] is NOT_GIVEN
+    assert payload["max_completion_tokens"] == 400
+
+
+# --- an explicit effort next to the workflow's tools over chat ----------------
+
+
+def _build_warnings(model, **options):
+    records = []
+    sink = logger.add(lambda m: records.append(m.record["message"]), level="WARNING")
+    try:
+        llm = create_llm_service_from_provider(
+            provider="openai",
+            model=model,
+            api_key="k",
+            tuning={"llm": {"openai": {"options": options}}},
+        )
+    finally:
+        logger.remove(sink)
+    return llm, [r for r in records if "service_tuning" in r]
+
+
+@pytest.mark.parametrize(
+    "model", ["gpt-5.1", "gpt-5.4-mini", "gpt-5.5", "gpt-5.6-luna"]
+)
+def test_an_effort_next_to_tools_over_chat_starts_with_one_warning(model):
+    llm, warnings = _build_warnings(model, reasoning={"effort": "low"})
+    assert _impact_knobs(chat_payload(llm)) == {
+        "reasoning_effort": "low",
+        "verbosity": "low",
+    }
+    assert len(warnings) == 1
+    assert model in warnings[0] and "'low'" in warnings[0] and "tools" in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "model, options",
+    [
+        ("gpt-5.4-mini", {"reasoning": {"effort": "none"}}),
+        ("gpt-5.4-mini", {"verbosity": "high"}),
+        ("gpt-5.4-mini", {"api": "responses", "reasoning": {"effort": "low"}}),
+        ("gpt-5-mini", {"reasoning": {"effort": "low"}}),
+    ],
+)
+def test_no_warning_where_the_tools_limit_does_not_apply(model, options):
+    assert _build_warnings(model, **options)[1] == []
+
+
+def _untuned_build(provider, model, fallback=None, **role):
+    """An LLM nobody tuned, and the warnings of its build."""
+    document = {"llm": {"provider": provider, "model": model, "api_key": "k"}}
+    if fallback:
+        target = {**document["llm"], "model": fallback}
+        rules = [{"condition": {"type": "error"}, "target": target}]
+        document["llm_fallback"] = {"rules": rules}
+    config = EffectiveAIModelConfiguration.model_validate(document)
+    warnings = []
+    sink = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING")
+    try:
+        llm = create_llm_service(config, **role)
+    finally:
+        logger.remove(sink)
+    return llm, warnings
+
+
+@pytest.mark.parametrize(
+    "model", ["gpt-6-luna", "gpt-6-sol", "gpt-6-astra", "gpt-6.1-sol"]
+)
+def test_an_untuned_conversation_starts_with_one_warning_of_the_tools_limit(model):
+    llm, warnings = _untuned_build("openai", model, role="conversation")
+    assert _impact_knobs(chat_payload(llm)) == {"reasoning_effort": "medium"}
+    assert len(warnings) == 1
+    said = warnings[0]
+    assert model in said and "'medium'" in said and "takes no tools" in said
+    assert "llm.openai.options.api to responses" in said
+    assert ("to none" in said) is (model in ("gpt-6-luna", "gpt-6-sol"))
+
+
+def test_an_untuned_fallback_target_is_warned_of_by_its_own_name():
+    _, warnings = _untuned_build(
+        "openai", "gpt-4.1", fallback="gpt-6-luna", role="conversation"
+    )
+    assert len(warnings) == 1 and "gpt-6-luna" in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "provider, model, role",
+    [
+        *(
+            ("openai", model, {"role": "conversation"})
+            for model in (
+                *("gpt-4.1", "gpt-5-mini", "gpt-5.1", "gpt-5.4-mini", "gpt-5.5"),
+                *("gpt-5.6-luna", "gpt-5.1-codex", "gpt-5.1-chat-latest"),
+            )
+        ),
+        ("atlascloud", "gpt-6-astra", {"role": "conversation"}),
+        ("openrouter", "openai/gpt-6-luna", {"role": "conversation"}),
+        ("openai", "gpt-6-luna", {"role": "inference"}),
+        ("openai", "gpt-6-luna", {"role": "extraction"}),
+        ("openai", "gpt-6-luna", {"role": "voicemail"}),
+        # QA, previews and the final extraction name no role.
+        ("openai", "gpt-6-luna", {}),
+    ],
+)
+def test_no_other_untuned_build_warns_of_the_tools_limit(provider, model, role):
+    assert _untuned_build(provider, model, **role)[1] == []
+
+
+# --- one answer to "does this model take a temperature" ----------------------
+# The configuration's table drops the configured value and hides the field in the
+# UI; the matrix judges the tuned one. Every glob of the matrix is walked, so a
+# new row cannot leave the table behind.
+
+
+def _names_of(pattern):
+    span = re.search(r"\[(\d)-(\d)\]", pattern)
+    digits = range(int(span[1]), int(span[2]) + 1) if span else [""]
+    return [re.sub(r"\[.*\]", str(d), pattern).replace("*", "") for d in digits]
+
+
+MATRIX_MODELS = sorted(
+    {name for patterns, _ in _ROWS for p in patterns for name in _names_of(p)}
+    | {"gpt-4.1", "gpt-5-mini", "gpt-5-2025-08-07", "gpt-5.6-luna"}
+)
+
+
+def _table_takes_one(provider, model):
+    return resolve_temperature(provider, model, 0.3) is not None
+
+
+# The named exception: these take a temperature with effort none and a tuned one
+# is sent, but the configured one is left out, so an untouched agent keeps its
+# requests. Any other disagreement is a defect.
+CONFIGURED_ONE_LEFT_OUT = {
+    *("gpt-5.1", "gpt-5.1-chat", "gpt-5.1-codex", "gpt-5.1-pro"),
+    *("gpt-5.2", "gpt-5.2-chat", "gpt-5.2-codex", "gpt-5.2-pro"),
+    *("gpt-5.3", "gpt-5.3-chat", "gpt-5.3-codex", "gpt-5.3-pro"),
+    *("gpt-5.4", "gpt-5.4-chat", "gpt-5.4-codex", "gpt-5.4-pro", "gpt-5.4-mini"),
+    *("gpt-5.5", "gpt-5.5-chat"),
+    *("gpt-5.6", "gpt-5.6-chat", "gpt-5.6-luna"),
+}
+
+
+@pytest.mark.parametrize("provider", ["openai", "atlascloud"])
+def test_the_configuration_and_the_matrix_agree_where_the_effort_is_sent(provider):
+    # The effort is the run's choice there, so the model takes a temperature if
+    # it does with any effort it accepts.
+    def matrix_takes_one(model):
+        efforts = row_for(model).allowed or {None}
+        return any(takes_temperature(model, effort) for effort in efforts)
+
+    disagreements = {
+        model
+        for model in [*MATRIX_MODELS, "gpt-5.4-mini"]
+        if _table_takes_one(provider, model) != matrix_takes_one(model)
+    }
+    assert disagreements == CONFIGURED_ONE_LEFT_OUT
+
+
+@pytest.mark.parametrize("provider", ["openai", "atlascloud"])
+@pytest.mark.parametrize("model", ["gpt-5.1", "gpt-5.4-mini", "gpt-5.6-luna"])
+def test_only_a_tuned_temperature_travels_next_to_effort_none(provider, model):
+    def sent(tuning=None):
+        # 3 is above the provider's limit: a value left out is not validated.
+        llm = create_llm_service_from_provider(
+            provider=provider, model=model, api_key="k", temperature=3, tuning=tuning
+        )
+        return _impact_knobs(chat_payload(llm))
+
+    assert sent() == _GPT5_POINT_CHAT
+    assert sent({"llm": {"_all": {"settings": {"temperature": 0.3}}}}) == {
+        **_GPT5_POINT_CHAT,
+        "temperature": 0.3,
+    }
+
+
+# gpt-5.4-mini is left out: upstream's table drops its configured temperature on
+# these two on purpose (OpenRouter does not list the parameter for it).
+@pytest.mark.parametrize("model", MATRIX_MODELS)
+@pytest.mark.parametrize("provider, prefix", [("azure", ""), ("openrouter", "openai/")])
+def test_the_configuration_and_the_matrix_agree_where_no_effort_is_sent(
+    provider, prefix, model
+):
+    assert _table_takes_one(provider, prefix + model) == takes_temperature(
+        model, row_for(model).api_default
+    )
 
 
 # --- VOZ-AT-B1-14 on the wire: Responses through a fake transport ------------
@@ -465,23 +769,45 @@ def test_factory_names_the_out_of_range_effort():
     assert all(detail[k] for k in ("code", "where", "reason", "hint"))
 
 
+def _built_without_the_factory(model, **settings):
+    # The factory puts the effort in the settings; only this shows what the
+    # service declares by itself.
+    return DograhOpenAIResponsesLLMService(
+        api_key="k",
+        settings=DograhOpenAIResponsesLLMService.Settings(model=model, **settings),
+    )
+
+
 @pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6.1-sol"])
 async def test_unconfigured_reasoning_is_declared_not_disabled(model):
-    # Built without the factory: pipecat would send ``effort: "none"`` here
-    # (a 400 on gpt-6.1-sol); the subclass declares the matrix default.
-    llm = DograhOpenAIResponsesLLMService(
-        api_key="k", settings=DograhOpenAIResponsesLLMService.Settings(model=model)
+    # pipecat's own table would send "none" on luna and "low" on 6.1-sol.
+    sent = await one_responses_turn(_built_without_the_factory(model))
+    assert sent["reasoning"] == {"effort": "medium"}
+    assert sent["include"] == ["reasoning.encrypted_content"]
+
+
+# gpt-4.1 does not reason; o3 is outside the matrix but in pipecat's table.
+@pytest.mark.parametrize("model", ["gpt-4.1", "o3"])
+async def test_a_model_whose_row_has_no_effort_gets_no_reasoning(model):
+    sent = await one_responses_turn(_built_without_the_factory(model))
+    assert "reasoning" not in sent and "include" not in sent
+
+
+async def test_an_effort_set_by_hand_is_not_replaced_by_the_matrix():
+    llm = _built_without_the_factory(
+        "gpt-6-luna", reasoning=OpenAIResponsesReasoningConfig(effort="high")
     )
     sent = await one_responses_turn(llm)
-    assert sent["reasoning"] == {"effort": "medium"}
+    assert sent["reasoning"] == {"effort": "high"}
+    assert sent["include"] == ["reasoning.encrypted_content"]
 
 
-async def test_a_model_that_does_not_reason_gets_no_reasoning():
-    llm = DograhOpenAIResponsesLLMService(
-        api_key="k",
-        settings=DograhOpenAIResponsesLLMService.Settings(model="gpt-4.1"),
-    )
-    assert "reasoning" not in await one_responses_turn(llm)
+def test_pipecats_own_table_is_switched_off():
+    # Should pipecat rename the hook again, its table still must not decide.
+    params = {}
+    llm = _built_without_the_factory("gpt-6-luna")
+    OpenAIResponsesHttpLLMService._maybe_apply_thinking_default(llm, params)
+    assert params == {}
 
 
 # --- node-transition deferral, ported from the chat service ------------------
@@ -542,6 +868,79 @@ async def test_transition_without_speech_and_other_tools_run_at_once():
         await one_responses_turn(llm, [_text(" ... "), *_call("transition", "1")])
         await one_responses_turn(llm, [_text("Un momento."), *_call("lookup", "2")])
         assert _names(run) == [["transition"], ["lookup"]]
+
+
+def _bot(llm, *frames):
+    async def play():
+        for frame in frames:
+            await llm.process_frame(frame, FrameDirection.UPSTREAM)
+
+    return play
+
+
+def _played(llm):
+    return _bot(llm, BotStartedSpeakingFrame(), BotStoppedSpeakingFrame())
+
+
+async def test_a_transition_that_arrives_after_its_speech_ended_runs_at_once():
+    # The stop that would release it has already passed.
+    llm = _service()
+    with patch.object(LLMService, "run_function_calls", new_callable=AsyncMock) as run:
+        await one_responses_turn(
+            llm, [_text("Un momento."), _played(llm), *_call("transition", "1")]
+        )
+        assert _names(run) == [["transition"]]
+
+
+async def test_a_transition_waits_for_the_text_still_to_be_played():
+    llm = _service()
+    events = [
+        _text("Un momento."),
+        _played(llm),
+        _text("Le paso con ventas."),
+        *_call("transition", "1"),
+    ]
+    with patch.object(LLMService, "run_function_calls", new_callable=AsyncMock) as run:
+        await one_responses_turn(llm, events)
+        run.assert_not_awaited()
+        await _played(llm)()
+        assert _names(run) == [["transition"]]
+
+
+async def test_an_interrupted_playback_drops_the_waiting_transition():
+    llm = _service()
+    with patch.object(LLMService, "run_function_calls", new_callable=AsyncMock) as run:
+        await one_responses_turn(llm, [_text("Adiós."), *_call("transition", "1")])
+        await _bot(llm, BotStoppedSpeakingFrame(interrupted=True))()
+        await _played(llm)()
+        run.assert_not_awaited()
+
+
+async def test_a_mixed_batch_runs_whole_and_at_once():
+    # As in chat: held back, an interruption would lose the ordinary call too.
+    llm = _service()
+    with patch.object(LLMService, "run_function_calls", new_callable=AsyncMock) as run:
+        await one_responses_turn(
+            llm,
+            [_text("Lo apunto."), *_call("lookup", "1"), *_call("transition", "2")],
+        )
+        assert _names(run) == [["lookup", "transition"]]
+        await _bot(llm, BotStoppedSpeakingFrame(interrupted=True))()
+        assert len(_names(run)) == 1
+
+
+async def test_a_response_overtaken_by_a_newer_one_moves_no_node():
+    llm = _service()
+
+    async def newer():
+        await one_responses_turn(llm, [_text("Dígame.")])
+
+    with patch.object(LLMService, "run_function_calls", new_callable=AsyncMock) as run:
+        await one_responses_turn(
+            llm, [_text("Le paso."), newer, *_call("transition", "1")]
+        )
+        await _played(llm)()
+        run.assert_not_awaited()
 
 
 async def test_a_new_response_discards_a_transition_never_released():

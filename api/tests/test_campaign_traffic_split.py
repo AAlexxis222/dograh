@@ -1,16 +1,18 @@
 import asyncio
 from copy import deepcopy
+from secrets import token_hex
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from api import constants
 from api.errors.masked_secret import (
-    RUN_TIME_DESTINATION_CHANGED,
-    RUN_TIME_DESTINATION_CHANGED_HINT,
     MaskedSecretUnmatched,
+    SecretDestinationChanged,
 )
 from api.routes.campaign import CreateCampaignRequest, _authorize_campaign_variants
 from api.schemas.campaign import TrafficSplitRequest
@@ -23,6 +25,7 @@ from api.services.campaign.traffic_split import (
     validate_variant_templates,
 )
 from api.services.quota_service import QuotaCheckResult
+from api.services.telephony import ws_auth
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
 from api.tests import test_campaign_outbound_capacity as fixtures
 from api.tests.conftest import DEFAULT_WORKFLOW_DEFINITION
@@ -227,11 +230,7 @@ async def test_campaign_preflight_checks_each_resolved_version():
     }
 
 
-_REFUSAL = MaskedSecretUnmatched(
-    "model_overrides:stt.api_key",
-    reason=RUN_TIME_DESTINATION_CHANGED,
-    hint=RUN_TIME_DESTINATION_CHANGED_HINT,
-)
+_REFUSAL = SecretDestinationChanged("provider_connections:connection-uuid.api_key")
 
 
 @pytest.mark.asyncio
@@ -259,3 +258,21 @@ async def test_campaign_preflight_raises_the_configuration_refusal_and_402_other
             await _authorize_campaign_variants(campaign, user)
     assert configuration.value is _REFUSAL
     assert (quota.value.status_code, quota.value.detail) == (402, "no credits")
+
+
+@pytest.mark.asyncio
+async def test_dispatch_dials_the_answer_url_of_its_own_run(setup_call, monkeypatch):
+    """The three ids are plain ints and the token covers the run id: a swap dials another run's URL."""
+    monkeypatch.setattr(constants, "TELEPHONY_WS_TOKEN_SECRET", token_hex(16))
+    s = setup_call
+
+    await asyncio.wait_for(s.dispatcher.dispatch_call(s.row, s.campaign, s.slot), 3)
+
+    dialed = urlsplit(s.provider.initiate_call.await_args.kwargs["webhook_url"])
+    assert (dialed.netloc, dialed.path) == ("test", "/api/v1/telephony/ari")
+    assert dict(parse_qsl(dialed.query)) == {
+        "workflow_id": "249",
+        "workflow_run_id": "100",
+        "organization_id": "206",
+        "t": ws_auth.mint_answer_url_token(100),
+    }

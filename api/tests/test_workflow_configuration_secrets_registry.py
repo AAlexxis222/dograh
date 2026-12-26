@@ -1,4 +1,3 @@
-from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
 from api.services.configuration.masking import mask_key, mask_workflow_configurations
 from api.services.configuration.secrets_registry import (
@@ -166,7 +165,7 @@ def test_service_tuning_ctor_url_is_masked():
 
 
 def test_service_tuning_masked_url_is_restored_on_save():
-    from api.services.configuration.merge import merge_workflow_configuration_secrets
+    from api.services.configuration.workflow_secrets import restore_workflow_secrets
 
     existing = {
         "service_tuning": {
@@ -178,7 +177,5 @@ def test_service_tuning_masked_url_is_restored_on_save():
         }
     }
     incoming = mask_workflow_configurations(existing)
-    merged = merge_workflow_configuration_secrets(
-        incoming, existing, global_config=EffectiveAIModelConfiguration()
-    )
-    assert merged == existing
+    restore_workflow_secrets(incoming, existing)
+    assert incoming == existing
