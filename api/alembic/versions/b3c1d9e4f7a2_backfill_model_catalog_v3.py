@@ -588,9 +588,14 @@ def _may_carry_secret(url):
         return False
     if not isinstance(url, str):
         return True
+    # The authority is read from the text: urlsplit finds none in "https:////user:password@host", among others.
+    text = re.sub(r"[\t\r\n]", "", url).strip()
+    rest = re.sub(r"^(?:[a-z][a-z0-9+.\-]*:)?[/\\]*", "", text, flags=re.I)
+    authority = re.split(r"[/\\?#]", rest, maxsplit=1)[0]
+    if "@" in authority or "?" in text or "#" in text:
+        return True
     try:
-        # "//user:password@host" has no scheme either: behind https:// its slashes would hide the user info.
-        parts = _url(url.lstrip("/"))
+        parts = _url(url)
     except ValueError:
         return True
     return bool(parts.username or parts.password or parts.query or parts.fragment)
