@@ -9,6 +9,7 @@ from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState as E
 from pipecat.frames.frames import (
     EagerTranscriptionFrame,
     InterimTranscriptionFrame,
+    InterruptionFrame,
     ProposedUserStartedSpeakingFrame,
     ProposedUserStoppedSpeakingFrame,
     TranscriptionFrame,
@@ -304,6 +305,30 @@ async def test_absorber_cut_short_proposed_stop_is_discarded():
     # nothing left to promote.
     assert down == [_interim("hola"), _interim(CUT_TEXT), _promoted(CUT_TEXT)]
     assert absorber.stats["discarded_ProposedUserStoppedSpeakingFrame"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "local_turn, delivered",
+    [
+        pytest.param([LOCAL_TURN_OPENS], _promoted(CUT_TEXT), id="local_turn_open"),
+        pytest.param([], _held(CUT_TEXT), id="held"),
+    ],
+)
+async def test_interruption_after_a_cut_short_turn_does_not_reemit_its_interim(
+    local_turn, delivered
+):
+    # Like after a final: the turn is over and its text goes out by itself, so its interim
+    # would only open a local turn that nobody spoke.
+    absorber, down = await _run_cut_short(
+        "hola",
+        local_turn,
+        ("up", UserStoppedSpeakingFrame),
+        ("up", InterruptionFrame),
+        (0.15, None),
+    )
+    assert down == [_interim("hola"), _interim(CUT_TEXT), delivered]
+    assert absorber.stats["reemitted_interim"] == 0
 
 
 @pytest.mark.asyncio

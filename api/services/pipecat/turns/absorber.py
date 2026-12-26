@@ -451,10 +451,12 @@ class TurnSignalAbsorberProcessor(FrameProcessor):
                 # aggregator, so re-send the last one to re-arm the start strategies.
                 await self._cancel_wait()
                 # ``final_seen``: the turn now outlives its final, and re-arming with an
-                # interim that final already superseded would open a ghost turn.
+                # interim that final already superseded would open a ghost turn. The same
+                # goes for a turn cut short, whose stop proposal delivers its text.
                 if (
                     self._turn is not None
                     and not self._turn.final_seen
+                    and self._turn.cut_short is None
                     and self._turn.interim_frame is not None
                 ):
                     self.stats["reemitted_interim"] += 1
