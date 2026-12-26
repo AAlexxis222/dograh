@@ -537,13 +537,22 @@ class SignalingManager:
             actor_user=user,
         )
         if not quota_result.has_quota:
-            # Send error response for quota issues
+            logger.warning(
+                f"Start of workflow run {workflow_run_id} refused "
+                f"({quota_result.error_code}): {quota_result.error_message}"
+            )
+            # The reason is for the owner; a site visitor reads what the embed chat says.
+            message = (
+                "The agent is unavailable right now"
+                if call_concurrency_source == "public_embed"
+                else quota_result.error_message
+            )
             await ws.send_json(
                 {
                     "type": "error",
                     "payload": {
                         "error_type": quota_result.error_code,
-                        "message": quota_result.error_message,
+                        "message": message,
                     },
                 }
             )
