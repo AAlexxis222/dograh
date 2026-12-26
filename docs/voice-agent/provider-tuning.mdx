@@ -89,6 +89,8 @@ the run log naming the knob, the model and the reason:
 | Deepgram Nova-only settings (`endpointing`, `utterance_end_ms`, `keywords`, `redact`, …) | The model is not a Flux model |
 | `stt.deepgram.ctor.url` | The model is a Flux model. Nova takes a different constructor argument |
 | `stt.deepgram.settings.language_hints` | The model is `flux-general-multi` |
+| `tts.deepgram.settings.speed` | The voice is an Aura-2 English or Spanish one, or the model is Flux |
+| `realtime.openai_realtime` (every setting) | The model is not `gpt-live-1` |
 | Every `stt.dograh` setting and constructor argument | The configured language is one Dograh's Flux proxy serves (`multi` or one of its hinted languages). On any other language Dograh STT is a different service that takes none of them, and every knob is dropped with a warning naming the model and the language |
 | `llm.openai.options.reasoning` and `verbosity` | The model is a `gpt-5` or `gpt-6` reasoning model. On any other model, the chat variants (`gpt-5-chat`, `gpt-5.1-chat-latest`…) included, they are accepted and dropped |
 | `llm.<openai>.settings.temperature` | The model does not reason (the chat variants included), or it runs at an effort that takes one, see [below](#temperature-on-reasoning-models). A knob that cannot be honoured is not dropped: the run fails to start with an error naming the model, so remove the temperature or choose another model |
@@ -188,6 +190,7 @@ value written and the value used.
 | `stt.deepgram\|dograh.settings.eot_threshold` | 0.5 – 1.0 |
 | `stt.deepgram\|dograh.settings.eager_eot_threshold` | 0.3 – 0.9 |
 | `stt.deepgram\|dograh.settings.eot_timeout_ms` | 500 – 60000 |
+| `tts.deepgram.settings.speed` | 0.7 – 1.5 |
 | `tts.elevenlabs.settings.speed` | 0.7 – 1.2 |
 | `tts.elevenlabs.settings.stability`, `similarity_boost`, `style` | 0.0 – 1.0 |
 | `llm.<provider>.settings.temperature`, `llm._all.settings.temperature` | 0.0 – 2.0 |
@@ -345,8 +348,9 @@ models accept, with no knob involved:
 - **Cartesia `ink-2` now receives its settings object**, carrying the configured language. The
   service does not put that language on the wire today, so nothing changes on the call.
 - **xAI TTS `speed` now reaches the service.** It was accepted and dropped before.
-- **The segmented OpenAI STT now transcribes in the configured language.** It pinned English, so a
-  Spanish call was transcribed as English. Without a configured language nothing changes.
+- **OpenAI STT now transcribes in the configured language.** It pinned English, so a Spanish call was
+  transcribed as English. The language defaults to Spanish, also for a configuration saved before the
+  field existed: set it to `en` for an agent that takes calls in English.
 - **`gpt-5-chat` models now take `temperature` and no longer receive `reasoning_effort` /
   `verbosity`.** They were treated as reasoning models, which they are not: they accept a
   temperature and reject the two extras. An untuned `gpt-5-chat` workflow now sends the default

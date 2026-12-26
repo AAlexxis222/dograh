@@ -40,6 +40,8 @@ Not on the path of a live call, so not in `risk_paths`; a bug here saves wrong s
 | Path | Why |
 |---|---|
 | `ui/src/app/workflow/[workflowId]/hooks/useWorkflowState.ts` | holds the loaded draft and sends every save of the editor and of the settings page (graph, configurations, dictionary, template variables): `RenderWorkflow.tsx`, `settings/page.tsx` and `components/EditorSetup.tsx` save through it |
+| `ui/src/app/workflow/[workflowId]/hooks/useWorkflowConfiguration.ts` | loads the configuration layers and sends the sparse save of every setting, one at a time |
+| `ui/src/app/workflow/[workflowId]/settings/components/generalEdits.tsx`, `voicemailLeaves.ts` | decide which General and Voicemail settings a save sends |
 | `ui/src/app/workflow/[workflowId]/settings/WorkflowSettingsSections.tsx` | the forms of the settings sections, shown in the settings page and in the editor's setup panel (`components/EditorSetup.tsx`) |
 
 ## Leaf (while additive and gated)

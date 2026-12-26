@@ -77,7 +77,7 @@ When both agents use the same STT provider, model and connection configuration, 
 
 The STT service controls how an update takes effect. Multilingual Flux (Deepgram or Dograh) and AssemblyAI U3 Pro update language steering on the existing session. Other streaming services may restart their stream through their settings API; Speaches and Hugging Face use the updated settings on subsequent transcription requests. Choosing automatic language detection clears the preceding agent's language selection where supported.
 
-Some services cannot apply language changes during a call: Gladia, Dograh's legacy STT backend, Cartesia `ink-2`, English-only Flux, and AssemblyAI models without language steering retain their initial settings. Dograh also keeps the existing settings when a language change would switch between its Flux and legacy backends. OpenAI transcription currently exposes no per-agent setting besides its model.
+Some services cannot apply language changes during a call: Gladia, Dograh's legacy STT backend, Cartesia `ink-2`, English-only Flux, and AssemblyAI models without language steering retain their initial settings. Dograh also keeps the existing settings when a language change would switch between its Flux and legacy backends. OpenAI transcription takes the destination's language.
 
 ## Availability
 
