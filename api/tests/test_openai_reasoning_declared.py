@@ -69,9 +69,9 @@ TODAY_CHAT = [
     ("openai", "gpt-5", {}, _GPT5_TODAY),
     ("openai", "gpt-5-mini", {}, _GPT5_TODAY),
     ("openai", "gpt-5-nano", {}, _GPT5_TODAY),
-    ("openai", "gpt-5.1", {}, {**_GPT5_POINT_CHAT, "temperature": 0.1}),
-    ("openai", "gpt-5.4-mini", {}, {**_GPT5_POINT_CHAT, "temperature": 0.1}),
-    ("openai", "gpt-5.6-luna", {}, {**_GPT5_POINT_CHAT, "temperature": 0.1}),
+    ("openai", "gpt-5.1", {}, _GPT5_POINT_CHAT),
+    ("openai", "gpt-5.4-mini", {}, _GPT5_POINT_CHAT),
+    ("openai", "gpt-5.6-luna", {}, _GPT5_POINT_CHAT),
     ("openai", "gpt-5-chat-latest", {}, {"temperature": 0.1}),
     ("atlascloud", "gpt-5-mini", {}, _GPT5_TODAY),
     ("openrouter", "openai/gpt-5-mini", {}, {}),
@@ -305,7 +305,7 @@ NUMBERED_CHAT = ["gpt-5.1-chat-latest", "gpt-5.3-chat-latest"]
 @pytest.mark.parametrize("model", NUMBERED_CHAT)
 def test_a_numbered_chat_variant_carries_no_reasoning_extras_over_chat(model):
     llm = create_llm_service_from_provider(provider="openai", model=model, api_key="k")
-    assert _impact_knobs(chat_payload(llm)) == {"temperature": 0.1}
+    assert _impact_knobs(chat_payload(llm)) == {}
 
 
 @pytest.mark.parametrize("model", NUMBERED_CHAT)
@@ -403,17 +403,50 @@ def _table_takes_one(provider, model):
     return resolve_temperature(provider, model, 0.3) is not None
 
 
-@pytest.mark.parametrize("model", [*MATRIX_MODELS, "gpt-5.4-mini"])
+# The named exception: these take a temperature with effort none and a tuned one
+# is sent, but the configured one is left out, so an untouched agent keeps its
+# requests. Any other disagreement is a defect.
+CONFIGURED_ONE_LEFT_OUT = {
+    *("gpt-5.1", "gpt-5.1-chat", "gpt-5.1-codex", "gpt-5.1-pro"),
+    *("gpt-5.2", "gpt-5.2-chat", "gpt-5.2-codex", "gpt-5.2-pro"),
+    *("gpt-5.3", "gpt-5.3-chat", "gpt-5.3-codex", "gpt-5.3-pro"),
+    *("gpt-5.4", "gpt-5.4-chat", "gpt-5.4-codex", "gpt-5.4-pro", "gpt-5.4-mini"),
+    *("gpt-5.5", "gpt-5.5-chat"),
+    *("gpt-5.6", "gpt-5.6-chat", "gpt-5.6-luna"),
+}
+
+
 @pytest.mark.parametrize("provider", ["openai", "atlascloud"])
-def test_the_configuration_and_the_matrix_agree_where_the_effort_is_sent(
-    provider, model
-):
+def test_the_configuration_and_the_matrix_agree_where_the_effort_is_sent(provider):
     # The effort is the run's choice there, so the model takes a temperature if
     # it does with any effort it accepts.
-    efforts = row_for(model).allowed or {None}
-    assert _table_takes_one(provider, model) == any(
-        takes_temperature(model, effort) for effort in efforts
-    )
+    def matrix_takes_one(model):
+        efforts = row_for(model).allowed or {None}
+        return any(takes_temperature(model, effort) for effort in efforts)
+
+    disagreements = {
+        model
+        for model in [*MATRIX_MODELS, "gpt-5.4-mini"]
+        if _table_takes_one(provider, model) != matrix_takes_one(model)
+    }
+    assert disagreements == CONFIGURED_ONE_LEFT_OUT
+
+
+@pytest.mark.parametrize("provider", ["openai", "atlascloud"])
+@pytest.mark.parametrize("model", ["gpt-5.1", "gpt-5.4-mini", "gpt-5.6-luna"])
+def test_only_a_tuned_temperature_travels_next_to_effort_none(provider, model):
+    def sent(tuning=None):
+        # 3 is above the provider's limit: a value left out is not validated.
+        llm = create_llm_service_from_provider(
+            provider=provider, model=model, api_key="k", temperature=3, tuning=tuning
+        )
+        return _impact_knobs(chat_payload(llm))
+
+    assert sent() == _GPT5_POINT_CHAT
+    assert sent({"llm": {"_all": {"settings": {"temperature": 0.3}}}}) == {
+        **_GPT5_POINT_CHAT,
+        "temperature": 0.3,
+    }
 
 
 # gpt-5.4-mini is left out: upstream's table drops its configured temperature on

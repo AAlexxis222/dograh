@@ -112,9 +112,11 @@ a release.
 | `openai` over the Responses API | `medium` by default, or your `reasoning.effort` | Only once you set `none` |
 | `openrouter`, `azure`, `dograh` | OpenAI's own default, because no effort is sent | `gpt-5.1` to `gpt-5.4`, except their `pro` and `codex` variants. `gpt-5.5`, `gpt-5.6` and `gpt-6` reason by default and take none |
 
-The temperature of the model configuration follows the same rule, but where it cannot travel it is
-left out instead of failing the run. On `openrouter` and `azure` it is also left out for the `mini`
-and `nano` variants of `gpt-5.1` to `gpt-5.4`.
+This table is about a temperature set in `service_tuning`. The one of the model configuration follows
+the same rule, but where it cannot travel it is left out instead of failing the run. It is also left
+out, and the field is not offered, in two cases where a tuned one travels: `gpt-5.1` to `gpt-5.6`,
+chat variants included, on `openai` and `atlascloud`, and the `mini` and `nano` variants of `gpt-5.1`
+to `gpt-5.4` on `openrouter` and `azure`.
 
 ### Providers covered
 
@@ -139,17 +141,16 @@ Adding tuning changed no default by itself. A workflow with no `service_tuning` 
 it built before, with the same values on the wire, except for the untuned defaults the
 changes under [Behaviour changes](#behaviour-changes) moved on purpose: the Deepgram host, the
 Deepgram training opt-out, the Amazon Nova Sonic region, the Azure Speech region of a
-configuration that names none, and the effort and temperature of `gpt-5.1` to `gpt-5.6`. The other
-untuned values are:
+configuration that names none, and the effort of `gpt-5.1` to `gpt-5.6`. The other untuned values are:
 
 | Provider | Setting | Value |
 | --- | --- | --- |
 | Deepgram Flux | `eot_timeout_ms` / `eot_threshold` / `eager_eot_threshold` | 3000 / 0.7 / 0.5 |
 | Deepgram Nova | `endpointing` | 100 |
 | ElevenLabs TTS | `stability` / `similarity_boost` | 0.8 / 0.75 |
-| OpenAI, AtlasCloud, OpenRouter, Azure (any model that takes one by default, see [Temperature on reasoning models](#temperature-on-reasoning-models)), Groq, Google, Google Vertex, HuggingFace | `temperature` | 0.1 |
+| OpenAI, AtlasCloud, OpenRouter, Azure (any model whose configured temperature travels by default, see [Temperature on reasoning models](#temperature-on-reasoning-models)), Groq, Google, Google Vertex, HuggingFace | `temperature` | 0.1 |
 | MiniMax / Sarvam | `temperature` | 1.0 / 0.5, unless the model configuration sets one |
-| Dograh, AWS Bedrock, Speaches; any OpenAI model that takes none by default | `temperature` | not sent at all |
+| Dograh, AWS Bedrock, Speaches; any other OpenAI model, `gpt-5.1` to `gpt-5.6` on OpenAI and AtlasCloud included | `temperature` | not sent at all |
 | OpenAI and AtlasCloud, `gpt-5`, `gpt-5-mini` and `gpt-5-nano` over chat completions | `reasoning_effort` / `verbosity` | `minimal` / `low` |
 | OpenAI and AtlasCloud, `gpt-5.1` to `gpt-5.6` over chat completions | `reasoning_effort` / `verbosity` | `none` / `low` |
 | OpenAI and AtlasCloud, `gpt-6` over chat completions; every reasoning model over the Responses API | `reasoning_effort` (`reasoning.effort` over Responses) | `medium` |
@@ -354,9 +355,9 @@ models accept, with no knob involved:
   and Azure.** Those branches sent `0.1` regardless of model, which those models reject over chat
   completions. Every other model on those wires still gets `0.1`, `gpt-5.1`, `gpt-5.2` and
   `gpt-5.4` included.
-- **`gpt-5.1` to `gpt-5.6` on OpenAI and AtlasCloud now send the effort `none` and the configured
-  `temperature`.** They sent `minimal`, which those releases do not accept, and no temperature. A
-  configuration that never set one sends the default `0.1`.
+- **`gpt-5.1` to `gpt-5.6` on OpenAI and AtlasCloud now send the effort `none`.** They sent `minimal`,
+  which those releases do not accept. With `none` a temperature set in `service_tuning` travels; the
+  one of the model configuration is still left out.
 - **Camb TTS is built through its settings object** instead of the constructor arguments pipecat
   deprecated, which is what lets `user_instructions` reach it. The voice, model, language and
   timeout an untuned workflow ends up with are the same as before.

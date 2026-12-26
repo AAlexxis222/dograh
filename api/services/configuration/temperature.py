@@ -15,14 +15,17 @@ TEMPERATURE_DESCRIPTION = (
     "Leave blank to use the provider default."
 )
 
-# Models that take no temperature with any reasoning effort they accept: the
-# first GPT-5 releases (gpt-5-chat does not reason and keeps it), the two GPT-6
-# models without effort "none", and the o-series. GPT-5.1 to 5.6 take one with
-# effort "none", which is what the factory sends them over chat/completions.
-# It must answer as the effort matrix does (pipecat/openai_efforts.py).
+# The factory's GPT-5 branch sends a reasoning effort and no sampling
+# settings, so temperature is not offered for that family (gpt-5-chat does
+# not reason and keeps it). o-series models
+# do not support it at all, nor do the two GPT-6 models without effort "none".
+# Named exception to the effort matrix (pipecat/openai_efforts.py): GPT-5.1 to
+# 5.6 take a temperature with effort "none", so one tuned in service_tuning is
+# sent, but the configured one is left out here. Its default would change how
+# agents nobody touched sound.
 # https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.4
 OPENAI_REASONING_RULE = {
-    "pattern": r"(^|/)(gpt-5(?!-chat|\.[1-6])|gpt-6-astra|gpt-6\.1-sol|o[134](?:-|$))",
+    "pattern": r"(^|/)(gpt-5(?!-chat)|gpt-6-astra|gpt-6\.1-sol|o[134](?:-|$))",
     "supported": False,
 }
 # Azure and OpenRouter are sent no reasoning effort, so the models below run at
