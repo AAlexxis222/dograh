@@ -735,6 +735,33 @@ async def test_an_interrupted_playback_drops_the_waiting_transition():
         run.assert_not_awaited()
 
 
+async def test_a_mixed_batch_runs_whole_and_at_once():
+    # As in chat: held back, an interruption would lose the ordinary call too.
+    llm = _service()
+    with patch.object(LLMService, "run_function_calls", new_callable=AsyncMock) as run:
+        await one_responses_turn(
+            llm,
+            [_text("Lo apunto."), *_call("lookup", "1"), *_call("transition", "2")],
+        )
+        assert _names(run) == [["lookup", "transition"]]
+        await _bot(llm, BotStoppedSpeakingFrame(interrupted=True))()
+        assert len(_names(run)) == 1
+
+
+async def test_a_response_overtaken_by_a_newer_one_moves_no_node():
+    llm = _service()
+
+    async def newer():
+        await one_responses_turn(llm, [_text("Dígame.")])
+
+    with patch.object(LLMService, "run_function_calls", new_callable=AsyncMock) as run:
+        await one_responses_turn(
+            llm, [_text("Le paso."), newer, *_call("transition", "1")]
+        )
+        await _played(llm)()
+        run.assert_not_awaited()
+
+
 async def test_a_new_response_discards_a_transition_never_released():
     llm = _service()
     with patch.object(LLMService, "run_function_calls", new_callable=AsyncMock) as run:
