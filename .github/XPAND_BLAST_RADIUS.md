@@ -14,8 +14,9 @@ Importer count is NOT the only axis. In this repo the deciding question is: **is
 |---|---|
 | `pipecat/` (submodule → dograh-hq/pipecat) | every call runs through it; a bump is a dependency upgrade of the whole media path |
 | `api/services/pipecat/run_pipeline.py`, `pipeline_builder.py`, `event_handlers.py`, `service_factory.py` | call hot path, every call (importers 8 / 2 / 1 / 3); `pipeline_builder` also feeds `workflow/text_chat_runner.py`, so text chat too |
+| `api/services/pipecat/service_plans.py` | decides which STT, TTS and realtime settings reach the provider on every call (`stt_plan`, `deepgram_tts_plan`, `dialogue_plan`, `realtime_plan`, called from `service_factory.py`) |
 | `api/services/pipecat/openai_llm.py`, `openai_efforts.py` | build every OpenAI and Atlas Cloud LLM and translate the plan for OpenRouter, Azure and Dograh (called from `service_factory.py`); `openai_responses.py` stays leaf while `api: responses` is opt-in |
-| `api/services/pipecat/service_tuning_specs.py` | holds the build gates (`*_AVAILABLE`, l.886-1017) and is a G0 conflict file |
+| `api/services/pipecat/service_tuning_specs.py` | holds the build gates (the `*_AVAILABLE` constants) and is a G0 conflict file |
 | `api/db/models` (65) + `api/alembic/versions/` | schema; a migration is a **one-way door** (one head in the fork, `c6f2a9d47e13`; `b7d4e91c3a58` joined the fork's branch and that of upstream v1.53.0, and each upstream sync that brings migrations needs such a merge again) |
 | `api/services/workflow/` (64), `telephony/` (56), `configuration/` (35), `auth/` (24), `api/utils` (49) | shared by most routes; telephony = real calls to real people |
 | `api/services/configuration/model_connections.py`, `run_model_configuration.py` | the model catalog (importers 10 / 9): resolves the models, keys and destinations of every run, pins them on the run and reads them back for the call, text chat, transfers, final extraction, QA and the quota check; also every catalog write. A wrong refusal stops every call; a wrong acceptance sends a stored key to another destination |
@@ -52,7 +53,7 @@ Not on the path of a live call, so not in `risk_paths`; a bug here saves wrong s
 ## Gating mechanisms
 
 **Exist today** (verified at `91d30a9a`; use these, don't invent flags):
-- Build gates: `*_AVAILABLE` constants in `service_tuning_specs.py` l.886-1017.
+- Build gates: `*_AVAILABLE` constants in `service_tuning_specs.py`.
 - Per-workflow config: `workflow_configurations`.
 
 **Arrive with spec v4. NOT in the code yet.** A change that claims protection from one of these before its task has merged counts as **ungated**:
