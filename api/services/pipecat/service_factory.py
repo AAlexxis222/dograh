@@ -589,7 +589,11 @@ def _stt_configurable_settings(config, *, for_update: bool = False) -> dict[str,
             return {"language": Language.EN}
     if provider == ServiceProviders.ELEVENLABS:
         return {"language": _resolve_elevenlabs_stt_language(language)}
-    return {}  # OpenAI currently exposes no per-agent settings besides model.
+    # Both OpenAI services seed English (openai/stt.py:142,384), so without the
+    # configured language a Spanish call is transcribed as English. Sent as the
+    # raw code: ``Language(code)`` would raise on a code the enum doesn't carry.
+    is_openai = provider == ServiceProviders.OPENAI
+    return {"language": language} if is_openai and language else {}
 
 
 def _is_flux_stt(config: BaseSTTConfiguration) -> bool:
@@ -777,16 +781,7 @@ def create_stt_service(
     elif user_config.stt.provider == ServiceProviders.OPENAI.value:
         kwargs = {}
         base_url = getattr(user_config.stt, "base_url", None)
-        settings_kwargs = {"model": user_config.stt.model}
-        # Both OpenAI STT services seed English (openai/stt.py:120,313), so
-        # the configured language has to be sent or a Spanish call is
-        # transcribed as English. Sent as the raw code like the other STT
-        # branches: ``Language`` is a StrEnum and both services serialise
-        # either (openai/stt.py:160,563-568), while ``Language(code)`` would
-        # raise on a code the enum doesn't carry.
-        language = getattr(user_config.stt, "language", None)
-        if language:
-            settings_kwargs["language"] = language
+        settings_kwargs = {"model": user_config.stt.model, **configurable_settings}
         if plan.options.get("api") == "realtime":
             # A different service and wire protocol behind the same provider:
             # the Realtime API in transcription-only mode, over a websocket.
