@@ -42,7 +42,10 @@ class EffortRow:
     allowed: frozenset[str]  # empty: the model does not reason
     default: str | None  # declared on Responses when nobody asks
     # What the API runs when the request names no effort: the wires that never
-    # send one (OpenRouter, Azure, Dograh) judge a temperature by it.
+    # send one (OpenRouter, Azure, Dograh) judge a temperature by it. Reported
+    # by third parties that probed the API, not checked by us: a temperature
+    # with no effort is accepted on gpt-5.1 to 5.4 and answered with a 400 on
+    # 5.5 and 5.6 (livekit/agents PR 7650, UKGovernmentBEIS/inspect_ai PR 5242).
     api_default: str | None
     chat_default: Mapping[str, str]  # today's chat/completions extras
     temperature: Rule
