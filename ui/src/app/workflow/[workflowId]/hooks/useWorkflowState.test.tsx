@@ -272,6 +272,25 @@ describe("useWorkflowState configuration provenance", () => {
         expect(next.result.current.configurationState?.own).toEqual({ dictionary: "other workflow" });
     });
 
+    it("a save that answers after its editor was left keeps the name of the workflow now open", async () => {
+        const first = renderState({ initialWorkflowName: "Agent A" });
+        await waitFor(() => expect(first.result.current.configurationState).not.toBeNull());
+        let answer: (value: unknown) => void = () => {};
+        mocks.updateWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+        const saved = first.result.current.saveWorkflowConfigurations(
+            { set: [{ path: ["max_call_duration"], value: 900 }], unset: [] }, "Agent A",
+        );
+        first.unmount();
+        const next = renderState({ workflowId: 43, initialWorkflowName: "Agent B" });
+        await waitFor(() => expect(next.result.current.configurationState).not.toBeNull());
+        await act(async () => { answer({ data: { name: "Agent A" } }); await saved; });
+        expect(next.result.current.workflowName).toBe("Agent B");
+        await act(() => next.result.current.saveDictionary("net metering"));
+        const { path, body } = mocks.updateWorkflow.mock.lastCall![0];
+        expect(path.workflow_id).toBe(43);
+        expect([undefined, "Agent B"]).toContain(body.name);
+    });
+
     it("refuses to save before the layers are loaded", async () => {
         mocks.getEffective.mockResolvedValueOnce({ error: { detail: "boom" } });
         const { result } = renderState();
