@@ -32,7 +32,9 @@ encrypts that column.
 
 A partial override never joins a credential and a destination from different
 sides (see _lay_over), and a workflow with a definition that cannot be converted
-keeps inheriting whole.
+keeps inheriting whole. The copy of the last draft on the workflows row converts
+or not on its own: no run reads it, and it can hold the settings of a draft that
+was discarded.
 
 Downgrade is a no-op: older code ignores the binding and still reads the
 retained inline keys.
@@ -540,13 +542,15 @@ def _opened_v2_value(row):
 
 
 def _withdraw_refused_workflows(convertible, refused):
-    """Take the refused workflows out of convertible; return why each of their rows inherits."""
+    """Take the refused workflows out of convertible; return why each of their rows inherits.
+
+    Both are keyed by (kind, workflow id), so the workflows row never speaks for the definitions."""
     inherited = []
-    for workflow_id, reasons in refused.items():
+    for key, reasons in refused.items():
         # One definition that cannot be converted keeps the whole workflow inheriting.
         inherited += reasons + [
             (row.kind, row.row_id, "another_definition_is_unconvertible")
-            for row, *_ in convertible.pop(workflow_id, [])
+            for row, *_ in convertible.pop(key, [])
         ]
     return inherited
 
@@ -627,12 +631,12 @@ def migrate(connection):
                 organization_services.get(row.organization_id),
             )
         except Unconvertible as exc:
-            refused.setdefault(row.workflow_id, []).append(
+            refused.setdefault((row.kind, row.workflow_id), []).append(
                 (row.kind, row.row_id, str(exc))
             )
             continue
         if services:
-            convertible.setdefault(row.workflow_id, []).append(
+            convertible.setdefault((row.kind, row.workflow_id), []).append(
                 (row, configuration, *services)
             )
     summary["workflows_without_v2"] = list(without_v2)
@@ -700,7 +704,12 @@ def upgrade() -> None:
     for organization_id, reason in summary["organizations_without_default"]:
         print(f"  organization {organization_id} has no default: {reason}")
     for kind, row_id, reason in summary["inherited"]:
-        print(f"  {kind} {row_id} inherits the organization default: {reason}")
+        outcome = (
+            "copy of the last draft, which no run reads, gets no binding"
+            if kind == "workflows"
+            else "inherits the organization default"
+        )
+        print(f"  {kind} {row_id} {outcome}: {reason}")
     for organization_id, workflow_id in summary["workflows_without_v2"]:
         print(
             f"  workflow {workflow_id} keeps its inline settings unconverted: "
