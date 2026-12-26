@@ -35,9 +35,10 @@ the upgrade makes the same check here, before it writes.
 
 A partial override never joins a credential and a destination from different
 sides (see _lay_over), and a workflow with a definition that cannot be converted
-keeps inheriting whole. The copy of the last draft on the workflows row converts
-or not on its own: no run reads it, and it can hold the settings of a draft that
-was discarded.
+keeps inheriting whole: its draft and its published version together. Two rows
+convert or not on their own. One is the copy of the last draft on the workflows
+row: no run reads it, and it can hold the settings of a draft that was discarded.
+The other is an archived version a campaign pins, which only that campaign runs.
 
 connection_settings is stored in clear. A base_url or endpoint with user info, a
 query or a fragment, which the catalog refuses on every write, aborts the
@@ -149,7 +150,8 @@ SELECT w.organization_id,
        w.name,
        'workflows' AS kind,
        w.id AS row_id,
-       w.workflow_configurations::text AS configuration
+       w.workflow_configurations::text AS configuration,
+       true AS on_its_own
 FROM workflows w
 WHERE w.status <> 'archived'
   AND jsonb_exists_any(COALESCE(w.workflow_configurations, '{}')::jsonb,
@@ -160,7 +162,8 @@ SELECT w.organization_id,
        w.name,
        'workflow_definitions',
        d.id,
-       d.workflow_configurations::text
+       d.workflow_configurations::text,
+       d.status = 'archived'
 FROM workflow_definitions d
 JOIN workflows w ON w.id = d.workflow_id
 WHERE ((w.status <> 'archived'
@@ -729,10 +732,17 @@ def _why_it_inherits(row, exc):
     return str(exc)
 
 
+def _decided_together(row):
+    """The key shared by the rows that convert all or none: the draft and the published version of a workflow."""
+    if row.on_its_own:
+        return row.kind, row.row_id
+    return "workflow", row.workflow_id
+
+
 def _withdraw_refused_workflows(convertible, refused):
     """Take the refused workflows out of convertible; return why each of their rows inherits.
 
-    Both are keyed by (kind, workflow id), so the workflows row never speaks for the definitions."""
+    Both are keyed by _decided_together."""
     inherited = []
     for key, reasons in refused.items():
         # One definition that cannot be converted keeps the whole workflow inheriting.
@@ -819,12 +829,12 @@ def migrate(connection):
                 organization_services.get(row.organization_id),
             )
         except Unconvertible as exc:
-            refused.setdefault((row.kind, row.workflow_id), []).append(
+            refused.setdefault(_decided_together(row), []).append(
                 (row.kind, row.row_id, _why_it_inherits(row, exc))
             )
             continue
         if services:
-            convertible.setdefault((row.kind, row.workflow_id), []).append(
+            convertible.setdefault(_decided_together(row), []).append(
                 (row, configuration, *services)
             )
     summary["workflows_without_v2"] = list(without_v2)
