@@ -1,5 +1,6 @@
 import asyncio
 import json
+import socket
 from copy import deepcopy
 from secrets import token_hex
 from types import SimpleNamespace
@@ -18,6 +19,8 @@ from pipecat.utils.tracing.tracing_context import TracingContext
 from api.schemas.workflow_configurations import CallDispositionOption
 from api.services.configuration import model_connections
 from api.services.pipecat import tracing_config
+from api.services.pipecat.service_urls import validate_runtime_service_url
+from api.services.security import egress_guard
 from api.services.workflow import final_extraction as service
 from api.services.workflow.conversation_history import (
     build_conversation_history,
@@ -33,6 +36,7 @@ from api.tests.test_model_connections import catalog as catalog_fixture
 from api.tests.test_model_connections import connection, pipeline
 
 catalog = catalog_fixture
+RETRY_DELAYS = service.RETRY_DELAYS
 
 
 def node(node_id="final", variable="name"):
@@ -524,6 +528,74 @@ async def test_permanent_failure_is_not_retried(worker):
     await service.run_final_extraction(1, 7, "lease")
     assert llm.run_inference.await_count == 1
     assert saved.call_args.kwargs["status"] == "failed"
+
+
+UNRESOLVED = socket.gaierror(-3, "Temporary failure in name resolution")
+PUBLIC_ADDRESS, PRIVATE_ADDRESS = "93.184.216.34", "10.0.0.5"
+
+
+@pytest.fixture
+def provider_host(worker, monkeypatch, enforced):
+    """The build checks a real provider URL, and the retry waits move only the clock of the
+    resolution cache: its failures must have expired before the last attempt."""
+    _, llm, _ = worker
+    state = SimpleNamespace(answers=[], lookups=0, now=0.0)
+
+    def getaddrinfo(_host, port, *_args, **_kwargs):
+        answer = state.answers[min(state.lookups, len(state.answers) - 1)]
+        state.lookups += 1
+        if isinstance(answer, Exception):
+            raise answer
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (answer, port))]
+
+    def build(*_args, **_kwargs):
+        validate_runtime_service_url("https://llm.example.com/v1", "base_url")
+        return llm
+
+    async def sleep(seconds):
+        state.now += seconds
+
+    monkeypatch.setattr("socket.getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(egress_guard._service_resolutions, "_clock", lambda: state.now)
+    monkeypatch.setattr(service, "RETRY_DELAYS", RETRY_DELAYS)
+    monkeypatch.setattr(service.asyncio, "sleep", sleep)
+    service.create_llm_service.side_effect = build
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answers", "status", "lookups"),
+    [
+        pytest.param([UNRESOLVED, PUBLIC_ADDRESS], "done", 2, id="resolves_later"),
+        pytest.param([UNRESOLVED], "failed", 2, id="never_resolves"),
+        pytest.param([PRIVATE_ADDRESS], "failed", 1, id="refused_by_policy"),
+    ],
+)
+async def test_only_an_unresolved_provider_host_is_retried_at_the_build(
+    worker, provider_host, answers, status, lookups
+):
+    _, llm, saved = worker
+    provider_host.answers = answers
+    await service.run_final_extraction(1, 7, "lease")
+    assert saved.call_args.kwargs["status"] == status
+    assert provider_host.lookups == lookups
+    builds = service.create_llm_service.call_count
+    assert builds == (len(RETRY_DELAYS) + 1 if UNRESOLVED in answers else 1)
+    assert llm.run_inference.await_count == (status == "done")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [HTTPException(400, "bad settings"), ConnectionError("token endpoint")]
+)
+async def test_any_other_build_failure_is_final(worker, error):
+    _, llm, saved = worker
+    service.create_llm_service.side_effect = error
+    await service.run_final_extraction(1, 7, "lease")
+    service.create_llm_service.assert_called_once()
+    assert saved.call_args.kwargs["error_class"] == type(error).__name__
+    llm.run_inference.assert_not_awaited()
 
 
 @pytest.mark.asyncio
