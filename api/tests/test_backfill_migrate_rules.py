@@ -16,6 +16,7 @@ from api.db.models import (
     OrganizationConfigurationModel,
     WorkflowDefinitionModel,
 )
+from api.schemas.model_connections import CONNECTION_FIELDS
 from api.services.configuration.registry import REGISTRY
 from api.services.configuration.secret_destination import same_service_destination
 from api.tests._at_rest_seed import new_context
@@ -302,6 +303,46 @@ def test_a_section_without_a_provider_refuses_its_workflow_and_not_the_upgrade(
     assert connection.models_of("workflow_definitions", 80) is not None
 
 
+def _llm_v2(**llm):
+    return _v2(llm={"provider": "azure", "api_key": ORG_KEY, "model": "m", **llm})
+
+
+@pytest.mark.parametrize(
+    "configurations",
+    [
+        # The organization's endpoint is not taken for a key that is not its own.
+        {
+            "model_overrides": {
+                "llm": {"provider": "azure", "api_key": OWN_KEY, "model": "own"}
+            }
+        },
+        {
+            "model_overrides": {
+                "llm": {"provider": "azure", "api_key": OWN_KEY, "endpoint": ""}
+            }
+        },
+        {"model_configuration_v2_override": _llm_v2()},
+        {"model_configuration_v2_override": _llm_v2(endpoint="")},
+    ],
+    ids=["partial", "partial-empty", "full", "full-empty"],
+)
+def test_an_override_without_the_endpoint_its_provider_requires_is_named(
+    monkeypatch, capsys, configurations
+):
+    connection = _Connection(
+        _llm_v2(endpoint="https://org.openai.example"),
+        _row("workflow_definitions", PUBLISHED, configurations),
+    )
+
+    output = _upgrade(monkeypatch, capsys, connection)
+
+    assert connection.models_of("workflow_definitions", PUBLISHED) is None
+    assert (
+        f"workflow_definitions {PUBLISHED} inherits the organization default: "
+        "llm_without_endpoint" in output
+    )
+
+
 # --- One destination, several spellings ------------------------------------------------------------------------------
 
 
@@ -340,9 +381,13 @@ def test_the_organization_destination_spelled_another_way_moves_no_key(
 
 def _services():
     return [
-        (service_type.name.lower(), str(provider), schema.model_fields)
+        (
+            service_type.name.lower(),
+            schema.model_fields["provider"].default.value,
+            schema.model_fields,
+        )
         for service_type, schemas in REGISTRY.items()
-        for provider, schema in schemas.items()
+        for schema in schemas.values()
     ]
 
 
@@ -363,6 +408,22 @@ def test_it_tells_destinations_apart_as_the_application_does():
                     role, one, other
                 ) == same_service_destination(role, one, other), (role, one, other)
     assert compared > 1000
+
+
+def test_it_knows_the_connection_fields_each_provider_requires():
+    required = {
+        (role, provider): tuple(
+            sorted(
+                field
+                for field in fields.keys() & CONNECTION_FIELDS
+                if fields[field].is_required()
+            )
+        )
+        for role, provider, fields in _services()
+    }
+    assert migration._REQUIRED_CONNECTION_FIELDS == {
+        service: fields for service, fields in required.items() if fields
+    }
 
 
 # --- Archived versions a campaign pins, on real SQL ------------------------------------------------------------------

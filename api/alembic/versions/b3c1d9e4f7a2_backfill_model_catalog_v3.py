@@ -126,6 +126,15 @@ _DROP_SETTINGS = {
     ("realtime", "google_realtime"): frozenset({"temperature"}),
     ("realtime", "google_vertex_realtime"): frozenset({"temperature"}),
 }
+# Frozen copy of the connection settings a service cannot be built without at this revision.
+_REQUIRED_CONNECTION_FIELDS = {
+    ("llm", "google_vertex"): ("project_id",),
+    ("llm", "azure"): ("endpoint",),
+    ("tts", "minimax"): ("group_id",),
+    ("embeddings", "azure"): ("endpoint",),
+    ("realtime", "google_vertex_realtime"): ("project_id",),
+    ("realtime", "azure_realtime"): ("endpoint",),
+}
 _ROLES = {
     "pipeline": ("llm", "stt", "tts", "embeddings"),
     "realtime": ("llm", "realtime", "embeddings"),
@@ -638,7 +647,11 @@ def _legacy_services(configuration, organization_services):
     else:
         return None  # The key is present but empty: the row inherits.
     for role, service in sections.items():
-        split_service(role, service)  # Refuses here, before anything is registered.
+        # Refuses here, before anything is registered.
+        provider, _, connection, _ = split_service(role, service)
+        for field in _REQUIRED_CONNECTION_FIELDS.get((role, provider), ()):
+            if not connection.get(field):
+                raise Unconvertible(f"{role}_without_{field}")
     return mode, sections
 
 
