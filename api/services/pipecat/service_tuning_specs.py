@@ -572,7 +572,9 @@ SPECS[("tts", "google")] = TuningSpec(
     "tts", "google", GoogleTTSSettings, _fields(GoogleTTSSettings)
 )
 # ``speed`` is the one field Deepgram declares beyond the identity ones the
-# registry owns. The model configuration has a ``speed`` too: a tuned one wins.
+# registry owns. The model configuration has a ``speed`` too: a tuned one wins,
+# within the same range and for the same voices (DEEPGRAM_TTS_SPEED_RANGE,
+# deepgram_tts_takes_speed in the registry).
 SPECS[("tts", "deepgram")] = TuningSpec(
     "tts", "deepgram", DeepgramTTSSettings, _fields(DeepgramTTSSettings)
 )

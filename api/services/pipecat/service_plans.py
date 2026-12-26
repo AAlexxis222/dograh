@@ -15,7 +15,11 @@ from typing import Any
 
 from google.genai.types import ProactivityConfig, ThinkingConfig
 
-from api.services.configuration.registry import BaseSTTConfiguration, ServiceProviders
+from api.services.configuration.registry import (
+    BaseSTTConfiguration,
+    ServiceProviders,
+    deepgram_tts_takes_speed,
+)
 from api.services.pipecat.service_tuning import (
     ALL,
     TuningPlan,
@@ -251,6 +255,26 @@ def dialogue_plan(plan, model: str):
         plan,
         settings={k: v for k, v in plan.settings.items() if k in accepted},
         ctor={k: v for k, v in plan.ctor.items() if k not in dropped_ctor},
+    )
+
+
+def deepgram_tts_plan(plan, model: str | None, voice: str):
+    """An Aura plan without a speed the voice does not take.
+
+    Its range is clamped when the run's configuration is resolved; the voice is
+    only known here.
+    """
+    if "speed" not in plan.settings or deepgram_tts_takes_speed(model, voice):
+        return plan
+    warn_dropped(
+        "settings",
+        "tts.deepgram",
+        f"{model} (voice {voice})",
+        ["speed"],
+        "only the English and Spanish voices of Aura-2 take a speed",
+    )
+    return replace(
+        plan, settings={k: v for k, v in plan.settings.items() if k != "speed"}
     )
 
 

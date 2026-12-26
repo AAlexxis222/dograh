@@ -1274,6 +1274,17 @@ RealtimeConfig = Annotated[
 ###################################################### TTS ########################################################################
 
 
+# The speeds Deepgram takes, and the voices it takes one for. The configuration
+# below refuses anything else when it is saved; a tuned speed is held to the
+# same two (service_tuning_bounds.py, service_plans.deepgram_tts_plan).
+DEEPGRAM_TTS_SPEED_RANGE = (0.7, 1.5)
+
+
+def deepgram_tts_takes_speed(model: str | None, voice: str) -> bool:
+    """Whether Deepgram accepts a speed for the voice; for any other it rejects the connection."""
+    return model == "flux" or (model == "aura-2" and voice.endswith(("-en", "-es")))
+
+
 @register_tts(provider=DEEPGRAM_PROVIDER)
 class DeepgramTTSConfiguration(BaseServiceConfiguration):
     provider: Literal[ServiceProviders.DEEPGRAM] = ServiceProviders.DEEPGRAM
@@ -1299,8 +1310,8 @@ class DeepgramTTSConfiguration(BaseServiceConfiguration):
     )
     speed: float | None = Field(
         default=None,
-        ge=0.7,
-        le=1.5,
+        ge=DEEPGRAM_TTS_SPEED_RANGE[0],
+        le=DEEPGRAM_TTS_SPEED_RANGE[1],
         description=(
             "Speaking rate multiplier (1.0 is normal speed). Leave blank to use "
             "Deepgram's default. Supported by Flux voices and by Aura-2 English "
@@ -1377,9 +1388,7 @@ class DeepgramTTSConfiguration(BaseServiceConfiguration):
         # Deepgram rejects the parameter outright for every other voice, so a
         # saved value would only fail at call time.
         model, voice = info.data.get("model"), info.data.get("voice") or ""
-        if speed is None or model == "flux":
-            return speed
-        if model == "aura-2" and voice.endswith(("-en", "-es")):
+        if speed is None or deepgram_tts_takes_speed(model, voice):
             return speed
         raise ValueError(
             "Speed is only supported by Flux voices and by Aura-2 English and "

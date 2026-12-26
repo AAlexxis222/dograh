@@ -8,11 +8,14 @@ STT documents its VAD ranges on the field (elevenlabs/stt.py:196-197):
 vad_threshold 0.1-0.9, vad_silence_threshold_secs 0.3-3.0. Ultravox call
 creation takes temperature 0-1 and maxDuration 10-3600 s; the row takes
 max_duration as a number of seconds only, so every value passes this clamp.
+Deepgram TTS speed has the range of the model configuration's own field.
 """
 
 from __future__ import annotations
 
 from typing import Any
+
+from api.services.configuration.registry import DEEPGRAM_TTS_SPEED_RANGE
 
 _FLUX_PROVIDERS = ("deepgram", "dograh")
 
@@ -58,6 +61,10 @@ SERVICE_TUNING_NUMERIC_BOUNDS: tuple[tuple[tuple[str, ...], float, float], ...] 
             1.0,
         ),
         (("service_tuning", "tts", "elevenlabs", "settings", "style"), 0.0, 1.0),
+        (
+            ("service_tuning", "tts", "deepgram", "settings", "speed"),
+            *DEEPGRAM_TTS_SPEED_RANGE,
+        ),
     ]
     # ElevenLabs realtime STT VAD (elevenlabs/stt.py:196-197).
     + [

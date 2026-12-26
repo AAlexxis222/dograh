@@ -82,6 +82,7 @@ from api.services.pipecat.service_plans import (
     GROK_REALTIME_WRAPPERS,
     OPENAI_REALTIME_WRAPPERS,
     apply_realtime_fields,
+    deepgram_tts_plan,
     dialogue_plan,
     elevenlabs_tts_ctor,
     nova_ctor_allowed,
@@ -1192,7 +1193,11 @@ def create_tts_service(
                 # Wants wss://host with no path; it appends /v1/speak itself.
                 base_url=deepgram_websocket_url(dg_base_url),
                 settings=build_settings(
-                    DeepgramTTSSettings, {"voice": voice, "speed": speed}, plan
+                    DeepgramTTSSettings,
+                    {"voice": voice, "speed": speed},
+                    deepgram_tts_plan(
+                        plan, getattr(user_config.tts, "model", None), voice
+                    ),
                 ),
                 skip_text_types=["recording_router", "recording"],
                 **_with_deepgram_privacy(silence),
