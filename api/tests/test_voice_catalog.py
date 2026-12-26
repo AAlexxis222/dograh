@@ -1,3 +1,4 @@
+import socket
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -8,6 +9,7 @@ from fastapi import FastAPI, HTTPException
 from api.routes import user as user_routes
 from api.services.auth.depends import get_user
 from api.services.configuration import voice_catalog
+from api.tests.conftest import EGRESS_PUBLIC_IP
 
 HttpClient = httpx.AsyncClient
 
@@ -740,3 +742,100 @@ async def test_provider_search_results_are_not_refiltered_by_display_fields(
         "elevenlabs", 42, connection.uuid, q="conversational", accent="danish"
     )
     assert [voice.voice_id for voice in response.voices] == ["ready"]
+
+
+GUARDED_CATALOGS = {
+    "elevenlabs": (
+        "api.elevenlabs.io",
+        [
+            {"voices": [], "has_more": True, "next_page_token": "second"},
+            {"voices": [], "has_more": False},
+        ],
+    ),
+    "cartesia": (
+        "api.cartesia.ai",
+        [
+            {"data": [], "has_more": True, "next_page": "second"},
+            {"data": [], "has_more": False},
+        ],
+    ),
+    "deepgram": ("api.eu.deepgram.com", [{"tts": []}, {"tts": []}]),
+    "rime": ("users.rime.ai", [{}]),
+}
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """The requests that reach the network, answered in order with the provider's own listing."""
+    requests = []
+
+    async def answer(_transport, request):
+        requests.append(request)
+        host = request.headers["host"]
+        [pages] = [pages for name, pages in GUARDED_CATALOGS.values() if name == host]
+        return httpx.Response(200, json=pages[len(requests) - 1])
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", answer)
+    return requests
+
+
+@pytest.fixture(params=GUARDED_CATALOGS)
+def provider(request, connection):
+    connection.provider = request.param
+    connection.connection_settings = {}
+    return request.param
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["169.254.169.254", "10.0.0.7", "127.0.0.1", None],
+    ids=["metadata", "private", "loopback", "unresolved"],
+)
+@pytest.mark.asyncio
+async def test_a_listing_never_leaves_for_an_address_the_guard_refuses(
+    enforced, monkeypatch, connection, provider, sent, answer
+):
+    """The host passed when the connection was saved and its DNS was repointed later. Every refusal reads the same."""
+
+    def resolve(*_args, **_kwargs):
+        if answer is None:
+            raise socket.gaierror
+        return [(socket.AF_INET, 1, 6, "", (answer, 443))]
+
+    monkeypatch.setattr("socket.getaddrinfo", resolve)
+
+    with pytest.raises(HTTPException) as refused:
+        await voice_catalog.get_connection_voices(provider, 42, connection.uuid)
+
+    assert sent == []
+    name = voice_catalog.VOICE_CATALOGS[provider].name
+    assert (refused.value.status_code, refused.value.detail) == (
+        400,
+        f"Invalid {name} connection base URL",
+    )
+
+
+@pytest.mark.asyncio
+async def test_every_request_of_a_listing_connects_to_the_checked_address(
+    enforced, public_dns, connection, provider, sent
+):
+    await voice_catalog.get_connection_voices(provider, 42, connection.uuid)
+
+    host, pages = GUARDED_CATALOGS[provider]
+    assert [(r.url.host, r.headers["host"]) for r in sent] == [
+        (EGRESS_PUBLIC_IP, host)
+    ] * len(pages)
+    assert {r.extensions["sni_hostname"] for r in sent} == {host}
+
+
+@pytest.mark.asyncio
+async def test_a_listing_with_the_guard_off_connects_by_name(
+    monkeypatch, connection, provider, sent
+):
+    monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
+    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: pytest.fail("lookup"))
+
+    await voice_catalog.get_connection_voices(provider, 42, connection.uuid)
+
+    host, pages = GUARDED_CATALOGS[provider]
+    assert [r.url.host for r in sent] == [host] * len(pages)
