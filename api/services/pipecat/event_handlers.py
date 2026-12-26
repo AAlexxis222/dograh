@@ -257,21 +257,21 @@ def register_event_handlers(
                 )
             )
 
-            fetched = await await_pre_call_fetch()
-            # A hangup while ringing ends the call; there is nobody to open for.
-            if engine.is_call_disposed():
-                return
-
-            visit_configuration = run_model_configuration
-            if fetched is not None:
-                visit_configuration = await apply_pre_call_fetch(fetched)
-
-            # Bind the first agent's services and record what it runs. The
-            # fetch is the last thing that can change them, so this is the
-            # first moment they are known.
             try:
+                fetched = await await_pre_call_fetch()
+                # A hangup while ringing ends the call; there is nobody to open for.
+                if engine.is_call_disposed():
+                    return
+
+                visit_configuration = run_model_configuration
+                if fetched is not None:
+                    visit_configuration = await apply_pre_call_fetch(fetched)
+
+                # Bind the first agent's services and record what it runs. The
+                # fetch is the last thing that can change them, so this is the
+                # first moment they are known.
                 await engine.finalize_initial_agent(visit_configuration)
-            except Exception as e:  # noqa: BLE001 - any build failure must end the call
+            except Exception as e:  # noqa: BLE001 - any failure up to the build must end the call
                 # The caller is already on the line. An exception that escapes
                 # this handler is only logged, and the call would stay open
                 # with nobody to speak.

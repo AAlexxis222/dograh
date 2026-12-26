@@ -219,7 +219,8 @@ async def apply_pre_call_model_overrides(
     Returns the final configuration, or None when the hook changed nothing or
     its overrides were rejected. A rejection is logged, never raised: the
     caller is already on the line, so the call proceeds on the setup that
-    was authorized.
+    was authorized. Anything else (an unreadable credential, a failed write) is
+    raised, and the voice call start ends the call.
     """
     from api.services.configuration.model_connections import (
         resolve_pre_call_model_configuration,
