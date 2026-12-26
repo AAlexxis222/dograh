@@ -662,9 +662,10 @@ def get_stt_settings_update(
     """Build a settings delta only for a compatible, live-updatable service.
 
     Having an inherited _update_settings method is not proof of support:
-    Gladia and legacy Dograh only change local state, while ink-2 cannot
-    switch languages. Supported services own applying/reconnecting their
-    streams; the handoff must never call socket lifecycle methods itself.
+    Gladia and legacy Dograh only change local state, while ink-2 takes its
+    tuned settings, by reconnecting, but not a language. Supported services
+    own applying/reconnecting their streams; the handoff must never call
+    socket lifecycle methods itself.
 
     ``tuning`` is the destination's ``service_tuning`` document. Its STT
     settings go on top of the destination's configuration, as at call start,

@@ -156,12 +156,12 @@ def factory_for(stt, config):
     )
 
 
-async def retune(factory, config):
+async def retune(factory, config, tuning=None):
     return await factory.retune_stt_for(
         SimpleNamespace(
             visit_id="destination",
             user_config=SimpleNamespace(stt=config),
-            service_tuning=None,
+            service_tuning=tuning,
         )
     )
 
@@ -420,6 +420,33 @@ def test_a_transfer_leaves_an_untuned_agent_the_settings_of_an_untuned_call(
         assert is_untuned(second_agent_tuned, name, before), name
     # The save takes no value for turn_detection_mode but the untuned one.
     assert set(never_tuned) <= {"turn_detection_mode"}, "add a value to _TUNED_VALUES"
+
+
+@pytest.mark.asyncio
+async def test_ink_2_reconnects_only_when_a_tuned_setting_changes():
+    config = registry.CartesiaSTTConfiguration(
+        api_key="test-key", model="ink-2", language="es"
+    )
+    other_language = config.model_copy(update={"language": "en"})
+    stt = create_stt(config)
+    stt._request_reconnect = AsyncMock()
+    before = asdict(stt._settings)
+    factory = factory_for(stt, config)
+    tuning = {"stt": {"cartesia": {"settings": {"keyterm": ["Adega"]}}}}
+
+    # Neither the model nor the language travels: nothing to send.
+    assert not await retune(factory, other_language)
+    stt._request_reconnect.assert_not_awaited()
+
+    assert await retune(factory, other_language, tuning)
+    assert asdict(stt._settings) == {**before, "keyterm": ["Adega"]}
+    assert not await retune(factory, config, tuning)
+    stt._request_reconnect.assert_awaited_once()
+
+    assert await retune(factory, config)
+    assert asdict(stt._settings) == before
+    assert not await retune(factory, config)
+    assert stt._request_reconnect.await_count == 2
 
 
 @pytest.mark.asyncio
