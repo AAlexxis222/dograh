@@ -1030,6 +1030,7 @@ export function TemplateVariablesSection({
             let varsToSave = contextVars;
             if (newKey && newValue) {
                 varsToSave = { ...varsToSave, [newKey]: newValue };
+                handleAdd();
             }
             await onSave(varsToSave);
             toast.success(`Template variables saved. ${PUBLISH_WORKFLOW_REMINDER}`);
