@@ -104,6 +104,8 @@ interface UseWorkflowStateProps {
     onVersionSaved?: (version: SavedVersion) => void;
     initialWorkflowName: string;
     workflowId: number;
+    /** The saved version this editor shows; null for the one being edited. */
+    versionId?: number | null;
     /**
      * How the agent was first created (builder | template | blank | unknown),
      * for analytics attribution on manual node edits. Immutable.
@@ -125,6 +127,7 @@ interface UseWorkflowStateProps {
 export const useWorkflowState = ({
     initialWorkflowName,
     workflowId,
+    versionId = null,
     initialFlow,
     initialTemplateContextVariables,
     createdVia,
@@ -219,9 +222,10 @@ export const useWorkflowState = ({
             initialNodes,
             initialFlow?.edges ?? [],
             initialTemplateContextVariables,
+            versionId,
         );
         setInitialized(true);
-    }, [workflowId, initialWorkflowName, initialFlow?.nodes, initialFlow?.edges, initialTemplateContextVariables, initializeWorkflow, specsLoading, bySpecName]);
+    }, [workflowId, versionId, initialWorkflowName, initialFlow?.nodes, initialFlow?.edges, initialTemplateContextVariables, initializeWorkflow, specsLoading, bySpecName]);
 
     // Set up keyboard shortcuts for undo/redo
     useEffect(() => {
@@ -322,7 +326,7 @@ export const useWorkflowState = ({
                     workflow_id: workflowId,
                 },
             });
-            if (!isWorkflowOpen(workflowId)) return;
+            if (!isWorkflowOpen(workflowId, versionId)) return;
             // 422 surfaces under response.error, 200 with is_valid=true under
             // response.data. extractWorkflowErrors normalises both — empty
             // list means "valid" and clears any stale highlights.
@@ -332,7 +336,7 @@ export const useWorkflowState = ({
         } catch (error: unknown) {
             logger.error(`Unexpected validation error: ${error}`);
         }
-    }, [workflowId, user, applyWorkflowErrors]);
+    }, [workflowId, versionId, user, applyWorkflowErrors]);
 
     // Save workflow function. Returns version info from the API response.
     const saveWorkflow = useCallback(async (updateWorkflowDefinition: boolean = true): Promise<SavedVersion | undefined> => {
@@ -373,7 +377,7 @@ export const useWorkflowState = ({
                     workflow_definition: updateWorkflowDefinition ? flow : null,
                 },
             });
-            if (!isWorkflowOpen(workflowId)) return;
+            if (!isWorkflowOpen(workflowId, versionId)) return;
             if (response.error) {
                 // Backend rejected the save (e.g. 409 trigger-path conflict).
                 // When it carries structured WorkflowError items, reuse the
@@ -407,6 +411,7 @@ export const useWorkflowState = ({
         return result;
     }, [
         workflowId,
+        versionId,
         applySavedCanvas,
         user,
         validateWorkflow,
@@ -517,14 +522,14 @@ export const useWorkflowState = ({
                     detailFromError(response.error, "Failed to save template variables"),
                 );
             }
-            if (isWorkflowOpen(workflowId)) setTemplateContextVariables(variables);
+            if (isWorkflowOpen(workflowId, versionId)) setTemplateContextVariables(variables);
             reportVersion(response.data);
             logger.info('Template context variables saved successfully');
         } catch (error) {
             logger.error(`Error saving template context variables: ${error}`);
             throw error;
         }
-    }, [workflowId, user, setTemplateContextVariables, reportVersion]);
+    }, [workflowId, versionId, user, setTemplateContextVariables, reportVersion]);
 
     // Name-only PUT: renaming never touches the configuration document.
     const renameWorkflow = useCallback(async (name: string) => {

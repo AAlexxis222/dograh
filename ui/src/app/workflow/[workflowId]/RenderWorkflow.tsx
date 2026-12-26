@@ -117,7 +117,8 @@ function WorkflowEditor({
     const [versionsLoading, setVersionsLoading] = useState(false);
     const [versionsLoadingMore, setVersionsLoadingMore] = useState(false);
     const [versionsHasMore, setVersionsHasMore] = useState(false);
-    const [activeVersionId, setActiveVersionId] = useState<number | null>(initialSelectedVersion?.id ?? null);
+    const openVersionId = initialSelectedVersion?.id ?? null;
+    const [activeVersionId, setActiveVersionId] = useState<number | null>(openVersionId);
     const [comparingVersionId, setComparingVersionId] = useState<number | null>(null);
     const [versionDiffPair, setVersionDiffPair] = useState<{
         previousVersion: WorkflowVersionResponse;
@@ -189,6 +190,7 @@ function WorkflowEditor({
     } = useWorkflowState({
         initialWorkflowName,
         workflowId,
+        versionId: openVersionId,
         initialFlow,
         initialTemplateContextVariables,
         createdVia: initialCreatedVia,
@@ -404,7 +406,7 @@ function WorkflowEditor({
             path: { workflow_id: workflowId },
         });
         const draft = response.data;
-        if (draft && isWorkflowOpen(workflowId)) {
+        if (draft && isWorkflowOpen(workflowId, openVersionId)) {
             setCurrentVersionNumber(draft.version_number);
             setCurrentVersionStatus(draft.status);
             // Load draft nodes/edges via the Zustand store (same approach as handleSelectVersion)
@@ -417,7 +419,7 @@ function WorkflowEditor({
             // Refresh the version list so the new draft appears
             fetchVersions(true);
         }
-    }, [versions, handleSelectVersion, workflowId, setNodes, setEdges, setIsDirty, fetchVersions, initialSelectedVersion, navigateToVersion]);
+    }, [versions, handleSelectVersion, workflowId, openVersionId, setNodes, setEdges, setIsDirty, fetchVersions, initialSelectedVersion, navigateToVersion]);
 
     // After a successful publish, refresh the version list and update status
     const handlePublished = useCallback(() => {
@@ -459,13 +461,13 @@ function WorkflowEditor({
         if (response.error) throw new Error(detailFromError(response.error, 'Draft saved, but the canvas could not be refreshed. Reload to try again.'));
         if (!response.data) throw new Error('Draft saved, but the workflow could not be loaded.');
         await refreshTools();
-        if (!isWorkflowOpen(workflowId)) return;
+        if (!isWorkflowOpen(workflowId, openVersionId)) return;
         setNodes((response.data.workflow_definition.nodes ?? []) as FlowNode[]);
         setEdges((response.data.workflow_definition.edges ?? []) as FlowEdge[]);
         setIsDirty(false);
         await applySavedVersion({ versionNumber: response.data.version_number ?? undefined, versionStatus: response.data.version_status ?? undefined });
         toast.success('Agent updated');
-    }, [workflowId, setNodes, setEdges, setIsDirty, applySavedVersion, refreshTools]);
+    }, [workflowId, openVersionId, setNodes, setEdges, setIsDirty, applySavedVersion, refreshTools]);
 
     // Compute version label for the header.
     // Uses currentVersionNumber/Status which update immediately from save responses,
@@ -810,7 +812,7 @@ function WorkflowEditor({
                                                     onClick={() => {
                                                         void layoutNodes(nodes, edges, 'TB', rfInstance)
                                                             .then((positioned) => {
-                                                                if (positioned === nodes || !isWorkflowOpen(workflowId)) return;
+                                                                if (positioned === nodes || !isWorkflowOpen(workflowId, openVersionId)) return;
                                                                 setNodes(applyLayoutPositions(useWorkflowStore.getState().nodes, positioned));
                                                                 setIsDirty(true);
                                                             })

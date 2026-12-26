@@ -16,6 +16,8 @@ interface HistoryState {
 interface WorkflowState {
   // Workflow identification
   workflowId: number | null;
+  /** The saved version on screen; null for the one being edited. */
+  versionId: number | null;
   workflowName: string;
 
   // Flow state
@@ -47,7 +49,8 @@ interface WorkflowActions {
     workflowName: string,
     nodes: FlowNode[],
     edges: FlowEdge[],
-    templateContextVariables?: Record<string, string>
+    templateContextVariables?: Record<string, string>,
+    versionId?: number | null
   ) => void;
 
   // History management
@@ -134,6 +137,7 @@ const commitHistory = (
 export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   // Initial state
   workflowId: null,
+  versionId: null,
   workflowName: '',
   createdVia: null,
   nodes: [],
@@ -147,10 +151,11 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   rfInstance: null,
 
   // Actions
-  initializeWorkflow: (workflowId, workflowName, nodes, edges, templateContextVariables = {}) => {
+  initializeWorkflow: (workflowId, workflowName, nodes, edges, templateContextVariables = {}, versionId = null) => {
     const initialHistory: HistoryState = { nodes, edges, workflowName };
     set({
       workflowId,
+      versionId,
       workflowName,
       nodes,
       edges,
@@ -430,6 +435,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   clearStore: () => {
     set({
       workflowId: null,
+      versionId: null,
       workflowName: '',
       nodes: [],
       edges: [],
@@ -445,10 +451,14 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
 }));
 
 /**
- * Whether the store still holds this workflow. An answer that arrives after its
- * editor was left must not write: by then the store belongs to another workflow.
+ * Whether the store still holds this version of this workflow (null: the one being
+ * edited). An answer that arrives after its editor was left must not write: by then
+ * the store belongs to another workflow, or to another version of the same one.
  */
-export const isWorkflowOpen = (workflowId: number) => useWorkflowStore.getState().workflowId === workflowId;
+export const isWorkflowOpen = (workflowId: number, versionId: number | null) => {
+  const open = useWorkflowStore.getState();
+  return open.workflowId === workflowId && open.versionId === versionId;
+};
 
 // Selectors for common use cases
 export const useWorkflowNodes = () => useWorkflowStore((state) => state.nodes);

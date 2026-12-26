@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
     tools: vi.fn(),
     updateMetadata: vi.fn(),
     save: vi.fn(),
+    hookProps: vi.fn(),
     createDraft: vi.fn(),
     layout: vi.fn(),
     builderEnabled: true as boolean | undefined,
@@ -46,7 +47,10 @@ vi.mock('@/client', () => ({
 vi.mock('@/client/sdk.gen', () => ({
     updateWorkflowVersionMetadataApiV1WorkflowWorkflowIdVersionsDefinitionIdMetadataPatch: mocks.updateMetadata,
 }));
-vi.mock('./hooks/useWorkflowState', () => ({ useWorkflowState: () => ({ ...mocks.state, saveWorkflow: mocks.save }) }));
+vi.mock('./hooks/useWorkflowState', () => ({ useWorkflowState: (props: unknown) => {
+    mocks.hookProps(props);
+    return { ...mocks.state, saveWorkflow: mocks.save };
+} }));
 vi.mock('@/components/flow/renderer', () => ({ useNodeSpecs: () => ({ specs: [] }) }));
 vi.mock('@/context/OnboardingContext', () => ({ useOnboarding: () => ({ hasCompletedAction: () => true }) }));
 vi.mock('@/components/lead-forms/HireExpertNudge', () => ({ HireExpertNudge: () => null }));
@@ -206,6 +210,7 @@ it('loads the saved tool bindings even when refreshing the catalog fails', async
 
 it.each(['archived', 'published'])('opens a linked %s version read-only before history loads', async status => {
     render(<RenderWorkflow workflowId={12} initialWorkflowName="Agent" user={{ id: '1' }} initialSelectedVersion={version(3, status)} />);
+    expect(mocks.hookProps).toHaveBeenLastCalledWith(expect.objectContaining({ workflowId: 12, versionId: 103 }));
     expect(screen.getByTestId('canvas').getAttribute('data-editable')).toBe('false');
     expect(screen.getByTestId('tester').getAttribute('data-disabled')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
