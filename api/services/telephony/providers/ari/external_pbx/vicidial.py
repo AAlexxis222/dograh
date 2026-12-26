@@ -10,7 +10,7 @@ import aiohttp
 from loguru import logger
 
 from api.errors.failure import redact_failure_message
-from api.services.security.egress_guard import EgressBlocked
+from api.services.security.egress_guard import EgressBlocked, RefusalKind
 from api.services.telephony.providers.ari.egress import (
     VICIDIAL_AGENT_API,
     VICIDIAL_NON_AGENT_API,
@@ -47,6 +47,9 @@ def _retryable_http_status(status: int) -> bool:
 
 
 def _retryable_request_error(exc: Exception) -> bool:
+    if isinstance(exc, EgressBlocked):
+        # A DNS failure passes, as aiohttp's own does; a refusal by policy does not.
+        return exc.kind is RefusalKind.UNRESOLVED
     return isinstance(
         exc, (TimeoutError, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError)
     )
