@@ -27,6 +27,7 @@ vi.mock("@/components/flow/renderer", () => {
 });
 
 import { useWorkflowStore } from "@/app/workflow/[workflowId]/stores/workflowStore";
+import type { FlowEdge, FlowNode } from "@/components/flow/types";
 
 import { useWorkflowState } from "./useWorkflowState";
 
@@ -339,6 +340,91 @@ describe("useWorkflowState configuration provenance", () => {
             answer({ error: { detail: { is_valid: false, errors: [{ kind: "workflow", id: null, field: null, message: "No end node" }] } } });
         });
         expect(next.result.current.workflowValidationErrors).toEqual([]);
+    });
+
+    describe("the answer of a canvas save", () => {
+        const store = () => useWorkflowStore.getState();
+        const node = (id: string, data = {}): FlowNode => ({ id, type: "agentNode", position: { x: 0, y: 0 }, data: { name: id, ...data } });
+        const edge = (source: string, target: string): FlowEdge => ({ id: `${source}-${target}`, source, target, data: { label: "", condition: "" } });
+        const viewport = { x: 0, y: 0, zoom: 1 };
+        const initialFlow = { nodes: [node("a"), node("b")], edges: [edge("a", "b")], viewport };
+        const names = () => store().nodes.map(({ data }) => data.name);
+        const mintedPaths = () => store().nodes.map(({ data }) => data.trigger_path);
+
+        /** Sends the canvas and holds the answer: by default the definition sent, with a value minted in each node. */
+        async function send() {
+            const { result, unmount } = renderState({ initialFlow });
+            await waitFor(() => expect(result.current.configurationState).not.toBeNull());
+            result.current.rfInstance.current = { getViewport: () => viewport } as never;
+            act(() => store().setIsDirty(true));
+            let answer: (value: unknown) => void = () => {};
+            mocks.updateWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+            let saved: Promise<unknown> = Promise.resolve();
+            await act(async () => { saved = result.current.saveWorkflow(); });
+            const sent = mocks.updateWorkflow.mock.lastCall![0].body.workflow_definition;
+            const minted = { ...sent, nodes: sent.nodes.map((item: FlowNode) => ({ ...item, data: { name: item.data.name, trigger_path: `path-${item.id}` } })) };
+            const land = (response: unknown = { data: { workflow_definition: minted } }) =>
+                act(async () => { answer(response); await saved; });
+            return { result, unmount, land };
+        }
+
+        it.each([
+            ["a node added", () => store().addNode(node("c")), ["a", "b", "c"], ["path-a", "path-b", undefined], 1],
+            ["a node edited", () => store().updateNode("a", { data: { name: "edited" } }), ["edited", "b"], [undefined, "path-b"], 1],
+            ["a node moved", () => store().updateNode("a", { position: { x: 9, y: 9 } }), ["a", "b"], [undefined, "path-b"], 1],
+            ["a node deleted", () => store().deleteNode("a"), ["b"], ["path-b"], 0],
+            ["an edge added", () => store().addEdge(edge("b", "a")), ["a", "b"], ["path-a", "path-b"], 2],
+            ["an edge edited", () => store().updateEdge("a-b", { data: { label: "to b", condition: "" } }), ["a", "b"], ["path-a", "path-b"], 1],
+        ])("keeps %s while it was in flight, unsaved, and the next save sends it", async (_edit, change, expectedNames, paths, edges) => {
+            const { result, land } = await send();
+            act(change);
+            const { nodes: editedNodes, edges: editedEdges } = store();
+            await land();
+            expect(names()).toEqual(expectedNames);
+            expect(mintedPaths()).toEqual(paths);
+            expect(store().nodes.map(({ position }) => position)).toEqual(editedNodes.map(({ position }) => position));
+            expect(store().edges).toHaveLength(edges);
+            expect(store().edges.map(({ data }) => data.label)).toEqual(editedEdges.map(({ data }) => data.label));
+            expect(store().isDirty).toBe(true);
+            await act(async () => { await result.current.saveWorkflow(); });
+            const { nodes, edges: sentEdges } = mocks.updateWorkflow.mock.lastCall![0].body.workflow_definition;
+            expect(nodes.map(({ data }: FlowNode) => data.name)).toEqual(expectedNames);
+            expect(sentEdges).toHaveLength(edges);
+            expect(store().isDirty).toBe(false);
+        });
+
+        it("brings what the server minted when nothing was edited, also if a node was selected, measured or marked meanwhile", async () => {
+            const { result, land } = await send();
+            act(() => {
+                result.current.onNodesChange([
+                    { type: "select", id: "a", selected: true },
+                    { type: "dimensions", id: "b", dimensions: { width: 200, height: 80 } },
+                ]);
+                result.current.onEdgesChange([{ type: "select", id: "a-b", selected: true }]);
+                store().markNodeAsInvalid("a", "No prompt");
+                store().markEdgeAsInvalid("a-b", "No condition");
+            });
+            await land();
+            expect(mintedPaths()).toEqual(["path-a", "path-b"]);
+            expect(store().isDirty).toBe(false);
+        });
+
+        it("shows what was saved in an editor reopened on the definition from before the save", async () => {
+            const first = await send();
+            first.unmount();
+            renderState({ initialFlow: { nodes: [node("a")], edges: [], viewport } });
+            await first.land();
+            expect(names()).toEqual(["a", "b"]);
+            expect(store().isDirty).toBe(false);
+        });
+
+        it("changes nothing when the save was refused", async () => {
+            const { land } = await send();
+            act(() => store().addNode(node("c")));
+            const { nodes, edges } = store();
+            await land({ error: { detail: "nope" } });
+            expect(store()).toMatchObject({ nodes, edges, isDirty: true });
+        });
     });
 
     it("refuses to save before the layers are loaded", async () => {
