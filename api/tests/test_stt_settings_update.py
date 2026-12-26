@@ -5,7 +5,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from azure.cognitiveservices.speech import PropertyId
 from pipecat.services.google.stt import GoogleSTTService, GoogleSTTSettings
+from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.transcriptions.language import Language
 
 from api.services.configuration import registry
@@ -347,6 +349,20 @@ _LIVE_STT = {
 }
 
 
+# Knobs that need neither a message nor a new connection to go back to unset.
+_NOTHING_TO_SEND = {
+    # Applied to the transcripts as they arrive.
+    ("flux", "min_confidence"),
+    ("flux-en", "min_confidence"),
+    ("dograh", "min_confidence"),
+    ("speechmatics", "speaker_active_format"),
+    # Not sent to this model.
+    ("flux-en", "language_hints"),
+    # False, the one value the save takes, is what the provider does by itself.
+    ("sarvam", "vad_signals"),
+}
+
+
 @pytest.fixture
 def google_credentials(monkeypatch):
     """Application Default Credentials for the real Google STT, which opens nothing with them."""
@@ -400,8 +416,19 @@ async def test_a_transfer_leaves_an_untuned_agent_the_settings_of_an_untuned_cal
         )
 
     async def hand_over(stt, settings):
-        on_a_call(stt)
+        done = on_a_call(stt)
         await retune(factory_for(stt, config), config, document(settings))
+        if hasattr(stt, "_on_configure_acked"):
+            await stt._on_configure_acked()  # Flux holds the next one until then.
+        return done
+
+    def reaches_the_provider(stt, name, done):
+        if isinstance(stt, SegmentedSTTService) or (live, name) in _NOTHING_TO_SEND:
+            return True  # A segmented service sends its settings with each request.
+        # A message carries values: it cannot say that a setting is unset.
+        return "connection" in done or (
+            "message" in done and getattr(stt._settings, name) is not None
+        )
 
     def is_untuned(stt, name, before):
         after = getattr(stt._settings, name)
@@ -432,16 +459,61 @@ async def test_a_transfer_leaves_an_untuned_agent_the_settings_of_an_untuned_cal
             continue
         first_agent_tuned = build({name: tuned})
         assert getattr(first_agent_tuned._settings, name) != before, name
-        await hand_over(first_agent_tuned, {})
+        done = await hand_over(first_agent_tuned, {})
         assert is_untuned(first_agent_tuned, name, before), name
+        assert reaches_the_provider(first_agent_tuned, name, done), name
 
         second_agent_tuned = build({})
         await hand_over(second_agent_tuned, {name: tuned})
         assert getattr(second_agent_tuned._settings, name) != before, name
-        await hand_over(second_agent_tuned, {})
+        done = await hand_over(second_agent_tuned, {})
         assert is_untuned(second_agent_tuned, name, before), name
+        assert reaches_the_provider(second_agent_tuned, name, done), name
     # The save takes no value for turn_detection_mode but the untuned one.
     assert set(never_tuned) <= {"turn_detection_mode"}, "add a value to _TUNED_VALUES"
+
+
+def azure_connects_with(stt):
+    sent = stt._speech_config.get_property
+    return (
+        sent(PropertyId.Speech_SegmentationSilenceTimeoutMs),
+        sent(PropertyId.SpeechServiceResponse_ProfanityOption),
+        sent(PropertyId.SpeechServiceConnection_RecoLanguage),
+        stt._speech_config.region,
+        stt._speech_config.subscription_key,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_transfer_clears_the_segmentation_silence_azure_connects_with():
+    config = registry.AzureSpeechSTTConfiguration(api_key="test-key", language="es-ES")
+    english = config.model_copy(update={"language": "en-US"})
+    connection = ("es-ES", config.region, "test-key")
+
+    def document(**settings):
+        return {"stt": {"azure_speech": {"settings": settings}}}
+
+    stt = service_factory.create_stt_service(
+        SimpleNamespace(stt=config),
+        SimpleNamespace(transport_in_sample_rate=16000),
+        tuning=document(segmentation_silence_timeout_ms=3000, profanity="removed"),
+    )
+    done = on_a_call(stt)
+    factory = factory_for(stt, config)
+    assert azure_connects_with(stt) == ("3000", "removed", *connection)
+
+    # Each destination gets its own values, and nothing of the agent before it.
+    assert await retune(factory, config, document(profanity="raw"))
+    assert azure_connects_with(stt) == ("", "raw", *connection)
+    assert await retune(factory, english, document(segmentation_silence_timeout_ms=700))
+    assert azure_connects_with(stt) == ("700", "", "en-US", *connection[1:])
+    assert await retune(factory, config)
+    assert azure_connects_with(stt) == ("", "", *connection)
+    assert azure_connects_with(stt) == azure_connects_with(create_stt(config))
+    assert done == ["connection"] * 3
+
+    assert not await retune(factory, config)
+    assert done == ["connection"] * 3
 
 
 def test_asking_for_an_update_twice_gives_the_same_one():
