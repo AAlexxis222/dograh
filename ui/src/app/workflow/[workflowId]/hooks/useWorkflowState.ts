@@ -12,7 +12,7 @@ import posthog from "posthog-js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { useWorkflowStore } from "@/app/workflow/[workflowId]/stores/workflowStore";
+import { isWorkflowOpen, useWorkflowStore } from "@/app/workflow/[workflowId]/stores/workflowStore";
 import {
     createWorkflowRunApiV1WorkflowWorkflowIdRunsPost,
     updateWorkflowApiV1WorkflowWorkflowIdPut,
@@ -324,6 +324,7 @@ export const useWorkflowState = ({
                     workflow_id: workflowId,
                 },
             });
+            if (!isWorkflowOpen(workflowId)) return;
             // 422 surfaces under response.error, 200 with is_valid=true under
             // response.data. extractWorkflowErrors normalises both — empty
             // list means "valid" and clears any stale highlights.
@@ -375,6 +376,7 @@ export const useWorkflowState = ({
                     workflow_definition: updateWorkflowDefinition ? flow : null,
                 },
             });
+            if (!isWorkflowOpen(workflowId)) return;
             if (response.error) {
                 // Backend rejected the save (e.g. 409 trigger-path conflict).
                 // When it carries structured WorkflowError items, reuse the
@@ -534,7 +536,7 @@ export const useWorkflowState = ({
                     detailFromError(response.error, "Failed to save template variables"),
                 );
             }
-            setTemplateContextVariables(variables);
+            if (isWorkflowOpen(workflowId)) setTemplateContextVariables(variables);
             reportVersion(response.data);
             logger.info('Template context variables saved successfully');
         } catch (error) {
@@ -553,7 +555,7 @@ export const useWorkflowState = ({
         if (response.error) {
             throw new Error(detailFromError(response.error, "Failed to rename workflow"));
         }
-        useWorkflowStore.setState({ workflowName: name });
+        useWorkflowStore.getState().applySavedName(workflowId, name);
     }, [workflowId, user]);
 
     // Update rfInstance when it changes

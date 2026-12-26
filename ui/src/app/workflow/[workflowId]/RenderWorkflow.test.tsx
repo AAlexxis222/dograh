@@ -6,6 +6,7 @@ import type { WorkflowVersionResponse } from '@/client/types.gen';
 
 import { useWorkflow } from './contexts/WorkflowContext';
 import RenderWorkflow from './RenderWorkflow';
+import { useWorkflowStore } from './stores/workflowStore';
 
 const mocks = vi.hoisted(() => ({
     query: 'version=3&source=campaign',
@@ -93,6 +94,7 @@ const version = (number: number, status: string): WorkflowVersionResponse => ({
 
 beforeEach(() => {
     vi.clearAllMocks();
+    useWorkflowStore.setState({ workflowId: 12 });
     mocks.query = 'version=3&source=campaign';
     mocks.builderEnabled = true;
     mocks.versions.mockResolvedValue({ data: [version(21, 'draft'), version(20, 'published')] });
@@ -111,6 +113,18 @@ it('refreshes the canvas and draft version after saving a retained builder sessi
     expect(mocks.state.setIsDirty).toHaveBeenCalledWith(false);
     expect(screen.getByTestId('version-label').textContent).toContain('v22');
     expect(mocks.replace).not.toHaveBeenCalled();
+});
+
+it('leaves the canvas alone when the builder finishes after another workflow was opened', async () => {
+    mocks.query = 'view=builder';
+    mocks.workflow.mockResolvedValue({ data: { workflow_definition: { nodes: [], edges: [] }, version_number: 22, version_status: 'draft' } });
+    render(<RenderWorkflow workflowId={12} initialWorkflowName="Agent" user={{ id: '1' }} />);
+    await waitFor(() => expect(mocks.tools).toHaveBeenCalledOnce());
+    useWorkflowStore.setState({ workflowId: 13 });
+    fireEvent.click(screen.getByRole('button', { name: 'Builder saved' }));
+    await waitFor(() => expect(mocks.tools).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(mocks.state.setNodes).not.toHaveBeenCalled();
 });
 
 it('holds test calls while the builder is applying changes', () => {

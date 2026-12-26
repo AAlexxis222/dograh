@@ -291,6 +291,26 @@ describe("useWorkflowState configuration provenance", () => {
         expect([undefined, "Agent B"]).toContain(body.name);
     });
 
+    it.each(["canvas", "variables"])("a %s save that answers after its editor was left writes nothing into the next one", async (kind) => {
+        const first = renderState({ initialTemplateContextVariables: { customer: "Ada" } });
+        await waitFor(() => expect(first.result.current.configurationState).not.toBeNull());
+        first.result.current.rfInstance.current = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }) } as never;
+        let answer: (value: unknown) => void = () => {};
+        mocks.updateWorkflow.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+        const saved = kind === "canvas"
+            ? first.result.current.saveWorkflow()
+            : first.result.current.saveTemplateContextVariables({ customer: "Eve" });
+        first.unmount();
+        const variables = { plan: "gold" };
+        const next = renderState({ workflowId: 43, initialTemplateContextVariables: variables });
+        await act(async () => {
+            answer({ data: { workflow_definition: { nodes: [{ id: "of-42", data: {} }], edges: [] } } });
+            await saved;
+        });
+        expect(next.result.current.nodes).toEqual([]);
+        expect(next.result.current.templateContextVariables).toEqual(variables);
+    });
+
     it("refuses to save before the layers are loaded", async () => {
         mocks.getEffective.mockResolvedValueOnce({ error: { detail: "boom" } });
         const { result } = renderState();

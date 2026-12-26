@@ -69,6 +69,8 @@ interface WorkflowActions {
 
   // Workflow metadata
   setWorkflowName: (name: string) => void;
+  /** The name the server now has; nothing to save, and nothing to do if another workflow is open. */
+  applySavedName: (workflowId: number, name: string) => void;
   // How the agent was first created (builder|template|blank|unknown), for
   // analytics attribution on manual node edits/deletes. Not history-tracked.
   createdVia: string | null;
@@ -353,6 +355,10 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     );
   },
 
+  applySavedName: (workflowId, workflowName) => {
+    if (get().workflowId === workflowId) set({ workflowName });
+  },
+
   setCreatedVia: (createdVia) => set({ createdVia }),
 
   setTemplateContextVariables: (templateContextVariables) => {
@@ -425,6 +431,12 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     });
   },
 }));
+
+/**
+ * Whether the store still holds this workflow. An answer that arrives after its
+ * editor was left must not write: by then the store belongs to another workflow.
+ */
+export const isWorkflowOpen = (workflowId: number) => useWorkflowStore.getState().workflowId === workflowId;
 
 // Selectors for common use cases
 export const useWorkflowNodes = () => useWorkflowStore((state) => state.nodes);

@@ -166,8 +166,7 @@ export const useWorkflowConfiguration = ({ workflowId, user, reportVersion }: Us
                 }
 
                 reportVersion(response.data);
-                // Set name directly in the store to avoid setWorkflowName which marks isDirty: true
-                useWorkflowStore.setState({ workflowName: name });
+                useWorkflowStore.getState().applySavedName(workflowId, name);
                 // Re-read the layers: the API is the only merger, so `effective`
                 // and provenance come back from it rather than being recomputed here.
                 // The write already landed; a failed re-read must not read as success

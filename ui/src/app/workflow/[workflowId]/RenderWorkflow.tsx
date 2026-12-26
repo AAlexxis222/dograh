@@ -36,7 +36,7 @@ import { WorkflowTesterPanel } from './components/WorkflowTesterPanel';
 import { WorkflowVersionDiffDialog } from './components/WorkflowVersionDiffDialog';
 import { WorkflowProvider } from "./contexts/WorkflowContext";
 import { type SavedVersion, useWorkflowState } from "./hooks/useWorkflowState";
-import { useWorkflowStore } from './stores/workflowStore';
+import { isWorkflowOpen, useWorkflowStore } from './stores/workflowStore';
 import { applyLayoutPositions, layoutNodes } from './utils/layoutNodes';
 
 const edgeTypes = {
@@ -404,7 +404,7 @@ function WorkflowEditor({
             path: { workflow_id: workflowId },
         });
         const draft = response.data;
-        if (draft) {
+        if (draft && isWorkflowOpen(workflowId)) {
             setCurrentVersionNumber(draft.version_number);
             setCurrentVersionStatus(draft.status);
             // Load draft nodes/edges via the Zustand store (same approach as handleSelectVersion)
@@ -459,6 +459,7 @@ function WorkflowEditor({
         if (response.error) throw new Error(detailFromError(response.error, 'Draft saved, but the canvas could not be refreshed. Reload to try again.'));
         if (!response.data) throw new Error('Draft saved, but the workflow could not be loaded.');
         await refreshTools();
+        if (!isWorkflowOpen(workflowId)) return;
         setNodes((response.data.workflow_definition.nodes ?? []) as FlowNode[]);
         setEdges((response.data.workflow_definition.edges ?? []) as FlowEdge[]);
         setIsDirty(false);
@@ -809,7 +810,7 @@ function WorkflowEditor({
                                                     onClick={() => {
                                                         void layoutNodes(nodes, edges, 'TB', rfInstance)
                                                             .then((positioned) => {
-                                                                if (positioned === nodes) return;
+                                                                if (positioned === nodes || !isWorkflowOpen(workflowId)) return;
                                                                 setNodes(applyLayoutPositions(useWorkflowStore.getState().nodes, positioned));
                                                                 setIsDirty(true);
                                                             })
