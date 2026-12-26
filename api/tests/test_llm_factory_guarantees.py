@@ -1,5 +1,6 @@
 """VOZ-SYNC-16: what the factory's LLM branches guarantee, alone and under a fallback policy."""
 
+import secrets
 import socket
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -91,7 +92,17 @@ def test_the_extraction_role_reaches_every_fallback_target(opted_in, expected):
 
 
 @pytest.mark.parametrize(
-    "provider", ["dograh", "groq", "huggingface", "minimax", "openrouter", "sarvam"]
+    "provider",
+    [
+        "atlascloud",
+        "dograh",
+        "groq",
+        "hopper",
+        "huggingface",
+        "minimax",
+        "openrouter",
+        "sarvam",
+    ],
 )
 def test_an_empty_key_is_a_named_refusal_at_call_start(provider):
     config = SimpleNamespace(llm=REGISTRY[ServiceType.LLM][provider](api_key=""))
@@ -102,6 +113,28 @@ def test_an_empty_key_is_a_named_refusal_at_call_start(provider):
     assert detail["code"] == "api_key_missing"
     assert detail["where"] == f"llm.{provider}.api_key"
     assert provider in detail["reason"] and provider in detail["hint"]
+
+
+# google_vertex has no API key: it signs in with a Google service account.
+@pytest.mark.parametrize(
+    "provider", sorted(REGISTRY[ServiceType.LLM].keys() - {"google_vertex"})
+)
+def test_the_platforms_openai_key_never_leaves_for_another_provider(
+    provider, monkeypatch
+):
+    # The OpenAI client takes OPENAI_API_KEY from the environment when it is
+    # given no key, whatever host it is built for.
+    platform_key = secrets.token_hex(16)
+    monkeypatch.setenv("OPENAI_API_KEY", platform_key)
+    try:
+        llm = create_llm_service_from_provider(
+            provider, "some-model", None, endpoint="https://example.openai.azure.com"
+        )
+    except (HTTPException, ValueError):
+        return  # refused for want of a key
+    client = getattr(llm, "_client", None)
+    if getattr(client, "api_key", None) == platform_key:
+        assert client.base_url.host == "api.openai.com"
 
 
 async def test_a_cold_fallback_host_does_not_build_the_primary_twice(
