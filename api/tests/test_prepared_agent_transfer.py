@@ -83,10 +83,9 @@ async def test_transfer_uses_destination_settings_and_original_pooled_key(
     assert (
         runtime.user_config.llm.api_key == runtime.user_config.tts.api_key == "secret-b"
     )
-    assert (
-        factory_module.create_llm_service.call_args.kwargs["correlation_id"]
-        == "authorized-correlation"
-    )
+    built = factory_module.create_llm_service.call_args.kwargs
+    assert built["correlation_id"] == "authorized-correlation"
+    assert built["role"] == "conversation"
 
 
 @pytest.mark.asyncio

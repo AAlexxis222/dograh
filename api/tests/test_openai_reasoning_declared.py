@@ -32,6 +32,7 @@ from pipecat.services.openai.responses.llm import (
 )
 
 from api.errors.knob_refusal import KnobRefusal
+from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.temperature import resolve_temperature
 from api.services.pipecat.openai_efforts import (
     _ROWS,
@@ -40,7 +41,10 @@ from api.services.pipecat.openai_efforts import (
     wire_params,
 )
 from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
-from api.services.pipecat.service_factory import create_llm_service_from_provider
+from api.services.pipecat.service_factory import (
+    create_llm_service,
+    create_llm_service_from_provider,
+)
 from api.tests.service_tuning._transport import (
     chat_payload,
     one_responses_turn,
@@ -379,6 +383,66 @@ def test_an_effort_next_to_tools_over_chat_starts_with_one_warning(model):
 )
 def test_no_warning_where_the_tools_limit_does_not_apply(model, options):
     assert _build_warnings(model, **options)[1] == []
+
+
+def _untuned_build(provider, model, fallback=None, **role):
+    """An LLM nobody tuned, and the warnings of its build."""
+    document = {"llm": {"provider": provider, "model": model, "api_key": "k"}}
+    if fallback:
+        target = {**document["llm"], "model": fallback}
+        rules = [{"condition": {"type": "error"}, "target": target}]
+        document["llm_fallback"] = {"rules": rules}
+    config = EffectiveAIModelConfiguration.model_validate(document)
+    warnings = []
+    sink = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING")
+    try:
+        llm = create_llm_service(config, **role)
+    finally:
+        logger.remove(sink)
+    return llm, warnings
+
+
+@pytest.mark.parametrize(
+    "model", ["gpt-6-luna", "gpt-6-sol", "gpt-6-astra", "gpt-6.1-sol"]
+)
+def test_an_untuned_conversation_starts_with_one_warning_of_the_tools_limit(model):
+    llm, warnings = _untuned_build("openai", model, role="conversation")
+    assert _impact_knobs(chat_payload(llm)) == {"reasoning_effort": "medium"}
+    assert len(warnings) == 1
+    said = warnings[0]
+    assert model in said and "'medium'" in said and "takes no tools" in said
+    assert "llm.openai.options.api to responses" in said
+    assert ("to none" in said) is (model in ("gpt-6-luna", "gpt-6-sol"))
+
+
+def test_an_untuned_fallback_target_is_warned_of_by_its_own_name():
+    _, warnings = _untuned_build(
+        "openai", "gpt-4.1", fallback="gpt-6-luna", role="conversation"
+    )
+    assert len(warnings) == 1 and "gpt-6-luna" in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "provider, model, role",
+    [
+        *(
+            ("openai", model, {"role": "conversation"})
+            for model in (
+                *("gpt-4.1", "gpt-5-mini", "gpt-5.1", "gpt-5.4-mini", "gpt-5.5"),
+                *("gpt-5.6-luna", "gpt-5.1-codex", "gpt-5.1-chat-latest"),
+            )
+        ),
+        ("atlascloud", "gpt-6-astra", {"role": "conversation"}),
+        ("openrouter", "openai/gpt-6-luna", {"role": "conversation"}),
+        ("openai", "gpt-6-luna", {"role": "inference"}),
+        ("openai", "gpt-6-luna", {"role": "extraction"}),
+        ("openai", "gpt-6-luna", {"role": "voicemail"}),
+        # QA, previews and the final extraction name no role.
+        ("openai", "gpt-6-luna", {}),
+    ],
+)
+def test_no_other_untuned_build_warns_of_the_tools_limit(provider, model, role):
+    assert _untuned_build(provider, model, **role)[1] == []
 
 
 # --- one answer to "does this model take a temperature" ----------------------
