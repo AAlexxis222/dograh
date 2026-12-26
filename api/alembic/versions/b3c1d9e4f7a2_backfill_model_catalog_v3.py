@@ -590,7 +590,7 @@ def _may_carry_secret(url):
         return True
     # The authority is read from the text: urlsplit finds none in "https:////user:password@host", among others.
     text = re.sub(r"[\t\r\n]", "", url).strip()
-    rest = re.sub(r"^(?:[a-z][a-z0-9+.\-]*:)?[/\\]*", "", text, flags=re.I)
+    rest = re.sub(r"^(?:[a-z][a-z0-9+.\-]*:|[/\\])*", "", text, flags=re.I)
     authority = re.split(r"[/\\?#]", rest, maxsplit=1)[0]
     if "@" in authority or "?" in text or "#" in text:
         return True

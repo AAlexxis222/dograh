@@ -149,7 +149,7 @@ def _is_more_than_an_address(url: str) -> bool:
     ``urlparse`` finds user info only behind "//", so the authority is also read as what precedes the path, whatever
     scheme and slashes are written before it. The backfill migration keeps a frozen copy of this rule."""
     text = re.sub(r"[\t\r\n]", "", url).strip()
-    rest = re.sub(r"^(?:[a-z][a-z0-9+.\-]*:)?[/\\]*", "", text, flags=re.IGNORECASE)
+    rest = re.sub(r"^(?:[a-z][a-z0-9+.\-]*:|[/\\])*", "", text, flags=re.IGNORECASE)
     authority = re.split(r"[/\\?#]", rest, maxsplit=1)[0]
     parts = urlparse(url)
     return bool(
