@@ -309,6 +309,8 @@ def test_a_secret_in_an_organization_url_stops_the_upgrade_before_it_writes(fiel
     message = str(caught.value)
     assert f"organization {ORGANIZATION}" in message
     assert f"stt {field}" in message and "hint=" in message
+    # The earlier revisions are committed: the previous release starts only if it does not migrate.
+    assert "RUN_MIGRATIONS_ON_START=false" in message and "dump" in message
     assert URL_TOKEN not in message and "proxy.example" not in message
     assert connection.written == {}
 
