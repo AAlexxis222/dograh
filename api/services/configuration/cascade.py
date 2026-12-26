@@ -388,5 +388,7 @@ def run_config_with_credentials(workflow_run) -> dict[str, Any]:
             lambda: _pinned_configurations(workflow_run),
             definition_id=getattr(workflow_run, "definition_id", None),
             run_id=getattr(workflow_run, "id", None),
+            # Of the keys passed through, only the retired ones hold secrets.
+            unread_roots=PASSTHROUGH_KEYS,
         )
     return run_config_without_credentials(workflow_run)

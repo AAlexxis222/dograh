@@ -9,7 +9,8 @@ A run's configuration is read through two seams. ``cascade.run_config_without_cr
 ``WorkflowRunClient.get_workflow_run_config_without_credentials`` hand out the document as stored, references
 included, for readers that need no credential (timeouts, PBX field mappings): a reference that no longer resolves
 cannot break them. ``cascade.run_config_with_credentials`` resolves every credential against the pinned definition and
-fails closed (VOZ-AC-B0-28 shape): ``CredentialRefUnresolved`` on a reference that no longer resolves,
+fails closed (VOZ-AC-B0-28 shape): ``CredentialRefUnresolved`` on a reference that no longer resolves (one under a
+retired model key, which a save drops and nothing reads, is left out instead),
 ``CredentialRedacted`` on a ``REDACTED`` leaf, rather than handing a provider a placeholder. A plain value (a run
 frozen before the redaction migration) passes through until the contraction.
 
@@ -159,12 +160,16 @@ def resolve_credential_refs(
     *,
     definition_id: int | None,
     run_id: int | None,
+    unread_roots: frozenset[str] = frozenset(),
 ) -> Any:
     """Copy of ``frozen`` with every reference replaced by the pinned definition's value at the same path.
 
     ``pinned`` returns that definition's document and is called only when a reference is present, so a run without
     one never touches its definition. Plain values are returned as they are; a ``REDACTED`` leaf raises, the value
-    it stood for is gone."""
+    it stood for is gone.
+
+    A reference that does not resolve raises, except under ``unread_roots``, the root keys whose secrets no reader
+    uses: there the leaf is left out."""
     resolved = copy.deepcopy(frozen)
     if not isinstance(resolved, dict):
         return resolved
@@ -176,19 +181,23 @@ def resolve_credential_refs(
         match = _REF.fullmatch(value) if isinstance(value, str) else None
         if match is None:
             continue
+        unresolved = None
         if int(match.group(1)) != definition_id:
-            raise CredentialRefUnresolved(
-                where,
+            unresolved = (
                 f"the reference names workflow definition {match.group(1)}, "
-                f"the run pins {definition_id}",
+                f"the run pins {definition_id}"
             )
-        if source is None:
-            document = pinned()
-            source = document if isinstance(document, dict) else {}
-        found, value = value_at(source, path)
-        if not found or value in _EMPTY:
-            raise CredentialRefUnresolved(
-                where, f"workflow definition {definition_id} holds no value there"
-            )
-        container[key] = copy.deepcopy(value)
+        else:
+            if source is None:
+                document = pinned()
+                source = document if isinstance(document, dict) else {}
+            found, value = value_at(source, path)
+            if not found or value in _EMPTY:
+                unresolved = f"workflow definition {definition_id} holds no value there"
+        if unresolved is None:
+            container[key] = copy.deepcopy(value)
+        elif path[0] in unread_roots:
+            del container[key]
+        else:
+            raise CredentialRefUnresolved(where, unresolved)
     return resolved
