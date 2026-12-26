@@ -35,7 +35,6 @@ from api.services.configuration.registry import (
     get_service_configuration,
 )
 from api.services.configuration.secret_destination import same_service_destination
-from api.services.security.secret_surfaces import SECRET_LEAF_NAMES
 from api.utils.url_security import validate_user_configured_service_url
 
 ROLES = ("llm", "stt", "tts", "realtime", "embeddings")
@@ -273,7 +272,7 @@ def connection_credential_updates(
             updates.setdefault("aws_session_token", None)
     kept = [
         field
-        for field in SECRET_LEAF_NAMES
+        for field in sorted(CREDENTIAL_FIELDS)
         if row.credentials.get(field) and field not in updates
     ]
     if kept and not all(
@@ -743,7 +742,7 @@ async def hydrate_model_configuration_snapshot(
         if fields["provider"].default != selection["provider"]:
             raise _invalid("Prepared provider does not match connection")
         checked = checked_sections is None or role in checked_sections
-        secret_fields = [field for field in SECRET_LEAF_NAMES if field in fields]
+        secret_fields = sorted(CREDENTIAL_FIELDS & fields.keys())
         secrets = [field for field in secret_fields if row.credentials.get(field)]
         moved = not _same_connection_destination(
             role,
