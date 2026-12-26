@@ -240,10 +240,25 @@ class Source:
     where: str = ""
 
 
+# The versions a run can start on: the draft, the published ones, and every version a campaign of the organization pins
+# in its traffic split, by the rule of the catalog backfill (b3c1d9e4f7a2, _LEGACY_ROWS_SQL). The other archived ones
+# are not read.
+_DEFINITIONS_IN_USE = """
+WHERE status IN ('draft', 'published')
+   OR ((SELECT w.organization_id FROM workflows w WHERE w.id = workflow_definitions.workflow_id),
+       to_jsonb(workflow_definitions.id)) IN (
+       SELECT c.organization_id, pins.definition_id
+       FROM campaigns c
+       CROSS JOIN LATERAL jsonb_path_query(
+           c.orchestrator_metadata::jsonb,
+           '$.traffic_split.variants[*].workflow_definition_id'
+       ) AS pins(definition_id))
+"""
+
 _SOURCES = (
     Source("workflow", "workflows", "workflow_configurations", "WHERE released_definition_id IS NOT NULL"),
-    Source("workflow_definition", "workflow_definitions", "workflow_configurations", "WHERE status IN ('draft', 'published')"),
-    Source("workflow_definition_json", "workflow_definitions", "workflow_json", "WHERE status IN ('draft', 'published')"),
+    Source("workflow_definition", "workflow_definitions", "workflow_configurations", _DEFINITIONS_IN_USE),
+    Source("workflow_definition_json", "workflow_definitions", "workflow_json", _DEFINITIONS_IN_USE),
     Source("workflow_template", "workflow_templates", "template_json"),
     Source("model_configuration", "model_configurations", "configuration", "WHERE is_active"),
     Source("org", "organization_configurations", "value", "WHERE key <> 'MODEL_CONFIGURATION_V2'"),
