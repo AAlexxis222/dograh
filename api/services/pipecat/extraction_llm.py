@@ -3,9 +3,8 @@ And the retry of the client builds that run after the call."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from typing import Any
-
-from fastapi import HTTPException
 
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import ServiceProviders
@@ -18,12 +17,19 @@ from api.services.security.egress_guard import (
 )
 
 RETRY_DELAYS = (2.0, 5.0)
+_attempts_left: ContextVar[bool] = ContextVar("build_attempts_left", default=False)
 
 
-def _host_unresolved(exc: HTTPException) -> bool:
-    """Whether the build was refused only because the provider's host did not resolve."""
+def build_will_be_repeated(exc: Exception) -> bool:
+    """Whether ``retry_unresolved_host`` repeats the build that failed with ``exc``: only when
+    the provider's host did not resolve, and not after the last attempt. The service factory
+    asks it too, so that it reports only a failure that stands."""
     refusal = exc.__cause__
-    return isinstance(refusal, EgressBlocked) and refusal.kind is RefusalKind.UNRESOLVED
+    return (
+        _attempts_left.get()
+        and isinstance(refusal, EgressBlocked)
+        and refusal.kind is RefusalKind.UNRESOLVED
+    )
 
 
 async def retry_unresolved_host[T](build: Callable[[], Awaitable[T]]) -> T:
@@ -31,11 +37,14 @@ async def retry_unresolved_host[T](build: Callable[[], Awaitable[T]]) -> T:
     lookup gets here the attempts a network error gets in the request. Any other build
     failure is final."""
     for delay in RETRY_DELAYS:
+        token = _attempts_left.set(True)
         try:
             return await build()
-        except HTTPException as exc:
-            if not _host_unresolved(exc):
+        except Exception as exc:
+            if not build_will_be_repeated(exc):
                 raise
+        finally:
+            _attempts_left.reset(token)
         await asyncio.sleep(delay)
     return await build()
 

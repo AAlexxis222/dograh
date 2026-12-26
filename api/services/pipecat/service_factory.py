@@ -274,14 +274,17 @@ def _report_service_factory_failures(
             except ServiceHostUnresolved:
                 raise  # not a failure: build_resolving_service_hosts resolves the host and builds again
             except Exception as exc:
-                log_failure(
-                    classify_exception(
-                        exc,
-                        source=source,
-                        provider=provider,
-                        error_owner=error_owner,
+                from api.services.pipecat.extraction_llm import build_will_be_repeated
+
+                if not build_will_be_repeated(exc):
+                    log_failure(
+                        classify_exception(
+                            exc,
+                            source=source,
+                            provider=provider,
+                            error_owner=error_owner,
+                        )
                     )
-                )
                 raise
 
             service = annotate_failure_metadata(
