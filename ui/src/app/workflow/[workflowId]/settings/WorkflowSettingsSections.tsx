@@ -259,7 +259,10 @@ function GeneralSection({
 }) {
     const { externalPbxIntegrationsEnabled } = useOrgConfig();
     const { effective, base } = configuration;
-    const [name, setName] = useState(workflowName);
+    // Set only while the user has typed another name here: a rename made in the
+    // editor's header shows in the field, and a save does not revert it.
+    const [editedName, setEditedName] = useState<string | null>(null);
+    const name = editedName ?? workflowName;
     const [ambientNoiseConfig, setAmbientNoiseConfig] = useState<AmbientNoiseConfiguration>(
         effective.ambient_noise_configuration,
     );
@@ -419,7 +422,8 @@ function GeneralSection({
         setIsSaving(true);
         const callDispositionRowsAtSave = callDispositionRows;
         try {
-            await onSave(patch, name);
+            await onSave(patch, editedName ?? undefined);
+            setEditedName(null);
             setCallDispositionRows((current) => (
                 current === callDispositionRowsAtSave
                     ? current.map((row, index) => ({
@@ -455,7 +459,7 @@ function GeneralSection({
                     <Input
                         id="workflow_name"
                         value={name}
-                        onChange={(e) => setName(e.target.value)}
+                        onChange={(e) => setEditedName(e.target.value === workflowName ? null : e.target.value)}
                         placeholder="Enter Agent name"
                     />
                 </div>
