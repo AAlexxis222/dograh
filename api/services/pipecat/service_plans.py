@@ -10,11 +10,12 @@ start and, for speech recognition, when a transfer updates the live one.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from google.genai.types import ProactivityConfig, ThinkingConfig
 
+from api.services.configuration.options import DEEPGRAM_DEFAULT_ENDPOINTING_MS
 from api.services.configuration.registry import (
     BaseSTTConfiguration,
     ServiceProviders,
@@ -34,9 +35,21 @@ from api.services.pipecat.service_tuning_specs import (
     SPECS,
     grok_language_hint_at_build,
 )
+from pipecat.services.assemblyai.stt import AssemblyAISTTSettings
+from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTSettings
+from pipecat.services.deepgram.stt import DeepgramSTTSettings
 from pipecat.services.elevenlabs.dialogue.tts import ElevenLabsDialogueTTSSettings
 from pipecat.services.google.gemini_live.llm import ContextWindowCompressionParams
+from pipecat.services.google.stt import GoogleSTTSettings
 from pipecat.services.openai.realtime.events import InputAudioNoiseReduction, Reasoning
+from pipecat.services.smallest.stt import SmallestSTTSettings
+from pipecat.services.speechmatics.stt import (
+    AdditionalVocabEntry,
+    SpeakerIdentifier,
+    SpeechmaticsSTTSettings,
+    TurnDetectionMode,
+)
+from pipecat.services.stt_service import STTSettings
 from pipecat.transcriptions.language import Language
 
 
@@ -138,12 +151,6 @@ def _nova_plan(plan, model: str):
 
 def _speechmatics_plan(plan):
     """A Speechmatics plan with the objects its service reads in place of the JSON."""
-    from pipecat.services.speechmatics.stt import (
-        AdditionalVocabEntry,
-        SpeakerIdentifier,
-        TurnDetectionMode,
-    )
-
     return coerce_settings(
         plan,
         {
@@ -216,6 +223,91 @@ def stt_plan(
     if provider == ServiceProviders.GLADIA:
         return _gladia_plan(plan)
     return plan
+
+
+@dataclass(frozen=True)
+class SttTuningNote:
+    """What a live STT has to remember about its tuning, for the next transfer."""
+
+    untuned: dict[str, Any] = field(default_factory=dict)
+    """``untuned_stt_settings`` of the call; a setting not in it is None untuned."""
+    tuned: frozenset[str] = frozenset()
+    """The settings the agent on the call tunes now."""
+
+
+def untuned_stt_settings(
+    stt_settings: STTSettings,
+    config: BaseSTTConfiguration,
+    keyterms: list[str] | None,
+) -> dict[str, Any]:
+    """The settings of a call's STT that are not None when nothing tunes them.
+
+    A tuned service no longer says what its knobs would have been, and a
+    transfer to an agent that does not tune them has to put that back. These
+    are the values ``create_stt_service`` fixes for the call and the defaults of
+    the pipecat constructors, repeated here; test_stt_settings_update.py holds
+    every one to the services themselves.
+    """
+    return {
+        DeepgramFluxSTTSettings: {
+            "eager_eot_threshold": 0.5,
+            "eot_threshold": 0.7,
+            "eot_timeout_ms": 3000,
+            "keyterm": keyterms or [],
+            # None at connect, where it means "not sent". A live Flux takes the
+            # change in a message, which has to say what not sent stands for.
+            "numerals": False,
+            "profanity_filter": False,
+        },
+        DeepgramSTTSettings: {
+            "detect_entities": False,
+            "diarize": False,
+            "dictation": False,
+            "endpointing": getattr(config, "endpointing_ms", None)
+            or DEEPGRAM_DEFAULT_ENDPOINTING_MS,
+            "interim_results": True,
+            "keyterm": keyterms or [],
+            "numerals": False,
+            "profanity_filter": False,
+            "punctuate": True,
+            "smart_format": False,
+        },
+        GoogleSTTSettings: {
+            "enable_automatic_punctuation": True,
+            "enable_interim_results": True,
+            "enable_spoken_emojis": False,
+            "enable_spoken_punctuation": False,
+            "enable_voice_activity_events": False,
+            "enable_word_confidence": False,
+            "enable_word_time_offsets": False,
+            "profanity_filter": False,
+        },
+        AssemblyAISTTSettings: {
+            "continuous_partials": True,
+            "format_turns": True,
+            "formatted_finals": True,
+            "keyterms_prompt": keyterms or None,
+        },
+        SpeechmaticsSTTSettings: {
+            "additional_vocab": [
+                AdditionalVocabEntry(content=term) for term in keyterms or []
+            ],
+            "known_speakers": [],
+            "turn_detection_mode": TurnDetectionMode.EXTERNAL,
+        },
+        SmallestSTTSettings: {
+            "diarize": False,
+            "endpointing": True,
+            "format": True,
+            "full_transcript": False,
+            "keywords": "",
+            "numerals": "auto",
+            "redact_pci": False,
+            "redact_pii": False,
+            "sentence_timestamps": False,
+            "word_timestamps": False,
+        },
+    }.get(type(stt_settings), {})
 
 
 def tts_provider_ctor(plan) -> dict:

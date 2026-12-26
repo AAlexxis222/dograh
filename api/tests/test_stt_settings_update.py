@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from pipecat.services.google.stt import GoogleSTTService, GoogleSTTSettings
@@ -11,6 +11,11 @@ from pipecat.transcriptions.language import Language
 from api.services.configuration import registry
 from api.services.pipecat import service_factory
 from api.services.pipecat.agent_runtime_factory import AgentRuntimeFactory
+from api.services.pipecat.service_tuning_specs import (
+    SPECS,
+    provider_turn_fields,
+    validate_service_tuning,
+)
 
 
 @pytest.mark.parametrize(
@@ -307,6 +312,125 @@ def test_unsupported_updates_do_not_mutate_service(
         )
         is None
     )
+
+
+# The values a knob is tuned to below: the first one the save accepts for it and
+# that is not what it has untuned.
+_TUNED_VALUES = (
+    *(True, False, 0.5, 50, "x", ["pt"]),
+    *("near-field", "near_field", "balanced", "low", "raw"),
+    {"phrase_sets": []},
+    {"temperature": 0.1},
+    [{"content": "x"}],
+    [{"label": "x", "speaker_identifiers": ["x"]}],
+)
+
+# Every STT a transfer can update live, by a name for the test.
+_LIVE_STT = {
+    "nova": ("DeepgramSTTConfiguration", {"endpointing_ms": 400}, {}),
+    "flux": ("DeepgramSTTConfiguration", {"model": "flux-general-multi"}, {}),
+    "flux-en": ("DeepgramSTTConfiguration", {"model": "flux-general-en"}, {}),
+    "dograh": ("DograhSTTService", {"language": "es"}, {}),
+    "ink-whisper": ("CartesiaSTTConfiguration", {}, {}),
+    "ink-2": ("CartesiaSTTConfiguration", {"model": "ink-2"}, {}),
+    "openai": ("OpenAISTTConfiguration", {}, {}),
+    "openai-realtime": ("OpenAISTTConfiguration", {}, {"api": "realtime"}),
+    "google": ("GoogleSTTConfiguration", {}, {}),
+    "sarvam": ("SarvamSTTConfiguration", {"model": "saaras:v3"}, {}),
+    "speaches": ("SpeachesSTTConfiguration", {}, {}),
+    "huggingface": ("HuggingFaceSTTConfiguration", {}, {}),
+    "assemblyai": ("AssemblyAISTTConfiguration", {}, {}),
+    "speechmatics": ("SpeechmaticsSTTConfiguration", {}, {}),
+    "azure": ("AzureSpeechSTTConfiguration", {}, {}),
+    "smallest": ("SmallestAISTTConfiguration", {}, {}),
+    "elevenlabs": ("ElevenlabsSTTConfiguration", {}, {}),
+}
+
+
+@pytest.fixture
+def google_credentials(monkeypatch):
+    """Application Default Credentials for the real Google STT, which opens nothing with them."""
+    google = "pipecat.services.google.stt"
+    monkeypatch.setattr(f"{google}.default", lambda **_: (Mock(), "project"))
+    monkeypatch.setattr(f"{google}.speech_v2.SpeechAsyncClient", Mock())
+
+
+@pytest.mark.parametrize("live", _LIVE_STT)
+def test_a_transfer_leaves_an_untuned_agent_the_settings_of_an_untuned_call(
+    live, google_credentials
+):
+    config_name, fields, options = _LIVE_STT[live]
+    config = getattr(registry, config_name)(api_key="test-key", **fields)
+    provider = config.provider.value
+
+    def document(settings):
+        return {"stt": {provider: {"settings": settings, "options": options}}}
+
+    def build(settings):
+        return service_factory.create_stt_service(
+            SimpleNamespace(stt=config),
+            SimpleNamespace(transport_in_sample_rate=16000),
+            keyterms=["Adega Gaucha"],
+            tuning=document(settings),
+        )
+
+    def hand_over(stt, settings):
+        delta = service_factory.get_stt_settings_update(
+            stt, config, config, tuning=document(settings)
+        )
+        if delta is not None:
+            stt._settings.apply_update(delta)
+
+    def is_untuned(stt, name, before):
+        after = getattr(stt._settings, name)
+        # Never sent, and sent as false or empty, are the same to the provider.
+        return after == before or (before is None and not after)
+
+    untuned = build({})._settings
+    never_tuned = []
+    # Minus the ones the save refuses whatever the value.
+    open_knobs = SPECS[("stt", provider)].settings_allowed - provider_turn_fields(
+        provider
+    )
+    for name in sorted(open_knobs):
+        if not hasattr(untuned, name):
+            continue  # a knob of the provider's other service
+        before = getattr(untuned, name)
+        tuned = next(
+            (
+                value
+                for value in _TUNED_VALUES
+                if value != before
+                and not validate_service_tuning(document({name: value}))
+            ),
+            None,
+        )
+        if tuned is None:
+            never_tuned.append(name)
+            continue
+        first_agent_tuned = build({name: tuned})
+        assert getattr(first_agent_tuned._settings, name) != before, name
+        hand_over(first_agent_tuned, {})
+        assert is_untuned(first_agent_tuned, name, before), name
+
+        second_agent_tuned = build({})
+        hand_over(second_agent_tuned, {name: tuned})
+        assert getattr(second_agent_tuned._settings, name) != before, name
+        hand_over(second_agent_tuned, {})
+        assert is_untuned(second_agent_tuned, name, before), name
+    # The save takes no value for turn_detection_mode but the untuned one.
+    assert set(never_tuned) <= {"turn_detection_mode"}, "add a value to _TUNED_VALUES"
+
+
+@pytest.mark.asyncio
+async def test_a_transfer_does_not_touch_what_the_service_changed_by_itself():
+    # AssemblyAI keeps the bot's last reply in a setting that is also a knob.
+    config = registry.AssemblyAISTTConfiguration(api_key="test-key")
+    stt = create_stt(config)
+    stt._send_update_configuration = AsyncMock()
+    await stt.update_agent_context("Which day suits you?")
+    assert not await retune(factory_for(stt, config), config)
+    assert stt._settings.agent_context == "Which day suits you?"
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,7 @@ import json
 import re
 from collections.abc import Mapping
 from contextlib import suppress
+from dataclasses import replace
 from functools import wraps
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode, urlparse, urlunparse
@@ -81,6 +82,7 @@ from api.services.pipecat.service_plans import (
     GEMINI_REALTIME_COERCIONS,
     GROK_REALTIME_WRAPPERS,
     OPENAI_REALTIME_WRAPPERS,
+    SttTuningNote,
     apply_realtime_fields,
     deepgram_tts_plan,
     dialogue_plan,
@@ -89,6 +91,7 @@ from api.services.pipecat.service_plans import (
     realtime_plan,
     stt_plan,
     tts_provider_ctor,
+    untuned_stt_settings,
     warn_dropped_flux_tts,
     warn_dropped_nova_ctor,
 )
@@ -607,6 +610,48 @@ def _is_flux_stt(config: BaseSTTConfiguration) -> bool:
     )
 
 
+def _note_stt_tuning(factory):
+    """Keep on a new STT what ``_put_back_untuned_settings`` needs at a transfer."""
+
+    @wraps(factory)
+    def wrapped(
+        user_config,
+        audio_config,
+        keyterms=None,
+        correlation_id=None,
+        *,
+        tuning=None,
+    ):
+        service = factory(
+            user_config, audio_config, keyterms, correlation_id, tuning=tuning
+        )
+        config = user_config.stt
+        service.tuning_note = SttTuningNote(
+            untuned=untuned_stt_settings(service._settings, config, keyterms),
+            tuned=frozenset(tuning_for(tuning, "stt", config.provider).settings),
+        )
+        return service
+
+    return wrapped
+
+
+def _put_back_untuned_settings(stt: STTService, plan) -> dict[str, Any]:
+    """The untuned value of each setting that the agent leaving ``stt`` tuned and ``plan`` does not.
+
+    Only those: a service also changes settings by itself (AssemblyAI keeps the
+    bot's last reply in ``agent_context``), and nobody tuned that.
+    """
+    note = getattr(stt, "tuning_note", SttTuningNote())
+    tuned = frozenset(plan.settings)
+    if note.tuned != tuned:
+        stt.tuning_note = replace(note, tuned=tuned)
+    return {
+        name: note.untuned.get(name)
+        for name in note.tuned - tuned
+        if hasattr(stt._settings, name)
+    }
+
+
 def get_stt_settings_update(
     stt: STTService,
     call_config: BaseSTTConfiguration,
@@ -623,7 +668,9 @@ def get_stt_settings_update(
 
     ``tuning`` is the destination's ``service_tuning`` document. Its STT
     settings go on top of the destination's configuration, as at call start,
-    and only once the checks below let an update through.
+    and only once the checks below let an update through. A setting that the
+    preceding agent tuned and the destination does not goes back to its
+    untuned value.
     """
     connection_fields = (
         "provider",
@@ -664,16 +711,20 @@ def get_stt_settings_update(
     if provider == ServiceProviders.GLADIA:
         logger.info("[transfer] Gladia does not apply settings to an active session")
         return None
-    settings = _stt_configurable_settings(destination_config, for_update=True)
     plan = stt_plan(
         tuning, destination_config, is_flux=_is_flux_stt(destination_config)
     )
+    settings = {
+        **_put_back_untuned_settings(stt, plan),
+        **_stt_configurable_settings(destination_config, for_update=True),
+    }
     if not settings and not plan.settings:
         return None
     return build_settings(type(stt._settings), settings, plan)
 
 
 @_report_service_factory_failures(ErrorSource.STT, config_section="stt")
+@_note_stt_tuning
 def create_stt_service(
     user_config,
     audio_config: "AudioConfig",
