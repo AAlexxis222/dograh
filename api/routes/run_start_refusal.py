@@ -7,12 +7,10 @@ from fastapi import HTTPException
 
 from api.errors.knob_refusal import HTTP_STATUS as KNOB_REFUSAL_STATUS
 from api.errors.masked_secret import MASKED_SECRET_UNMATCHED
-from api.services.quota_service import QuotaCheckResult
+from api.services.quota_service import INVALID_MODEL_CONFIGURATION, QuotaCheckResult
 
 # RFC 6455 §5.5: a close frame carries 125 bytes, two of them the status code.
 _CLOSE_REASON_BYTES = 123
-# The quota service's code for models that do not resolve or validate; it carries the status it was refused with.
-_INVALID_MODEL_CONFIGURATION = "invalid_model_configuration"
 # A named refusal is read by its code; its text (reason, where and hint) does not fit in a close reason.
 _NAMED_REFUSAL_CODES = frozenset({MASKED_SECRET_UNMATCHED, *KNOB_REFUSAL_STATUS})
 
@@ -35,7 +33,7 @@ def start_refusal_error(result: QuotaCheckResult) -> Exception:
 
 def public_start_refusal_error(result: QuotaCheckResult) -> HTTPException:
     """A refused configuration answers with its bare code: the caller is a public API client, not the owner."""
-    invalid_models = result.error_code == _INVALID_MODEL_CONFIGURATION
+    invalid_models = result.error_code == INVALID_MODEL_CONFIGURATION
     if invalid_models or is_configuration_refusal(result):
         return HTTPException(
             status_code=result.status_code if invalid_models else 422,

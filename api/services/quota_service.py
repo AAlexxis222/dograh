@@ -47,6 +47,9 @@ from api.services.workflow.run_creation import published_definition
 
 MINIMUM_DOGRAH_CREDITS_FOR_CALL = 0.10
 
+# The refusal of models that do not resolve or validate; it carries the status it was refused with.
+INVALID_MODEL_CONFIGURATION = "invalid_model_configuration"
+
 _MPS_UNREACHABLE_ERRORS = (
     httpx.TimeoutException,
     httpx.NetworkError,
@@ -951,7 +954,7 @@ async def authorize_workflow_run_start(
     except HTTPException as exc:
         return QuotaCheckResult(
             has_quota=False,
-            error_code="invalid_model_configuration",
+            error_code=INVALID_MODEL_CONFIGURATION,
             error_message=(
                 exc.detail
                 if isinstance(exc.detail, str)
