@@ -65,6 +65,7 @@ def factory_for(stt):
         workflow_run_id=1,
         call_worker=None,
         audio_config=None,
+        run_configurations={},
         callbacks_factory=lambda visit: None,
         stt=stt,
         run_model_configuration=SimpleNamespace(stt=getattr(stt, "test_config", None)),

@@ -424,6 +424,7 @@ async def _retune(stt, call_config, destination_config, tuning):
         workflow_run_id=1,
         call_worker=None,
         audio_config=None,
+        run_configurations={},
         callbacks_factory=lambda visit: None,
         stt=stt,
         run_model_configuration=SimpleNamespace(stt=call_config),

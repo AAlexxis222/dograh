@@ -88,7 +88,7 @@ class AgentRuntimeFactory:
         on_agent_error: Callable[[AgentRuntime, Any], Any] | None = None,
         use_draft: bool = False,
         observers: list[BaseObserver] | None = None,
-        run_configurations: dict[str, Any] | None = None,
+        run_configurations: dict[str, Any],
         run_model_configuration: EffectiveAIModelConfiguration | None = None,
         stt: STTService | None = None,
     ):
@@ -108,7 +108,7 @@ class AgentRuntimeFactory:
         # authorized with. The first visit is populated from these; a
         # transfer destination resolves its own but must keep the same
         # Dograh service key.
-        self.run_configurations = run_configurations
+        self._run_configurations = run_configurations
         self._run_model_configuration = run_model_configuration
 
     @property
@@ -218,6 +218,14 @@ class AgentRuntimeFactory:
                 "The destination model configuration is incompatible with this call's authorization.",
             ) from exc
         return resolved
+
+    async def populate_initial(
+        self, runtime: AgentRuntime, user_config: EffectiveAIModelConfiguration
+    ) -> None:
+        """Give the call's first visit its services, from the run's frozen document."""
+        await self.populate(
+            runtime, user_config=user_config, run_configs=self._run_configurations
+        )
 
     async def populate(
         self,

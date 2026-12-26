@@ -351,6 +351,7 @@ class TransferHarness:
             workflow_run_id=1,
             call_worker=self.call_worker,
             audio_config=self.engine._audio_config,
+            run_configurations={},
             callbacks_factory=lambda visit_id: AgentGenerationCallbacks(
                 generation_started=self.engine.create_generation_started_callback(
                     visit_id
@@ -1722,6 +1723,7 @@ def _destination_factory(*, use_draft: bool) -> AgentRuntimeFactory:
         workflow_run_id=1,
         call_worker=None,
         audio_config=None,
+        run_configurations={},
         callbacks_factory=lambda visit_id: None,
         use_draft=use_draft,
     )
@@ -1740,6 +1742,7 @@ async def test_a_retired_agent_cannot_acquire_a_worker():
         workflow_run_id=1,
         call_worker=call_worker,
         audio_config=None,
+        run_configurations={},
         callbacks_factory=callbacks,
     )
 

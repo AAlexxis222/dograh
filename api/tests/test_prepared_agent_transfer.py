@@ -24,6 +24,7 @@ def factory(monkeypatch):
         workflow_run_id=51,
         call_worker=None,
         audio_config=None,
+        run_configurations={},
         callbacks_factory=lambda visit: None,
         mps_correlation_id="authorized-correlation",
     )

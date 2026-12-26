@@ -2150,11 +2150,7 @@ class PipecatEngine:
         if agent.is_child:
             if self._agent_factory is None:
                 raise RuntimeError("Cannot build the initial agent without a factory")
-            await self._agent_factory.populate(
-                agent,
-                user_config=user_config,
-                run_configs=self._agent_factory.run_configurations,
-            )
+            await self._agent_factory.populate_initial(agent, user_config)
         self._call_context_vars["runtime_configuration"] = dict(
             agent.runtime_configuration
         )
