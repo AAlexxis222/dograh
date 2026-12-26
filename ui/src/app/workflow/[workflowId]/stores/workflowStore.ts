@@ -356,7 +356,9 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   },
 
   applySavedName: (workflowId, workflowName) => {
-    if (get().workflowId === workflowId) set({ workflowName });
+    if (get().workflowId !== workflowId) return;
+    // Undo restores the name of a history entry; the old one would revert the rename.
+    set((state) => ({ workflowName, history: state.history.map((entry) => ({ ...entry, workflowName })) }));
   },
 
   setCreatedVia: (createdVia) => set({ createdVia }),
