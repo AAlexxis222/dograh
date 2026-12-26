@@ -62,10 +62,6 @@ from api.services.pipecat.google_credentials import (
 )
 from api.services.pipecat.minimax_tts import MiniMaxCachingWebsocketTTSService
 from api.services.pipecat.murf_tts import MurfTTSService
-
-# Module level, unlike the rest of the realtime module's contents, so the
-# branches below name the service class the way every other branch in this
-# file does — and so a test can patch one.
 from api.services.pipecat.openai_llm import (
     OPENAI_CHAT_WIRES,
     OpenAILLMService,
