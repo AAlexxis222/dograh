@@ -128,6 +128,20 @@ describe("the agent name in General", () => {
     });
 });
 
+it("refuses an empty agent name with the words the header uses", async () => {
+    await open("settings", "Agent Name", true);
+    const saveButton = screen.getByText("Save General Settings") as HTMLButtonElement;
+    for (const name of ["", "   "]) {
+        fireEvent.change(nameField(), { target: { value: name } });
+        expect(saveButton.disabled).toBe(true);
+        expect(screen.getByRole("alert").textContent).toBe("Name cannot be empty");
+    }
+    fireEvent.change(nameField(), { target: { value: "Vet bot" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    await click(saveButton);
+    expect(lastSave().name).toBe("Vet bot");
+});
+
 it("cannot save General with a turn stop timeout the API refuses", async () => {
     await open("settings", "Agent Name", true);
     const saveButton = screen.getByText("Save General Settings") as HTMLButtonElement;
