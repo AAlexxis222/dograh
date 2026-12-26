@@ -7,6 +7,9 @@ const mocks = vi.hoisted(() => ({
     updateWorkflow: vi.fn(),
     validateWorkflow: vi.fn(),
     push: vi.fn(),
+    // Stable references: the canvas init effect depends on `bySpecName`, so a
+    // fresh Map per render would re-initialise the store on every render.
+    specs: { specs: [] as never[], bySpecName: new Map<string, never>(), loading: false },
 }));
 
 vi.mock("@/client", () => ({
@@ -19,12 +22,7 @@ vi.mock("@/client", () => ({
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push }) }));
 vi.mock("posthog-js", () => ({ default: { capture: vi.fn() } }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
-// Stable references: the canvas init effect depends on `bySpecName`, so a
-// fresh Map per render would re-initialise the store on every render.
-vi.mock("@/components/flow/renderer", () => {
-    const nodeSpecs = { specs: [], bySpecName: new Map(), loading: false };
-    return { useNodeSpecs: () => nodeSpecs };
-});
+vi.mock("@/components/flow/renderer", () => ({ useNodeSpecs: () => mocks.specs }));
 
 import { useWorkflowStore } from "@/app/workflow/[workflowId]/stores/workflowStore";
 import type { FlowEdge, FlowNode } from "@/components/flow/types";
@@ -330,6 +328,20 @@ describe("useWorkflowState configuration provenance", () => {
         });
         expect(next.result.current.nodes).toEqual([]);
         expect(next.result.current.templateContextVariables).toEqual(variables);
+    });
+
+    it.each([["before", true], ["after", false]])("shows the errors of the stored workflow when the node catalog answers %s its validation", async (_order, catalogFirst) => {
+        const error = { kind: "node", id: "a", field: "data.prompt", message: "No prompt" };
+        mocks.validateWorkflow.mockResolvedValue({ error: { detail: { is_valid: false, errors: [error] } } });
+        mocks.specs = { ...mocks.specs, loading: !catalogFirst };
+        const nodes: FlowNode[] = [{ id: "a", type: "agentNode", position: { x: 0, y: 0 }, data: { name: "a" } }];
+        const { result, rerender } = renderState({ initialFlow: { nodes, edges: [], viewport: { x: 0, y: 0, zoom: 1 } } });
+        await act(async () => {});
+        mocks.specs = { ...mocks.specs, loading: false };
+        await act(async () => { rerender(); });
+        expect(result.current.workflowValidationErrors).toEqual([error]);
+        expect(result.current.nodes[0].data).toMatchObject({ invalid: true, validationMessage: "No prompt" });
+        expect(mocks.validateWorkflow).toHaveBeenCalledOnce();
     });
 
     it.each(NEXT_EDITORS)("a validation that answers after its editor was left marks nothing in %s", async (_next, props) => {
