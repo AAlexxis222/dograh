@@ -753,6 +753,22 @@ def _decided_together(row):
     return "workflow", row.workflow_id
 
 
+def _split_by_use(rows):
+    """The rows to convert, and by workflow how many of the other versions keep inline settings unconverted."""
+    in_use, left = [], Counter()
+    for row in rows:
+        if row.in_use:
+            in_use.append(row)
+            continue
+        configuration = _as_object(row.configuration) or {}
+        if configuration.get(BINDING_KEY) is None and (
+            configuration.get(FULL_OVERRIDE_KEY)
+            or configuration.get(PARTIAL_OVERRIDE_KEY)
+        ):
+            left[row.workflow_id] += 1
+    return in_use, list(left.items())
+
+
 def _withdraw_refused_workflows(convertible, refused):
     """Take the refused workflows out of convertible; return why each of their rows inherits.
 
@@ -821,26 +837,22 @@ def migrate(connection):
 
     organizations_with_v2 = {row.organization_id for row in v2_rows}
     bindings = {"workflows": [], "workflow_definitions": []}
-    legacy_rows = connection.execute(
-        sa.text(_LEGACY_ROWS_SQL),
-        {"full_key": FULL_OVERRIDE_KEY, "partial_key": PARTIAL_OVERRIDE_KEY},
-    ).all()
+    legacy_rows, summary["archived_unconverted"] = _split_by_use(
+        connection.execute(
+            sa.text(_LEGACY_ROWS_SQL),
+            {"full_key": FULL_OVERRIDE_KEY, "partial_key": PARTIAL_OVERRIDE_KEY},
+        ).all()
+    )
     convertible, refused = {}, {}
     without_v2 = {}  # An ordered set: a workflow has several rows.
-    archived_unconverted = Counter()  # By workflow.
     for row in legacy_rows:
         configuration = _as_object(row.configuration)
         if configuration is None or configuration.get(BINDING_KEY) is not None:
             continue
-        has_settings = bool(
+        if row.organization_id not in organizations_with_v2 and (
             configuration.get(FULL_OVERRIDE_KEY)
             or configuration.get(PARTIAL_OVERRIDE_KEY)
-        )
-        if not row.in_use:
-            if has_settings:
-                archived_unconverted[row.workflow_id] += 1
-            continue
-        if row.organization_id not in organizations_with_v2 and has_settings:
+        ):
             without_v2[row.organization_id, row.workflow_id] = None
         if row.organization_id not in catalogs:
             continue
@@ -859,7 +871,6 @@ def migrate(connection):
                 (row, configuration, *services)
             )
     summary["workflows_without_v2"] = list(without_v2)
-    summary["archived_unconverted"] = list(archived_unconverted.items())
     summary["inherited"] += _withdraw_refused_workflows(convertible, refused)
     for row, configuration, mode, sections in (
         found for rows in convertible.values() for found in rows

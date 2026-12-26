@@ -179,8 +179,12 @@ async def run_final_extraction(run_id: int, organization_id: int, token: str) ->
             )
         else:
             raise ValueError("Transferred agent has no model snapshot")
-        correlation_id = (run.initial_context or {}).get(MPS_CORRELATION_ID_CONTEXT_KEY)
-        llm = await retry_unresolved_host(lambda: _create_llm(config, correlation_id))
+        llm = await retry_unresolved_host(
+            lambda: _create_llm(
+                config,
+                (run.initial_context or {}).get(MPS_CORRELATION_ID_CONTEXT_KEY),
+            )
+        )
         try:
             configure = getattr(llm, "configure_inference", None)
             if configure:

@@ -28,6 +28,13 @@ def _listing_failed(name: str) -> HTTPException:
     )
 
 
+def _url_refused(name: str, exc: ValueError) -> HTTPException:
+    """The answer to a listing whose URL failed its check: a host that did not resolve is a network failure."""
+    if isinstance(exc, EgressBlocked) and exc.kind is RefusalKind.UNRESOLVED:
+        return _listing_failed(name)
+    return HTTPException(status_code=400, detail=f"Invalid {name} connection base URL")
+
+
 async def get_connection_voices(
     provider: str,
     organization_id: int,
@@ -77,11 +84,7 @@ async def get_connection_voices(
                 check_service_url, catalog.url, field="base_url"
             )
     except ValueError as exc:
-        if isinstance(exc, EgressBlocked) and exc.kind is RefusalKind.UNRESOLVED:
-            raise _listing_failed(name) from None
-        raise HTTPException(
-            status_code=400, detail=f"Invalid {name} connection base URL"
-        ) from None
+        raise _url_refused(name, exc) from None
 
     try:
         async with (

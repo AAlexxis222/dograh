@@ -285,6 +285,18 @@ def get_ice_servers(user_id: Optional[str] = None) -> List[RTCIceServer]:
     return servers
 
 
+def _start_refusal_message(quota_result, workflow_run_id, call_source) -> str:
+    """What the caller of a refused start reads. The reason goes to the log and to the owner; a site visitor reads
+    what the embed chat says."""
+    logger.warning(
+        f"Start of workflow run {workflow_run_id} refused "
+        f"({quota_result.error_code}): {quota_result.error_message}"
+    )
+    if call_source == "public_embed":
+        return "The agent is unavailable right now"
+    return quota_result.error_message
+
+
 class SignalingManager:
     """Manages WebSocket connections and WebRTC peer connections."""
 
@@ -537,22 +549,14 @@ class SignalingManager:
             actor_user=user,
         )
         if not quota_result.has_quota:
-            logger.warning(
-                f"Start of workflow run {workflow_run_id} refused "
-                f"({quota_result.error_code}): {quota_result.error_message}"
-            )
-            # The reason is for the owner; a site visitor reads what the embed chat says.
-            message = (
-                "The agent is unavailable right now"
-                if call_concurrency_source == "public_embed"
-                else quota_result.error_message
-            )
             await ws.send_json(
                 {
                     "type": "error",
                     "payload": {
                         "error_type": quota_result.error_code,
-                        "message": message,
+                        "message": _start_refusal_message(
+                            quota_result, workflow_run_id, call_concurrency_source
+                        ),
                     },
                 }
             )
