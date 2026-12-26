@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from loguru import logger
 
 from api.services.configuration.cascade import (
     resolve_effective_workflow_configurations,
@@ -106,18 +107,38 @@ def test_ultravox_temperature():
     assert _ultravox_temperature(0.3, _resolved(path, 5)) == 1.0
 
 
-def test_deepgram_tts_speed():
-    def speed(tuning):
-        config = DeepgramTTSConfiguration(
-            api_key="k", voice="aura-2-celeste-es", speed=0.9
-        )
-        service = create_tts_service(
-            SimpleNamespace(tts=config), audio_config(), tuning=tuning
-        )
-        return service._settings.speed
+def _deepgram_tts_speed(tuning, **config):
+    service = create_tts_service(
+        SimpleNamespace(tts=DeepgramTTSConfiguration(api_key="k", **config)),
+        audio_config(),
+        tuning=tuning,
+    )
+    return service._settings.speed
 
-    assert speed(None) == 0.9
-    assert speed(_resolved("tts.deepgram.speed", 1.2)) == 1.2
+
+def test_deepgram_tts_speed():
+    path = "tts.deepgram.speed"
+    config = {"voice": "aura-2-celeste-es", "speed": 0.9}
+    assert _deepgram_tts_speed(None, **config) == 0.9
+    assert _deepgram_tts_speed(_resolved(path, 1.2), **config) == 1.2
+    assert _deepgram_tts_speed(_resolved(path, 5), **config) == 1.5
+    assert _deepgram_tts_speed(_resolved(path, 0.1), **config) == 0.7
+
+
+@pytest.mark.parametrize("voice", ["aura-asteria-en", "aura-2-leda-nl"])
+def test_deepgram_tts_speed_is_dropped_for_a_voice_that_refuses_it(voice):
+    # The configuration refuses a speed for these voices: Deepgram rejects the
+    # whole connection, and the call would have no voice.
+    warnings: list[str] = []
+    sink = logger.add(warnings.append, level="WARNING", format="{message}")
+    try:
+        assert (
+            _deepgram_tts_speed(_resolved("tts.deepgram.speed", 1.2), voice=voice)
+            is None
+        )
+    finally:
+        logger.remove(sink)
+    assert [w for w in warnings if "tts.deepgram.settings.speed dropped" in w]
 
 
 async def test_elevenlabs_tts_speed():
