@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { FlowNode } from "@/components/flow/types";
@@ -7,10 +7,10 @@ import { resolveWorkflowConfigurations } from "@/types/workflow-configurations";
 
 import { describeVariables, EditorSetup, type EditorView, isEditorView, referencedVariables } from "./EditorSetup";
 
-const model = { summary: "model-a / Alice", dirty: false, pendingSave: false };
+const model = { summary: "model-a / Alice", dirty: false, pendingSave: false, edits: undefined as unknown };
 const sections = { dirty: false };
 vi.mock("@/components/workflow-builder/WorkflowBuilder", () => ({ WorkflowBuilder: ({ workflowId }: { workflowId: number }) => <input aria-label="Builder message" data-workflow={workflowId} /> }));
-vi.mock("@/components/model-connections/useWorkflowModelOverride", () => ({ useWorkflowModelOverride: () => model }));
+vi.mock("@/components/model-connections/useWorkflowModelOverride", () => ({ useWorkflowModelOverride: (props: { workflowConfigurations: unknown }) => { model.edits = props.workflowConfigurations; return model; } }));
 vi.mock("@/components/model-connections/WorkflowModelPicker", () => ({ WorkflowModelPicker: () => <div>Model picker</div> }));
 vi.mock("../settings/WorkflowSettingsSections", async () => {
     const { useUnsavedChanges } = await import("@/context/UnsavedChangesContext");
@@ -90,6 +90,15 @@ describe("editor setup", () => {
         const region = screen.getByRole("region", { name: "Model configuration" });
         expect(region.textContent).toContain("Model picker");
         expect(within(region).getByRole("link", { name: "model configuration" }).getAttribute("href")).toBe("/model-configurations");
+    });
+
+    it("edits the model settings in force, and an empty document until they arrive", () => {
+        renderSetup("model", { configurationState: null });
+        expect(model.edits).toEqual({});
+        cleanup();
+        const effective = { model_configuration_override: { model_configuration_uuid: "Support" } };
+        renderSetup("model", { configurationState: resolveWorkflowConfigurations({ effective, own: {}, base: {} }) });
+        expect(model.edits).toEqual(effective);
     });
 
     it("flags referenced variables that have no value", () => {

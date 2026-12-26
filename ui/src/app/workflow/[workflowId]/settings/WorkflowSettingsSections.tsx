@@ -1168,7 +1168,7 @@ function DictionarySection({
 }
 
 /** The dictionary section, re-seeded only when the dictionary it reads changes. */
-function ConfiguredDictionarySection({
+export function ConfiguredDictionarySection({
     configuration,
     onSave,
 }: {
