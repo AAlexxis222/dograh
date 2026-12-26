@@ -1806,36 +1806,54 @@ def _migrate_deprecated_google_model(model: str) -> str:
 
 # The LLM services that need a key of their own, refused by name before the class
 # is built: pipecat's class refuses an empty one (_requires_api_key) with a bare
-# ValueError, and for Atlas Cloud and Hopper, built on the plain OpenAI class,
-# the client would send them the OPENAI_API_KEY of the environment instead.
+# ValueError, and the OpenAI and Google clients take the platform's key from the
+# environment instead. Atlas Cloud and Hopper are built on the OpenAI client.
 _LLM_KEY_REQUIRED = frozenset(
     {
         ServiceProviders.ATLASCLOUD.value,
         ServiceProviders.DOGRAH.value,
+        ServiceProviders.GOOGLE.value,
         ServiceProviders.GROQ.value,
         ServiceProviders.HOPPER.value,
         ServiceProviders.HUGGINGFACE.value,
         ServiceProviders.MINIMAX.value,
+        ServiceProviders.OPENAI.value,
         ServiceProviders.OPENROUTER.value,
         ServiceProviders.SARVAM.value,
     }
 )
 
 
-def _require_llm_api_key(provider: str, api_key: str | None) -> None:
+def _require_llm_keys(
+    provider: str,
+    api_key: str | None,
+    aws_access_key: str | None,
+    aws_secret_key: str | None,
+) -> None:
     """Refuse a provider that cannot be built without a key and has none."""
-    if provider in _LLM_KEY_REQUIRED and not api_key:
-        # A configuration carries the enum member, whose f-string is not its value.
-        name = ServiceProviders(provider).value
-        raise HTTPException(
-            status_code=400,
-            detail=KnobRefusal(
-                code="api_key_missing",
-                where=f"llm.{name}.api_key",
-                reason=f"the {name} LLM has no API key",
-                hint=f"set the API key of the {name} connection this agent uses",
-            ).as_detail(),
+    if provider in _LLM_KEY_REQUIRED:
+        required = (("api_key", "API key", api_key),)
+    elif provider == ServiceProviders.AWS_BEDROCK.value:
+        # Pipecat fills either one with the platform's own AWS identity.
+        required = (
+            ("aws_access_key", "AWS access key", aws_access_key),
+            ("aws_secret_key", "AWS secret key", aws_secret_key),
         )
+    else:
+        return
+    # A configuration carries the enum member, whose f-string is not its value.
+    name = ServiceProviders(provider).value
+    for field, label, value in required:
+        if not value:
+            raise HTTPException(
+                status_code=400,
+                detail=KnobRefusal(
+                    code="api_key_missing",
+                    where=f"llm.{name}.{field}",
+                    reason=f"the {name} LLM has no {label}",
+                    hint=f"set the {label} of the {name} connection this agent uses",
+                ).as_detail(),
+            )
 
 
 def _google_llm_settings(settings_class, base: dict[str, Any], plan):
@@ -1907,7 +1925,7 @@ def create_llm_service_from_provider(
     config_cls = REGISTRY[ServiceType.LLM].get(provider)
     if config_cls is None:
         raise HTTPException(status_code=400, detail=f"Invalid LLM provider {provider}")
-    _require_llm_api_key(provider, api_key)
+    _require_llm_keys(provider, api_key, aws_access_key, aws_secret_key)
     if isinstance(temperature, NotGiven):
         temperature = config_cls.model_fields["temperature"].default
     try:
