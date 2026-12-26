@@ -407,10 +407,10 @@ async def test_dograh_flux_tuned_language_hints_replace_the_configured_list(
 # --- A transfer re-applies the destination's tuning -------------------------
 
 
-def _live_flux(config):
+def _live_flux(config, tuning=None):
     """The call's STT, built for real; only the socket I/O is replaced."""
     stt = create_stt_service(
-        SimpleNamespace(stt=config), audio_config(), correlation_id="c"
+        SimpleNamespace(stt=config), audio_config(), correlation_id="c", tuning=tuning
     )
     stt._transport_is_active = Mock(return_value=True)
     stt._transport_send_json = AsyncMock()
@@ -463,6 +463,65 @@ async def test_transfer_applies_tuning_when_dograh_has_no_setting_for_the_model(
     tuning = {"stt": {"deepgram": {"settings": {"eot_threshold": 0.9}}}}
     assert await _retune(stt, config, config, tuning)
     assert stt._settings.eot_threshold == 0.9
+
+
+_PATIENT = {
+    "stt": {
+        "deepgram": {
+            "settings": {
+                "eot_threshold": 0.9,
+                "eot_timeout_ms": 8000,
+                "numerals": True,
+            }
+        }
+    }
+}
+
+
+def _turn_knobs(stt):
+    return stt._settings.eot_threshold, stt._settings.eot_timeout_ms
+
+
+@pytest.mark.asyncio
+async def test_transfer_puts_back_what_the_previous_agent_tuned():
+    config = registry.DeepgramSTTConfiguration(
+        api_key="test-key", model="flux-general-multi"
+    )
+    stt = _live_flux(config)
+    assert await _retune(stt, config, config, _PATIENT)
+    assert _turn_knobs(stt) == (0.9, 8000)
+    await stt._on_configure_acked()
+
+    stt._transport_send_json.reset_mock()
+    assert await _retune(stt, config, config, None)
+    assert _turn_knobs(stt) == (0.7, 3000)
+    stt._transport_send_json.assert_awaited_once_with(
+        {
+            "type": "Configure",
+            "numerals": False,
+            "thresholds": {"eot_threshold": 0.7, "eot_timeout_ms": 3000},
+        }
+    )
+
+    # Nothing left to put back: the next untuned agent sends nothing.
+    await stt._on_configure_acked()
+    assert not await _retune(stt, config, config, None)
+    stt._transport_send_json.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_transfer_puts_back_what_the_calls_first_agent_tuned():
+    config = registry.DeepgramSTTConfiguration(
+        api_key="test-key", model="flux-general-multi"
+    )
+    stt = _live_flux(config, tuning=_PATIENT)
+    assert _turn_knobs(stt) == (0.9, 8000)
+    # One of the two is tuned by the destination too: it takes its own value.
+    tuning = {"stt": {"deepgram": {"settings": {"eot_threshold": 0.6}}}}
+    assert await _retune(stt, config, config, tuning)
+    assert _turn_knobs(stt) == (0.6, 3000)
+    assert await _retune(stt, config, config, None)
+    assert _turn_knobs(stt) == (0.7, 3000)
 
 
 @pytest.mark.asyncio
