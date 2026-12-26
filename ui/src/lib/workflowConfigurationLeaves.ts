@@ -128,6 +128,10 @@ export const buildConfigurationPatch = (
     return patch;
 };
 
+// Model settings, replaced whole and refused at organization level
+// (PASSTHROUGH_KEYS in cascade.py): nothing under them is ever inherited.
+const NEVER_INHERITED = ["model_configuration_override", "model_configuration_v2_override", "model_overrides"];
+
 /**
  * For the version diff: a leaf stored on one side and absent on the other was
  * inherited there, not deleted. Write a placeholder so the diff says so.
@@ -141,7 +145,7 @@ export const annotateInheritedLeaves = (
     const rightDoc: SparseDocument = isRecord(right) ? right : {};
     const fill = (target: SparseDocument, source: SparseDocument): SparseDocument =>
         collectLeafPaths(source).reduce((doc, path) => {
-            if (hasPath(doc, path)) return doc;
+            if (hasPath(doc, path) || NEVER_INHERITED.includes(path[0])) return doc;
             // Shape conflict: an ancestor already holds a leaf here; leave it.
             const conflict = path.slice(0, -1).some((_, index) => {
                 const ancestor = getAtPath(doc, path.slice(0, index + 1));
