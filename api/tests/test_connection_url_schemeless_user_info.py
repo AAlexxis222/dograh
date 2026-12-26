@@ -59,6 +59,9 @@ FORMS = {
     "slashes-after-scheme": "https:////{}proxy.example/v1",
     "backslashes-after-scheme": r"https:\\{}proxy.example/v1",
     "scheme-in-path": "{}proxy.example/x://y",
+    "two-schemes": "https://https://{}proxy.example/v1",
+    "two-schemes-without-slashes-between": "https:https://{}proxy.example/v1",
+    "slashes-before-the-scheme": "//https://{}proxy.example/v1",
     "at-in-path": "https://{}proxy.example/v1/@x",
 }
 USER_INFO = {
