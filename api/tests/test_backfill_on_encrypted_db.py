@@ -494,6 +494,18 @@ async def test_an_encrypted_value_it_cannot_open_aborts_by_name_and_stamps_nothi
     assert await _table(encrypted, "model_configurations") == []
 
 
+async def test_with_another_session_connected_it_leaves_no_key_in_clear(encrypted):
+    """The revision after it that encrypts the column would refuse too late: this one is committed by then."""
+    async with _database("sessions", encrypted) as database:
+        async with _connected(_url(database)) as connection:
+            await connection.execute(text("SELECT 1"))
+            done = _alembic(database, "upgrade", CONNECTIONS, key=MASTER_KEY)
+        assert await _revisions(database) == {ENCRYPTION, "a7128e93bc40"}
+        assert await _table(database, "provider_connections") == []
+    assert done.returncode != 0
+    assert "code=credentials_at_rest_sessions_open where=" in done.stderr
+
+
 async def test_a_refused_insert_prints_no_decrypted_key(encrypted):
     async with _database("refused", encrypted) as database:
         async with _connected(_url(database)) as connection:

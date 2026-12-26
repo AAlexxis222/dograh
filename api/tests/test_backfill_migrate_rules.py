@@ -71,12 +71,15 @@ class _Rows(list):
     def all(self):
         return self
 
+    fetchall = all
+
 
 class _Connection:
     """Hands over one organization's V2 document and the legacy rows; keeps what is written, by table."""
 
     def __init__(self, v2, *legacy):
         self.v2, self.legacy, self.written = v2, legacy, {}
+        self.other_sessions = []
 
     def execute(self, statement, parameters=None):
         sql = str(statement).split()
@@ -93,6 +96,8 @@ class _Connection:
             )
         elif "partial_key" in (parameters or {}):
             return _Rows(self.legacy)
+        elif "pg_stat_activity" in sql:
+            return _Rows(self.other_sessions)
         return _Rows()
 
     def models_of(self, table, row_id):
@@ -132,6 +137,47 @@ def _upgrade(monkeypatch, capsys, connection):
     )
     migration.upgrade()
     return capsys.readouterr().out
+
+
+# --- Another release still connected ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "session",
+    [("client backend", 10), (None, 10)],
+    ids=["client", "of-a-role-it-cannot-see"],
+)
+def test_with_a_key_it_refuses_while_another_session_is_connected(
+    monkeypatch, capsys, session
+):
+    monkeypatch.setenv("CREDENTIALS_MASTER_KEY", "set")
+    connection = _Connection(_v2())
+    connection.other_sessions = [session]
+    with pytest.raises(RuntimeError, match="^code=credentials_at_rest_sessions_open "):
+        _upgrade(monkeypatch, capsys, connection)
+    assert connection.written == {}
+
+
+@pytest.mark.parametrize(
+    ("master_key", "sessions"),
+    [
+        (None, [("client backend", 10)]),
+        (" , ", [("client backend", 10)]),
+        ("set", [("autovacuum worker", None), (None, None)]),
+    ],
+    ids=["no-key", "empty-key", "only-background-processes"],
+)
+def test_it_upgrades_without_a_key_or_with_nobody_else_connected(
+    monkeypatch, capsys, master_key, sessions
+):
+    if master_key is None:
+        monkeypatch.delenv("CREDENTIALS_MASTER_KEY", raising=False)
+    else:
+        monkeypatch.setenv("CREDENTIALS_MASTER_KEY", master_key)
+    connection = _Connection(_v2())
+    connection.other_sessions = sessions
+    assert "1 default(s)" in _upgrade(monkeypatch, capsys, connection)
+    assert connection.written["provider_connections"]
 
 
 # --- The copy of the last draft on the workflows row -----------------------------------------------------------------
