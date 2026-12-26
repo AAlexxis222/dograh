@@ -16,6 +16,13 @@ from api.services.configuration.voice_catalog_adapters import (
 from api.services.security.egress_guard import EgressTarget, check_service_url
 
 
+def _listing_failed(name: str) -> HTTPException:
+    """The answer to a listing that got no usable reply from the provider: the same request may work later."""
+    return HTTPException(
+        status_code=502, detail=f"Could not load voices from {name}. Try again."
+    )
+
+
 async def get_connection_voices(
     provider: str,
     organization_id: int,
@@ -97,15 +104,11 @@ async def get_connection_voices(
                 status_code=429,
                 detail=f"{name} voice requests are rate limited. Try again shortly.",
             ) from None
-        raise HTTPException(
-            status_code=502, detail=f"Could not load voices from {name}. Try again."
-        ) from None
+        raise _listing_failed(name) from None
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
         # Provider bodies/request exceptions can contain credentials or account
         # details. Never return or log them.
-        raise HTTPException(
-            status_code=502, detail=f"Could not load voices from {name}. Try again."
-        ) from None
+        raise _listing_failed(name) from None
 
     # Language/model compatibility is provider-specific and handled by adapters.
     # Preserve provider search semantics, apply remaining filters, and deduplicate.
