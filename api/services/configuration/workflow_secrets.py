@@ -17,11 +17,11 @@ _WHERE = "workflow_configurations"
 # voicemail_detection has its own merge below, and update_workflow drops the
 # retired model_overrides and model_configuration_v2_override before it calls
 # restore_workflow_secrets.
-_SECRET_ROOTS_MERGED_ELSEWHERE = frozenset(
+_SECRET_ROOTS_NOT_RESTORED_HERE = frozenset(
     {VOICEMAIL_DETECTION_KEY, "model_overrides", "model_configuration_v2_override"}
 )
 _MASK_MERGED_PATHS = tuple(
-    path for path in SECRET_PATHS if path[0] not in _SECRET_ROOTS_MERGED_ELSEWHERE
+    path for path in SECRET_PATHS if path[0] not in _SECRET_ROOTS_NOT_RESTORED_HERE
 )
 
 _VOICEMAIL_KEY_WHERE = f"{_WHERE}:{VOICEMAIL_DETECTION_KEY}.api_key"
