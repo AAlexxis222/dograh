@@ -57,12 +57,12 @@ describe("prompt caching settings", () => {
         expect((screen.getByRole("button", { name: "Save Prompt Settings" }) as HTMLButtonElement).disabled).toBe(true);
     });
 
-    it("shows a save error and clears it on a successful retry", async () => {
-        const save = vi.fn().mockRejectedValueOnce(new Error("Network failed")).mockResolvedValue(undefined);
+    it("shows why a save was refused and clears it on a successful retry", async () => {
+        const save = vi.fn().mockRejectedValueOnce(new Error("The draft is locked")).mockResolvedValue(undefined);
         render(<PromptCachingSection workflowConfigurations={{}} onSave={save} />);
         fireEvent.click(screen.getByRole("switch", { name: "Optimize prompt caching" }));
         await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save Prompt Settings" })); });
-        expect(screen.getByRole("alert").textContent).toContain("Could not save prompt settings");
+        expect(screen.getByRole("alert").textContent).toBe("The draft is locked");
         await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save Prompt Settings" })); });
         expect(screen.queryByRole("alert")).toBeNull();
         expect(save).toHaveBeenCalledTimes(2);

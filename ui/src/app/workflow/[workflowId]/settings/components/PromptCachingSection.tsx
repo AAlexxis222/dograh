@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useUnsavedChanges } from "@/context/UnsavedChangesContext";
+import { saveErrorMessage } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import type { ConfigurationPatch } from "@/lib/workflowConfigurationLeaves";
 import type { WorkflowConfigurations } from "@/types/workflow-configurations";
@@ -33,7 +34,7 @@ export function PromptCachingSection({ workflowConfigurations, onSave }: {
                 unset: [["prompt_caching"]],
             });
             toast.success("Prompt settings saved. Publish the agent to apply them to new calls.");
-        } catch { setError("Could not save prompt settings"); }
+        } catch (cause) { setError(saveErrorMessage(cause, "Could not save prompt settings")); }
         finally { setSaving(false); }
     };
 
