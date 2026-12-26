@@ -55,6 +55,9 @@ class EffortRow:
     # Whether chat/completions checks an explicit effort against ``allowed``:
     # rows that existed before the matrix send it verbatim, as they did.
     chat_effort_checked: bool = False
+    # Whether chat/completions takes the completion cap only as
+    # ``max_completion_tokens``, so a tuned ``max_tokens`` is translated.
+    chat_cap_translated: bool = True
 
 
 _NO_REASONING = EffortRow(
@@ -65,7 +68,10 @@ _NO_REASONING = EffortRow(
     temperature="any",
     tools_by_chat="any",
     top_p="any",
+    chat_cap_translated=False,
 )
+# gpt-5.N-chat-latest: no reasoning either, but the cap keeps its translation.
+_NUMBERED_CHAT = replace(_NO_REASONING, chat_cap_translated=True)
 # Not an OpenAI model this table knows (o-series, OpenRouter catalogue, Azure
 # deployment names): chat/completions keeps today's payload, Responses is
 # refused rather than guessed.
@@ -78,6 +84,7 @@ _UNLISTED = EffortRow(
     tools_by_chat="any",
     top_p="any",
     apis=frozenset({"chat_completions"}),
+    chat_cap_translated=False,
 )
 _GPT5_ORIGINAL = EffortRow(
     allowed=frozenset({"minimal", "low", "medium", "high"}),
@@ -138,6 +145,7 @@ _GPT6_REASONING_ONLY = EffortRow(
 # First match wins, so the narrow globs come before the family ones.
 _ROWS: tuple[tuple[tuple[str, ...], EffortRow], ...] = (
     (("gpt-5-chat*", "gpt-4*", "gpt-3.5*"), _NO_REASONING),
+    (("gpt-5.[1-6]*-chat*",), _NUMBERED_CHAT),
     (("gpt-6-astra*", "gpt-6.1-sol*"), _GPT6_REASONING_ONLY),
     (("gpt-6-luna*", "gpt-6-sol*"), _GPT6),
     (("gpt-5.6*",), _GPT5_6),

@@ -29,7 +29,7 @@ OPENAI_REASONING_RULE = {
 # their default one, which takes no temperature.
 DEFAULT_EFFORT_RULE = {
     "pattern": (
-        r"(^|/)(gpt-5(?!-chat|\.[1-4])|gpt-5\.[1-4].*-(?:pro|codex)"
+        r"(^|/)(gpt-5(?!-chat|\.[1-4]|\.[56].*-chat)|gpt-5\.[1-4].*-(?:pro|codex)"
         r"|gpt-6-(?:astra|luna|sol)|gpt-6\.1-sol)"
     ),
     "supported": False,

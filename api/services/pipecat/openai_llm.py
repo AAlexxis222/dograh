@@ -151,8 +151,8 @@ def _translate(
     plan: TuningPlan, model: str, api: str, effort: str | None
 ) -> TuningPlan:
     """Translate the plan into what ``model`` accepts over ``api`` when it runs
-    at ``effort``; a no-op for a model that does not reason over
-    chat/completions.
+    at ``effort``; a no-op over chat/completions for a model that takes
+    ``max_tokens`` there.
 
     ``build_chat_completion_params`` sends ``temperature`` and ``max_tokens``
     verbatim (openai/base_llm.py:356-358), and a reasoning model rejects both
@@ -168,7 +168,7 @@ def _translate(
     if api == "responses":
         _reject_unread_on_responses(plan)
         _reject_top_p_on_responses(plan, model, effort)
-    elif not reasons(model):
+    elif not row_for(model).chat_cap_translated:
         return plan
     if not {"temperature", "max_tokens"} & set(plan.settings):
         return plan
