@@ -378,6 +378,8 @@ def test_a_catalog_model_whose_account_is_unknown_is_still_reported(
     tables = _catalog_tables({"tts": _selection("gone", model="sonic-2")})
     code, out = _run_main_on_tables(monkeypatch, capsys, tables)
     assert code == 1 and "unstructured_hit where=model_configuration#9:" in out
+    # The hint sends the operator to what the sweep reads.
+    assert "provider_connections" in out and "model_overrides" not in out
 
 
 def test_the_retired_places_no_run_reads_are_not_reported(monkeypatch, capsys):
