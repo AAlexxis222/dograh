@@ -203,9 +203,9 @@ Other numeric knobs have no declared bounds yet and are passed through as writte
 
 ## Scope
 
-`llm` tuning applies to the conversation LLM only. A run builds other LLM instances, variable and
-disposition extraction, voicemail detection, the inference LLM of a realtime pipeline, and those
-keep the defaults unless you opt them in:
+`llm` tuning applies to the conversation LLM only. A run builds other LLM instances, variable
+extraction during the conversation, voicemail detection, the inference LLM of a realtime pipeline,
+and those keep the defaults unless you opt them in:
 
 ```json
 { "llm": { "openai": { "settings": { "temperature": 0.4 } } }, "scope": { "extraction": true } }
@@ -214,7 +214,7 @@ keep the defaults unless you opt them in:
 | Flag | Applies the `llm` tuning to |
 | --- | --- |
 | `inference` | The inference LLM of a speech-to-speech pipeline |
-| `extraction` | Variable and disposition extraction |
+| `extraction` | Variable extraction while the conversation runs. It does not reach the final extraction, see below |
 | `voicemail` | Voicemail detection |
 | `filler` | Filler-word generation. Declared, but `true` is a `422` until that role exists, see [Knobs this build does not serve](#knobs-this-build-does-not-serve) |
 
@@ -222,6 +222,10 @@ Extraction normally reuses the conversation LLM instead of building its own. Wit
 `scope.extraction` left off, it can no longer share one, a shared instance would either leak the
 conversation's knobs into extraction or deny extraction what it was granted, so the run builds a
 separate untuned instance for it. Turning `scope.extraction` on brings sharing back.
+
+The final extraction, the call disposition and the variables of the last node, runs in a background
+worker after a voice call hangs up or a text chat ends. It builds its LLM from the model
+configuration alone: no `llm` tuning reaches it, whatever `scope.extraction` says.
 
 `realtime` tuning is separate: it configures the speech-to-speech session itself, and `scope` does
 not reach it.
