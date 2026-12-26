@@ -178,3 +178,88 @@ def test_a_refused_definition_withdraws_its_siblings_and_not_the_workflows_row(
     )
     models = connection.models_of("workflows", WORKFLOW)
     assert models["llm"][3] == {"model": "gpt-4.1-mini"}
+
+
+# --- A secret inside a service URL -----------------------------------------------------------------------------------
+
+URL_TOKEN = token_hex(12)
+USER_INFO = ":".join((token_hex(4), URL_TOKEN))
+SECRET_URLS = {
+    "user": f"https://{URL_TOKEN}@proxy.example/v1",
+    "user-and-password": f"wss://{USER_INFO}@proxy.example/v1",
+    "query": f"https://proxy.example/v1?t={URL_TOKEN}",
+    "fragment": f"https://proxy.example/v1#{URL_TOKEN}",
+    "no-scheme": f"{USER_INFO}@proxy.example/v1",
+}
+SECRET_URL_OVERRIDES = {
+    "partial": lambda stt: {"model_overrides": {"stt": stt}},
+    "full": lambda stt: {"model_configuration_v2_override": _v2(stt=stt)},
+}
+
+
+@pytest.mark.parametrize("field", ["base_url", "endpoint"])
+@pytest.mark.parametrize("url", SECRET_URLS.values(), ids=SECRET_URLS.keys())
+def test_a_secret_in_an_organization_url_stops_the_upgrade_before_it_writes(field, url):
+    connection = _Connection(
+        _v2(stt={"provider": "deepgram", "api_key": ORG_KEY, field: url})
+    )
+
+    with pytest.raises(
+        RuntimeError, match="^code=connection_url_carries_a_secret "
+    ) as caught:
+        migration.migrate(connection)
+
+    message = str(caught.value)
+    assert f"organization {ORGANIZATION}" in message
+    assert f"stt {field}" in message and "hint=" in message
+    assert URL_TOKEN not in message and "proxy.example" not in message
+    assert connection.written == {}
+
+
+@pytest.mark.parametrize("url", SECRET_URLS.values(), ids=SECRET_URLS.keys())
+@pytest.mark.parametrize(
+    "override", SECRET_URL_OVERRIDES.values(), ids=SECRET_URL_OVERRIDES.keys()
+)
+def test_a_secret_in_an_override_url_leaves_that_workflow_inheriting_and_names_it(
+    monkeypatch, capsys, url, override
+):
+    stt = {"provider": "deepgram", "api_key": OWN_KEY, "base_url": url}
+    connection = _Connection(
+        _v2(),
+        _row("workflow_definitions", PUBLISHED, override(stt)),
+        _definition(80, workflow_id=8, llm={"model": "gpt-4.1-mini"}),
+    )
+
+    output = _upgrade(monkeypatch, capsys, connection)
+
+    assert connection.models_of("workflow_definitions", PUBLISHED) is None
+    assert connection.models_of("workflow_definitions", 80) is not None
+    (line,) = (
+        line
+        for line in output.splitlines()
+        if f"workflow_definitions {PUBLISHED} " in line
+    )
+    assert f"organization {ORGANIZATION}" in line and f"workflow {WORKFLOW}" in line
+    assert "stt base_url" in line
+    assert URL_TOKEN not in output + json.dumps(connection.written)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://proxy.example",
+        "https://proxy.example:8443/v1/",
+        "http://10.0.0.4:8000/t/deepgram",
+        "wss://proxy.example/v2/listen",
+        "proxy.example/v1",
+    ],
+)
+def test_an_ordinary_proxy_url_converts(url):
+    connection = _Connection(
+        _v2(stt={"provider": "deepgram", "api_key": ORG_KEY, "base_url": url})
+    )
+    migration.migrate(connection)
+    assert {"base_url": url} in [
+        json.loads(row["connection_settings"])
+        for row in connection.written["provider_connections"]
+    ]
