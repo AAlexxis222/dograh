@@ -631,6 +631,89 @@ def test_sources_cover_draft_definitions_templates_and_user_configs_with_real_co
             assert "'draft'" in s.where and "'published'" in s.where
 
 
+_DEFINITION_SOURCES = [s for s in sweep._SOURCES if s.table == "workflow_definitions"]
+
+
+@pytest.mark.parametrize("source", _DEFINITION_SOURCES, ids=lambda s: s.column)
+def test_the_versions_a_campaign_pins_are_those_of_the_catalog_backfill(source):
+    from api.tests._migration_sql import load_migration
+
+    def squeezed(sql):
+        return "".join(sql.split())
+
+    backfill = squeezed(load_migration("b3c1d9e4f7a2")._LEGACY_ROWS_SQL)
+    pinned = re.search(
+        r"\(SELECTc\.organization_id,.*?ASpins\(definition_id\)\)", backfill
+    )
+    assert pinned and pinned.group() in squeezed(source.where)
+
+
+@pytest.mark.parametrize("source", _DEFINITION_SOURCES, ids=lambda s: s.column)
+async def test_an_archived_version_is_read_only_if_a_campaign_of_its_organization_pins_it(
+    async_session, source
+):
+    from sqlalchemy import text
+
+    from api.db.models import CampaignModel, WorkflowDefinitionModel
+    from api.tests._at_rest_seed import new_context
+
+    context, other = await new_context(async_session), await new_context(async_session)
+    workflow = context["workflow"]
+    versions = {
+        name: WorkflowDefinitionModel(
+            workflow_id=workflow.id, workflow_json={}, status=status
+        )
+        for name, status in {
+            "draft": "draft",
+            "published": "published",
+            "pinned": "archived",
+            "pinned-by-another-organization": "archived",
+            "not-pinned": "archived",
+        }.items()
+    }
+    async_session.add_all(versions.values())
+    await async_session.flush()
+
+    def campaign(organization_id, metadata):
+        return CampaignModel(
+            name="c",
+            organization_id=organization_id,
+            workflow_id=workflow.id,
+            created_by=context["user"].id,
+            source_id="test",
+            state="completed",
+            orchestrator_metadata=metadata,
+        )
+
+    def split(*names):
+        ids = [None, *(versions[name].id for name in names)]
+        return {
+            "traffic_split": {"variants": [{"workflow_definition_id": i} for i in ids]}
+        }
+
+    async_session.add_all(
+        [
+            campaign(workflow.organization_id, split("pinned")),
+            campaign(workflow.organization_id, {}),
+            campaign(
+                other["workflow"].organization_id,
+                split("pinned-by-another-organization"),
+            ),
+        ]
+    )
+    await async_session.flush()
+
+    found = await async_session.execute(
+        text(f"SELECT id FROM {source.table} {source.where}")
+    )
+    read = set(found.scalars())
+    assert {name for name, row in versions.items() if row.id in read} == {
+        "draft",
+        "published",
+        "pinned",
+    }
+
+
 def _retired_at_horizon(provider, model):
     return (
         status_for(provider, model, today=TODAY + dt.timedelta(days=14)).state
