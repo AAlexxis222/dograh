@@ -456,6 +456,15 @@ describe("useWorkflowState configuration provenance", () => {
             expect(store().isDirty).toBe(false);
         });
 
+        it("keeps the canvas of a later save when the answer to an earlier one arrives after it", async () => {
+            const { result, land } = await send();
+            act(() => store().updateNode("a", { data: { name: "edited" } }));
+            await act(async () => { await result.current.saveWorkflow(); });
+            expect(store().isDirty).toBe(false);
+            await land();
+            expect(names()).toEqual(["edited", "b"]);
+        });
+
         it("changes nothing when the save was refused", async () => {
             const { land } = await send();
             act(() => store().addNode(node("c")));
