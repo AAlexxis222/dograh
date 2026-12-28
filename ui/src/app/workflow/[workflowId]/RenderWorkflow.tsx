@@ -119,6 +119,9 @@ function WorkflowEditor({
     const [versionsHasMore, setVersionsHasMore] = useState(false);
     const openVersionId = initialSelectedVersion?.id ?? null;
     const [activeVersionId, setActiveVersionId] = useState<number | null>(openVersionId);
+    // The version whose nodes were put in the canvas. A save that creates a draft
+    // makes it active but keeps the canvas, and any dialog open in it, mounted.
+    const [canvasVersionId, setCanvasVersionId] = useState<number | null>(openVersionId);
     const [comparingVersionId, setComparingVersionId] = useState<number | null>(null);
     const [versionDiffPair, setVersionDiffPair] = useState<{
         previousVersion: WorkflowVersionResponse;
@@ -415,6 +418,7 @@ function WorkflowEditor({
             setNodes(flowNodes);
             setEdges(flowEdges);
             setActiveVersionId(draft.id);
+            setCanvasVersionId(draft.id);
             setIsDirty(false);
             // Refresh the version list so the new draft appears
             fetchVersions(true);
@@ -692,7 +696,7 @@ function WorkflowEditor({
                         <div className="relative min-w-0 flex-1">
                             <div className="h-full" inert={builderBusy}>
                             <ReactFlow
-                                key={activeVersionId ?? 'current'}
+                                key={canvasVersionId ?? 'current'}
                                 nodes={displayNodes}
                                 edges={edges}
                                 onNodesChange={onNodesChange}
