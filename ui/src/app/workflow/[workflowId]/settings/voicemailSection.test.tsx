@@ -15,10 +15,11 @@ type SelectorProps = ComponentProps<typeof LLMConfigSelector>;
 vi.mock("@/lib/auth", () => ({ useAuth: () => ({ user: null, loading: false }) }));
 vi.mock("../components/EmbedDialog", () => ({ EmbedDialog: () => null }));
 vi.mock("@/components/LLMConfigSelector", () => ({
-    LLMConfigSelector: ({ provider, onProviderChange, model, onModelChange, apiKey, onApiKeyChange }: SelectorProps) => <>
+    LLMConfigSelector: ({ provider, storedProvider, onProviderChange, model, onModelChange, apiKey, onApiKeyChange }: SelectorProps) => <>
         <input aria-label="Provider" value={provider} onChange={(e) => onProviderChange(e.target.value)} />
         <input aria-label="Model" value={model} onChange={(e) => onModelChange(e.target.value)} />
         <input aria-label="API Key" value={apiKey} onChange={(e) => onApiKeyChange(e.target.value)} />
+        <output aria-label="Stored provider">{storedProvider}</output>
     </>,
 }));
 vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
@@ -54,6 +55,12 @@ it("saves the switches, the provider, the model and the key on screen", async ()
     type("API Key", typed);
     await pressSave();
     expect(stored()).toEqual({ enabled: true, use_workflow_llm: false, provider: "azure", model: "house-model", api_key: typed });
+});
+
+it("tells the selector which provider is stored, also after another one is chosen", () => {
+    open({ enabled: true, use_workflow_llm: false, provider: "aws_bedrock" });
+    type("Provider", "groq");
+    expect(screen.getByLabelText("Stored provider").textContent).toBe("aws_bedrock");
 });
 
 it("overrides the organization's classifier instructions when the box is cleared", async () => {
