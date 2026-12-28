@@ -264,6 +264,27 @@ def test_a_workflow_naming_part_of_its_stt_is_judged_by_the_whole(
     write.assert_not_awaited()
 
 
+@pytest.mark.parametrize("route", ["save", "publish"])
+@pytest.mark.parametrize(
+    ("stt", "status"), [(NOVA, 422), (FLUX, 200)], ids=["nova", "flux"]
+)
+def test_a_workflow_picking_a_named_configuration_is_judged_by_its_stt(
+    enforced, catalog, configuration, route, stt, status
+):
+    """The organization default works: the STT is the one of the configuration the workflow picks."""
+    row = connection("openai", keys=token_hex(12))
+    default = catalog(row, default=True, configuration=configuration(FLUX, PROXY))
+    picked = catalog(row, configuration=configuration(stt, PROXY))
+    default.organization_id = picked.organization_id = ORG_ID
+
+    response, write = _save_override(route, {"model_configuration_uuid": picked.uuid})
+
+    assert response.status_code == status, response.text
+    assert write.await_count == (1 if status == 200 else 0)
+    if status == 422:
+        assert DEEPGRAM_NOVA_HOST_REFUSAL in response.json()["detail"]
+
+
 def test_a_draft_naming_nova_on_another_host_is_not_published(enforced, configuration):
     override = _override(configuration(NOVA, PROXY))
     with _workflow_route({"model_configuration_override": override}) as db:
