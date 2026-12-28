@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { WorkflowVersionResponse } from '@/client/types.gen';
@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
     hookProps: vi.fn(),
     createDraft: vi.fn(),
     layout: vi.fn(),
+    fitView: vi.fn(),
     builderEnabled: true as boolean | undefined,
     state: {
         rfInstance: { current: null },
@@ -79,7 +80,11 @@ vi.mock('@xyflow/react', () => ({
     Background: () => null,
     BackgroundVariant: { Dots: 'dots' },
     Panel: ({ children }: { children: ReactNode }) => children,
-    ReactFlow: ({ nodesDraggable, children }: { nodesDraggable: boolean; children: ReactNode }) => <div data-testid="canvas" data-editable={nodesDraggable}>{children}</div>,
+    ReactFlow: ({ nodesDraggable, onInit, children }: { nodesDraggable: boolean; onInit: (instance: unknown) => void; children: ReactNode }) => {
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        useEffect(() => onInit({ fitView: mocks.fitView }), []);
+        return <div data-testid="canvas" data-editable={nodesDraggable}>{children}</div>;
+    },
 }));
 vi.mock('./components/WorkflowEditorHeader', () => ({
     WorkflowEditorHeader: ({ activeVersionLabel, onHistoryClick, onBackToDraft, saveWorkflow }: {
@@ -159,6 +164,14 @@ describe.each([
         expect(mocks.state.setNodes).toHaveBeenCalledTimes(written ? 1 : 0);
         expect(mocks.state.setIsDirty).toHaveBeenCalledTimes(written ? 1 : 0);
     });
+});
+
+it('fits the canvas to the screen again when going back to a draft that has to be created', async () => {
+    mocks.createDraft.mockResolvedValueOnce({ data: version(22, 'draft') });
+    render(<RenderWorkflow workflowId={12} initialWorkflowName="Agent" user={{ id: '1' }} />);
+    await waitFor(() => expect(mocks.fitView).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to draft' }));
+    await waitFor(() => expect(mocks.fitView).toHaveBeenCalledTimes(2));
 });
 
 it('holds test calls while the builder is applying changes', () => {

@@ -146,6 +146,19 @@ describe.each([
         expect(sent()).toMatchObject(savedAs);
     });
 
+    it('stays open with what is being typed when the earlier save, the first since publishing, creates a draft', async () => {
+        await openEditor();
+        mocks.versions.mockResolvedValue({ data: [version(21, 'published')] });
+        await press('Published');
+        mocks.versions.mockResolvedValue({ data: [version(22, 'draft'), version(21, 'published')] });
+        const land = await saveNodeA();
+        await open(id);
+        type(typed, 'being typed');
+        await land();
+        expect(mocks.versions).toHaveBeenCalledTimes(2);
+        expect(field(typed).value).toBe('being typed');
+    });
+
     it('follows undo and redo while nothing is typed in it', async () => {
         await openEditor();
         act(() => { edit('first'); edit('second'); });
