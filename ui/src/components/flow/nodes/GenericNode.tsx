@@ -13,6 +13,7 @@ import { DocumentBadges } from "@/components/flow/DocumentBadges";
 import { NodeEditForm, useNodeSpecs } from "@/components/flow/renderer";
 import { ToolBadges } from "@/components/flow/ToolBadges";
 import { FlowNodeData } from "@/components/flow/types";
+import { useDialogForm } from "@/components/flow/useDialogForm";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { NODE_DOCUMENTATION_URLS } from "@/constants/documentation";
@@ -581,10 +582,7 @@ export const GenericNode = memo(({ data, selected, id, type }: GenericNodeProps)
         setOpen(newOpen);
     };
 
-    useEffect(() => {
-        if (open && spec) setValues(seed());
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [data, open]);
+    useDialogForm(open, seed, setValues);
 
     // ── Render ──────────────────────────────────────────────────────────
     const styleVariant =
