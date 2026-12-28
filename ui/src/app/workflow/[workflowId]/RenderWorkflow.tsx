@@ -413,10 +413,8 @@ function WorkflowEditor({
             setCurrentVersionNumber(draft.version_number);
             setCurrentVersionStatus(draft.status);
             // Load draft nodes/edges via the Zustand store (same approach as handleSelectVersion)
-            const flowNodes = (draft.workflow_json?.nodes ?? []) as FlowNode[];
-            const flowEdges = (draft.workflow_json?.edges ?? []) as FlowEdge[];
-            setNodes(flowNodes);
-            setEdges(flowEdges);
+            setNodes((draft.workflow_json?.nodes ?? []) as FlowNode[]);
+            setEdges((draft.workflow_json?.edges ?? []) as FlowEdge[]);
             setActiveVersionId(draft.id);
             setCanvasVersionId(draft.id);
             setIsDirty(false);

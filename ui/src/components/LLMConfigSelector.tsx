@@ -46,9 +46,11 @@ const needsOnlyApiKey = ({ properties, required = [] }: ProviderSchema) =>
     Object.entries(properties).every(([name, property]) =>
         COMMON_SETTINGS.includes(name) || (!required.includes(name) && property.default !== ""));
 
+const offeredProviders = (schemas: Record<string, ProviderSchema>, storedProvider?: string) =>
+    Object.keys(schemas).filter((name) => name === storedProvider || needsOnlyApiKey(schemas[name]));
+
 export function LLMConfigSelector({
-    provider,
-    storedProvider,
+    provider, storedProvider,
     onProviderChange,
     model,
     onModelChange,
@@ -69,9 +71,7 @@ export function LLMConfigSelector({
         fetchSchemas();
     }, []);
 
-    const availableProviders = Object.keys(schemas).filter(
-        (name) => name === storedProvider || needsOnlyApiKey(schemas[name]),
-    );
+    const availableProviders = offeredProviders(schemas, storedProvider);
     const providerSchema = schemas[provider];
 
     const getModelOptions = (): string[] => {
