@@ -142,6 +142,19 @@ async def test_what_is_not_a_plain_address_is_refused(api, monkeypatch, url):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "url", ["http://[::1", "//proxy.example/v1"], ids=["unreadable", "odd-form"]
+)
+async def test_the_refusal_says_what_is_accepted_and_not_the_url(api, monkeypatch, url):
+    response = await _post(api, monkeypatch, url)
+    detail = response.json()["detail"]
+    assert "Invalid base_url connection setting" in detail
+    assert "a host, an optional port and a path" in detail
+    assert "without credentials, a query or a fragment" in detail
+    assert url not in detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "url",
     [
         "http://localhost:11434/v1",
