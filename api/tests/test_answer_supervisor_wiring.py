@@ -1,16 +1,23 @@
 import asyncio
+import secrets
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from fastapi import HTTPException
+from loguru import logger
 from pipecat.turns.user_mute import (
     FunctionCallUserMuteStrategy,
 )
 
+from api.errors.knob_refusal import KnobRefusal
+from api.services.configuration.registry import REGISTRY, ServiceType
+from api.services.pipecat import run_pipeline
 from api.services.pipecat.event_handlers import register_event_handlers
 from api.services.pipecat.pre_call_fetch import PreCallFetchResult
 from api.services.pipecat.run_pipeline import _create_user_mute_strategies
 from api.services.pipecat.termination_funnel_processor import TerminationFunnelProcessor
+from api.services.security.egress_guard import ServiceHostUnresolved
 from api.services.workflow import answer_classification_service
 from api.services.workflow.pipecat_engine import PipecatEngine
 
@@ -429,3 +436,115 @@ def test_unsupported_or_disabled_calls_do_not_create_a_classifier(
         assert not supervisor.config.enabled
         assert supervisor.llm_gate().closed
     factory.assert_not_called()
+
+
+@pytest.fixture
+def pipeline_warnings():
+    records = []
+    sink = logger.add(
+        lambda message: records.append(message.record["message"]),
+        level="WARNING",
+        filter=run_pipeline.__name__,
+    )
+    yield records
+    logger.remove(sink)
+
+
+def _supervisor_with_own_provider(provider, api_key, user_config):
+    from pipecat.processors.aggregators.llm_context import LLMContext
+
+    return run_pipeline._create_answer_supervisor(
+        {
+            "enabled": True,
+            "use_workflow_llm": False,
+            "provider": provider,
+            "model": "some-model",
+            "api_key": api_key,
+        },
+        is_realtime=False,
+        start_node=None,
+        context=LLMContext(),
+        user_config=user_config,
+        correlation_id="test-run",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider, api_key, missing",
+    [
+        ("openai", "", "api_key"),
+        ("google", "", "api_key"),
+        # Neither can be built from the one key the voicemail section has.
+        ("aws_bedrock", secrets.token_hex(8), "aws_access_key"),
+        ("google_vertex", secrets.token_hex(8), "project_id"),
+    ],
+    ids=["openai", "google", "aws_bedrock", "google_vertex"],
+)
+async def test_an_own_provider_without_its_credential_leaves_the_workflows_llm_classifying(
+    monkeypatch, pipeline_warnings, provider, api_key, missing
+):
+    # The platform's own credentials are there, and stay unused.
+    for name in (
+        *("OPENAI_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY"),
+        *("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"),
+    ):
+        monkeypatch.setenv(name, secrets.token_hex(16))
+    llm = SimpleNamespace(run_inference=AsyncMock(return_value="SCREENER"))
+    # The first build meets a host that is not resolved yet and is run again.
+    workflow_factory = Mock(side_effect=[ServiceHostUnresolved("llm.test", 443), llm])
+    monkeypatch.setattr(run_pipeline, "create_llm_service", workflow_factory)
+    user_config = object()
+
+    with pytest.raises(ServiceHostUnresolved):
+        _supervisor_with_own_provider(provider, api_key, user_config)
+    supervisor = _supervisor_with_own_provider(provider, api_key, user_config)
+    try:
+        workflow_factory.assert_called_with(
+            user_config,
+            correlation_id="test-run",
+            usage_context="voicemail_detection",
+            tuning=None,
+            role="voicemail",
+        )
+        await supervisor._classify_turn("An ambiguous machine answer", 0)
+        llm.run_inference.assert_awaited_once()
+    finally:
+        await supervisor.close()
+    (warning,) = pipeline_warnings
+    assert f"llm.{provider}.{missing}" in warning
+
+
+def test_a_workflow_llm_without_a_key_is_still_refused_by_name(pipeline_warnings):
+    user_config = SimpleNamespace(llm=REGISTRY[ServiceType.LLM]["openai"](api_key=""))
+    with pytest.raises(HTTPException) as info:
+        _supervisor_with_own_provider("google", "", user_config)
+    assert info.value.detail["code"] == "api_key_missing"
+    assert info.value.detail["where"] == "llm.openai.api_key"
+    assert pipeline_warnings == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        HTTPException(status_code=400, detail="Invalid LLM provider"),
+        HTTPException(
+            status_code=400,
+            detail=KnobRefusal(
+                code="knob_unsupported", where="llm.openai", reason="r", hint="h"
+            ).as_detail(),
+        ),
+        ServiceHostUnresolved("llm.test", 443),
+    ],
+    ids=["plain-refusal", "other-code", "unresolved-host"],
+)
+def test_any_other_failure_of_an_own_provider_still_stops_the_build(monkeypatch, error):
+    monkeypatch.setattr(
+        run_pipeline, "create_llm_service_from_provider", Mock(side_effect=error)
+    )
+    workflow_factory = Mock()
+    monkeypatch.setattr(run_pipeline, "create_llm_service", workflow_factory)
+    with pytest.raises(type(error)) as info:
+        _supervisor_with_own_provider("openai", secrets.token_hex(8), None)
+    assert info.value is error
+    workflow_factory.assert_not_called()
