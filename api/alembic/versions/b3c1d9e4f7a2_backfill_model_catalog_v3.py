@@ -42,10 +42,10 @@ convert or not on their own. One is the copy of the last draft on the workflows
 row: no run reads it, and it can hold the settings of a draft that was discarded.
 The other is an archived version a campaign pins, which only that campaign runs.
 
-connection_settings is stored in clear. A base_url or endpoint with user info, a
-query or a fragment, which the catalog refuses on every write, aborts the
-migration by name when it is the organization's own, and leaves the workflow
-inheriting when an override holds it.
+connection_settings is stored in clear. A base_url or endpoint that is more than
+a scheme, a host, a port and a path, which the catalog refuses on every write,
+aborts the migration by name when it is the organization's own, and leaves the
+workflow inheriting when an override holds it.
 
 Downgrade is a no-op: older code ignores the binding and still reads the
 retained inline keys.
@@ -582,23 +582,32 @@ def _url(value):
     return urlsplit(value if "://" in value else f"https://{value}")
 
 
+# An optional scheme, a host, an optional port and a path where "@" only opens a segment.
+_PLAIN_ADDRESS = re.compile(
+    r"(?:(?:https?|wss?)://)?(?:[\w.\-]+|\[[0-9a-f:.]+\])(?::\d{1,5})?"
+    r"(?:/@?[^@/\\?#\s\x00-\x1f]*)*",
+    re.IGNORECASE,
+)
+
+
 def _may_carry_secret(url):
-    """The refusal of the catalog's _validate_connection_urls; a URL that cannot be read is refused too."""
+    """Whether *url* is anything but a plain address; a blank one is no URL.
+
+    Frozen copy of the rule in api.services.configuration.model_connections (_is_plain_address)."""
     if not url:
         return False
     if not isinstance(url, str):
         return True
-    # The authority is read from the text: urlsplit finds none in "https:////user:password@host", among others.
-    text = re.sub(r"[\t\r\n]", "", url).strip()
-    rest = re.sub(r"^(?:[a-z][a-z0-9+.\-]*:|[/\\])*", "", text, flags=re.I)
-    authority = re.split(r"[/\\?#]", rest, maxsplit=1)[0]
-    if "@" in authority or "?" in text or "#" in text:
+    text = url.strip()
+    if not text:
+        return False
+    if not _PLAIN_ADDRESS.fullmatch(text):
         return True
     try:
-        parts = _url(url)
+        _url(text)
     except ValueError:
         return True
-    return bool(parts.username or parts.password or parts.query or parts.fragment)
+    return False
 
 
 def split_service(role, service):
