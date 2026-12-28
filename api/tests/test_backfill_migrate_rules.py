@@ -343,7 +343,7 @@ def test_a_secret_in_an_organization_url_stops_the_upgrade_before_it_writes(fiel
     )
 
     with pytest.raises(
-        RuntimeError, match="^code=connection_url_carries_a_secret "
+        RuntimeError, match="^code=connection_url_not_accepted "
     ) as caught:
         migration.migrate(connection)
 
@@ -382,6 +382,29 @@ def test_a_secret_in_an_override_url_leaves_that_workflow_inheriting_and_names_i
     assert f"organization {ORGANIZATION}" in line and f"workflow {WORKFLOW}" in line
     assert "stt base_url" in line
     assert URL_TOKEN not in output + json.dumps(connection.written)
+
+
+def test_an_unreadable_url_is_refused_by_what_is_accepted_and_not_as_a_secret(
+    monkeypatch, capsys
+):
+    stt = {"provider": "deepgram", "api_key": OWN_KEY, "base_url": "http://[::1"}
+    with pytest.raises(RuntimeError) as caught:
+        migration.migrate(_Connection(_v2(stt=stt)))
+    output = _upgrade(
+        monkeypatch,
+        capsys,
+        _Connection(
+            _v2(),
+            _row("workflow_definitions", PUBLISHED, {"model_overrides": {"stt": stt}}),
+        ),
+    )
+    (line,) = (line for line in output.splitlines() if "stt base_url" in line)
+
+    for text in (str(caught.value), line):
+        assert "a scheme, a host, a port and a path" in text
+        assert "without credentials, a query or a fragment" in text
+        assert "carries_a_secret" not in text and "has user info" not in text
+        assert "[::1" not in text
 
 
 @pytest.mark.parametrize(
