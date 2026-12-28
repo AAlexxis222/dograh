@@ -588,6 +588,9 @@ _PLAIN_ADDRESS = re.compile(
     r"(?:/@?[^@/\\?#\s\x00-\x1f]*)*",
     re.IGNORECASE,
 )
+_ACCEPTED_URL = (
+    "a scheme, a host, a port and a path, without credentials, a query or a fragment"
+)
 
 
 def _may_carry_secret(url):
@@ -730,16 +733,16 @@ def _opened_v2_value(row):
 
 
 def _organization_default(catalog, row, mode, sections):
-    """Register the default of an organization; a URL with a secret in its own document stops the upgrade."""
+    """Register the default of an organization; a refused URL in its own document stops the upgrade."""
     try:
         return catalog.configuration(mode, sections, "Organization default")
     except UrlWithSecret as exc:
         raise _Abort(
-            "connection_url_carries_a_secret",
+            "connection_url_not_accepted",
             f"organization_configurations:{row.id}:value",
-            f"the {exc} of organization {row.organization_id} has user info, a query or a fragment, "
+            f"the {exc} of organization {row.organization_id} is not only {_ACCEPTED_URL}, "
             "and the catalog stores connection URLs in clear",
-            "save that URL without them in the previous release (a token belongs in the key of the service), "
+            "save that URL with only those parts in the previous release (a token belongs in the key of the service), "
             "then run the upgrade again. The earlier revisions of this upgrade are already committed, so "
             "that release starts only with RUN_MIGRATIONS_ON_START=false in the environment of its api "
             "container, or on the dump taken before the upgrade once it is restored",
@@ -749,8 +752,8 @@ def _organization_default(catalog, row, mode, sections):
 def _why_it_inherits(row, exc):
     if isinstance(exc, UrlWithSecret):
         return (
-            f"connection_url_carries_a_secret ({exc} of workflow {row.workflow_id}, "
-            f"organization {row.organization_id})"
+            f"connection_url_not_accepted ({exc} of workflow {row.workflow_id}, "
+            f"organization {row.organization_id}: it may only be {_ACCEPTED_URL})"
         )
     return str(exc)
 
