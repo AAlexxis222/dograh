@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from secrets import choice
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from loguru import logger
@@ -143,22 +143,31 @@ def model_connection_catalog():
     return {"services": services}
 
 
-def _is_more_than_an_address(url: str) -> bool:
-    """Whether *url* carries user info, a query or a fragment.
+# An optional scheme, a host, an optional port and a path where "@" only opens a segment.
+_PLAIN_ADDRESS = re.compile(
+    r"(?:(?:https?|wss?)://)?(?:[\w.\-]+|\[[0-9a-f:.]+\])(?::\d{1,5})?"
+    r"(?:/@?[^@/\\?#\s\x00-\x1f]*)*",
+    re.IGNORECASE,
+)
 
-    ``urlparse`` finds user info only behind "//", so the authority is also read as what precedes the path, whatever
-    scheme and slashes are written before it. The backfill migration keeps a frozen copy of this rule."""
-    text = re.sub(r"[\t\r\n]", "", url).strip()
-    rest = re.sub(r"^(?:[a-z][a-z0-9+.\-]*:|[/\\])*", "", text, flags=re.IGNORECASE)
-    authority = re.split(r"[/\\?#]", rest, maxsplit=1)[0]
-    parts = urlparse(url)
-    return bool(
-        "@" in authority
-        or "?" in text
-        or "#" in text
-        or parts.username
-        or parts.password
-    )
+
+def _is_plain_address(url) -> bool:
+    """Whether *url* is an address with no place for a credential; a blank one is no URL and passes.
+
+    It names what is accepted because a credential can be written in more ways than can be listed. The backfill
+    migration keeps a frozen copy of this rule."""
+    if not isinstance(url, str):
+        return False
+    text = url.strip()
+    if not text:
+        return True
+    if not _PLAIN_ADDRESS.fullmatch(text):
+        return False
+    try:
+        urlsplit(text if "://" in text else f"https://{text}")
+    except ValueError:
+        return False
+    return True
 
 
 def _validate_connection_urls(connection_settings):
@@ -166,7 +175,7 @@ def _validate_connection_urls(connection_settings):
         url = connection_settings.get(field)
         if url:
             try:
-                if not isinstance(url, str) or _is_more_than_an_address(url):
+                if not _is_plain_address(url):
                     raise ValueError(
                         "Connection URLs cannot contain credentials, queries or fragments"
                     )
