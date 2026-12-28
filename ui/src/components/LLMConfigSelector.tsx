@@ -30,6 +30,8 @@ interface ProviderSchema {
 
 interface LLMConfigSelectorProps {
     provider: string;
+    /** The provider already saved: offered even when this form cannot configure it. */
+    storedProvider?: string;
     onProviderChange: (provider: string) => void;
     model: string;
     onModelChange: (model: string) => void;
@@ -37,8 +39,16 @@ interface LLMConfigSelectorProps {
     onApiKeyChange: (apiKey: string) => void;
 }
 
+const COMMON_SETTINGS = ["provider", "model", "api_key", "temperature"];
+
+/** Whether an API key is enough: no other setting is required or waits, empty, to be filled in. */
+const needsOnlyApiKey = ({ properties, required = [] }: ProviderSchema) =>
+    Object.entries(properties).every(([name, property]) =>
+        COMMON_SETTINGS.includes(name) || (!required.includes(name) && property.default !== ""));
+
 export function LLMConfigSelector({
     provider,
+    storedProvider,
     onProviderChange,
     model,
     onModelChange,
@@ -59,7 +69,9 @@ export function LLMConfigSelector({
         fetchSchemas();
     }, []);
 
-    const availableProviders = Object.keys(schemas);
+    const availableProviders = Object.keys(schemas).filter(
+        (name) => name === storedProvider || needsOnlyApiKey(schemas[name]),
+    );
     const providerSchema = schemas[provider];
 
     const getModelOptions = (): string[] => {

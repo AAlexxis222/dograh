@@ -1301,6 +1301,7 @@ function VoicemailSection({
                                 {!useWorkflowLlm && (
                                     <LLMConfigSelector
                                         provider={provider}
+                                        storedProvider={getConfig().provider}
                                         onProviderChange={setProvider}
                                         model={model}
                                         onModelChange={setModel}
