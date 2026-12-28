@@ -174,11 +174,12 @@ def _validate_connection_urls(connection_settings):
     for field in ("base_url", "endpoint"):
         url = connection_settings.get(field)
         if url:
+            if not _is_plain_address(url):  # The answer never repeats the URL.
+                raise _invalid(
+                    f"Invalid {field} connection setting: it may have an http, https, ws or wss scheme, "
+                    "a host, an optional port and a path, without credentials, a query or a fragment"
+                )
             try:
-                if not _is_plain_address(url):
-                    raise ValueError(
-                        "Connection URLs cannot contain credentials, queries or fragments"
-                    )
                 validate_user_configured_service_url(url, field_name=field)
             except ValueError:
                 raise _invalid(f"Invalid {field} connection setting") from None
