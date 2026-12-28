@@ -392,7 +392,10 @@ def test_a_secret_in_an_override_url_leaves_that_workflow_inheriting_and_names_i
         "http://10.0.0.4:8000/t/deepgram",
         "wss://proxy.example/v2/listen",
         "proxy.example/v1",
-        "//proxy.example/v1",
+        "http://[::1]:8000/v1",
+        "https://api.cloudflare.com/client/v4/accounts/x/ai/run/@cf/meta/llama",
+        " https://proxy.example/v1 ",
+        " ",
     ],
 )
 def test_an_ordinary_proxy_url_converts(url):
@@ -406,43 +409,92 @@ def test_an_ordinary_proxy_url_converts(url):
     ]
 
 
-URL_FORMS = {
+PLAIN_URL_FORMS = {
     "scheme": "https://{}proxy.example/v1",
     "websocket": "wss://{}proxy.example:8443/v1",
     "no-scheme": "{}proxy.example/v1",
     "no-scheme-and-port": "{}proxy.example:8443",
+    "scheme-later-in-the-path": "{}proxy.example/x://y",
+    "at-sign-in-the-path": "https://{}proxy.example/v1/@me",
+    "no-scheme-and-at-sign-in-the-path": "{}proxy.example/@me",
+}
+ODD_URL_FORMS = {
     "two-slashes": "//{}proxy.example/v1",
     "four-slashes-after-a-scheme": "https:////{}proxy.example/v1",
     "no-slashes-after-a-scheme": "https:{}proxy.example/v1",
     "backslashes": "https:\\\\{}proxy.example/v1",
-    "scheme-later-in-the-path": "{}proxy.example/x://y",
     "two-schemes": "https://https://{}proxy.example/v1",
     "two-schemes-without-slashes-between": "https:https://{}proxy.example/v1",
     "slashes-before-the-scheme": "//https://{}proxy.example/v1",
     "two-slashes-and-a-scheme-later": "//{}proxy.example/x://y",
     "split-by-a-tab": "https:/\t/{}proxy.example/v1",
-    "at-sign-in-the-path": "https://{}proxy.example/v1/@me",
-    "no-scheme-and-at-sign-in-the-path": "{}proxy.example/@me",
+    "semicolon-in-the-scheme": "https;//{}proxy.example/v1",
+    "space-after-the-scheme": "https ://{}proxy.example/v1",
+    "space-after-the-colon": "https: //{}proxy.example/v1",
+    "digit-before-the-scheme": "1https://{}proxy.example/v1",
+    "unknown-scheme": "h_t://{}proxy.example/v1",
+    "double-quote": '"https://{}proxy.example/v1',
+    "single-quote": "'https://{}proxy.example/v1",
+    "angle-bracket": "<https://{}proxy.example/v1",
+    "byte-order-mark": chr(0xFEFF) + "https://{}proxy.example/v1",
+    "zero-width-space": chr(0x200B) + "https://{}proxy.example/v1",
+}
+# Without user info the last one reads as a host named "https" and a path.
+URL_FORMS = {
+    **PLAIN_URL_FORMS,
+    **ODD_URL_FORMS,
+    "no-colon-in-the-scheme": "https//{}proxy.example/v1",
 }
 USER_INFOS = {
     "user-and-password": f"{USER_INFO}@",
     "user": f"{URL_TOKEN}@",
     "empty-user": f":{URL_TOKEN}@",
     "empty-password": f"{URL_TOKEN}:@",
+    "backslash-in-the-user": f"domain\\{USER_INFO}@",
+    "backslash-in-the-password": f"{USER_INFO}\\x@",
 }
 
 
 @pytest.mark.parametrize("form", URL_FORMS.values(), ids=URL_FORMS.keys())
-def test_user_info_is_refused_in_every_form_of_a_url_and_the_same_url_without_it_is_not(
-    form,
-):
-    assert not migration._may_carry_secret(form.format(""))
+def test_user_info_is_refused_in_every_form_of_a_url(form):
     accepted = [
         name
         for name, user_info in USER_INFOS.items()
         if not migration._may_carry_secret(form.format(user_info))
     ]
     assert accepted == []
+
+
+@pytest.mark.parametrize("form", PLAIN_URL_FORMS.values(), ids=PLAIN_URL_FORMS.keys())
+def test_a_plain_form_without_user_info_is_not_refused(form):
+    assert not migration._may_carry_secret(form.format(""))
+
+
+@pytest.mark.parametrize("form", ODD_URL_FORMS.values(), ids=ODD_URL_FORMS.keys())
+def test_an_odd_form_is_refused_without_user_info_too(form):
+    assert migration._may_carry_secret(form.format(""))
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://[::1", "https://[.]/v1", "[.]/v1", "https://proxy.example/a b", ["x"]],
+    ids=str,
+)
+def test_what_is_not_a_plain_address_is_refused(url):
+    assert migration._may_carry_secret(url)
+
+
+def test_no_address_the_registry_offers_is_refused():
+    offered = {
+        schema.model_fields[field].default
+        for mapping in REGISTRY.values()
+        for schema in mapping.values()
+        for field in migration.URL_FIELDS
+        if field in schema.model_fields
+    }
+    urls = {url for url in offered if isinstance(url, str)}
+    assert "https://api.openai.com/v1" in urls
+    assert [url for url in urls if migration._may_carry_secret(url)] == []
 
 
 @pytest.mark.parametrize("mark", ["?", "#"])
