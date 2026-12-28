@@ -740,8 +740,8 @@ def _organization_default(catalog, row, mode, sections):
         raise _Abort(
             "connection_url_not_accepted",
             f"organization_configurations:{row.id}:value",
-            f"the {exc} of organization {row.organization_id} is not only {_ACCEPTED_URL}, "
-            "and the catalog stores connection URLs in clear",
+            f"the {exc} of organization {row.organization_id} may only be {_ACCEPTED_URL}: "
+            "the catalog stores connection URLs in clear",
             "save that URL with only those parts in the previous release (a token belongs in the key of the service), "
             "then run the upgrade again. The earlier revisions of this upgrade are already committed, so "
             "that release starts only with RUN_MIGRATIONS_ON_START=false in the environment of its api "
