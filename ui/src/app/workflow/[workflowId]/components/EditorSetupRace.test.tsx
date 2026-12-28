@@ -151,6 +151,17 @@ it("cannot save General with a turn stop timeout the API refuses", async () => {
     }
 });
 
+it.each([
+    ["the editor marks as invalid", "1 not a code", true],
+    ["that are valid", "qualified", false],
+])("with stored call dispositions %s, General can be saved only if they are valid", async (_case, code, disabled) => {
+    const effective = { ...mocks.layers.effective, call_dispositions: [{ code, description: "Wants to proceed" }] };
+    mocks.getEffective.mockResolvedValue({ data: { ...mocks.layers, effective } });
+    await open("settings", "Agent Name", true);
+    await click(screen.getByLabelText("Use Ambient Noise"));
+    expect((screen.getByText("Save General Settings") as HTMLButtonElement).disabled).toBe(disabled);
+});
+
 it("cannot save General while an audio is uploading, and saves it once it is there", async () => {
     await open("settings", "Agent Name", true);
     await click(screen.getByLabelText("Use Ambient Noise"));
