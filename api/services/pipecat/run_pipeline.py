@@ -154,6 +154,42 @@ DEFAULT_USER_TURN_STOP_TIMEOUT = 5.0
 EXTERNAL_TURN_USER_STOP_TIMEOUT = 30.0
 
 
+def _create_classifier_llm(voicemail_config, *, user_config, correlation_id, tuning):
+    """The private LLM of the answer classifier: the provider the voicemail settings name, or the workflow's own.
+
+    A provider of its own that lacks a credential gives way to the workflow's LLM: without a classifier, an
+    unrecognised machine answer leaves the agent silent or ends the call on a person.
+    """
+    refusal = None
+    if not voicemail_config.get("use_workflow_llm", True):
+        try:
+            return create_llm_service_from_provider(
+                provider=voicemail_config.get("provider", "openai"),
+                model=voicemail_config.get("model", "gpt-4.1"),
+                api_key=voicemail_config.get("api_key", ""),
+                usage_context="voicemail_detection",
+                tuning=llm_document_for_role(tuning, "voicemail"),
+            )
+        except HTTPException as exc:
+            # The factory's other refusals carry a plain string.
+            refusal = exc.detail if isinstance(exc.detail, dict) else {}
+            if refusal.get("code") != "api_key_missing":
+                raise
+    llm = create_llm_service(
+        user_config,
+        correlation_id=correlation_id,
+        usage_context="voicemail_detection",
+        tuning=tuning,
+        role="voicemail",
+    )
+    if refusal:
+        # After the build, which runs again when it meets a host not resolved yet.
+        logger.warning(
+            f"Voicemail detection uses the workflow's LLM: {refusal['reason']} ({refusal['where']})"
+        )
+    return llm
+
+
 def _create_answer_supervisor(
     voicemail_config,
     *,
@@ -175,22 +211,12 @@ def _create_answer_supervisor(
     if not config.enabled:
         return AnswerSupervisor(config, context=context)
     # Private inference uses its own service and fixed subtype instructions.
-    if voicemail_config.get("use_workflow_llm", True):
-        classifier_llm = create_llm_service(
-            user_config,
-            correlation_id=correlation_id,
-            usage_context="voicemail_detection",
-            tuning=tuning,
-            role="voicemail",
-        )
-    else:
-        classifier_llm = create_llm_service_from_provider(
-            provider=voicemail_config.get("provider", "openai"),
-            model=voicemail_config.get("model", "gpt-4.1"),
-            api_key=voicemail_config.get("api_key", ""),
-            usage_context="voicemail_detection",
-            tuning=llm_document_for_role(tuning, "voicemail"),
-        )
+    classifier_llm = _create_classifier_llm(
+        voicemail_config,
+        user_config=user_config,
+        correlation_id=correlation_id,
+        tuning=tuning,
+    )
     classifier = AnswerClassificationService(
         classifier_llm,
         system_prompt=voicemail_config.get("system_prompt"),
