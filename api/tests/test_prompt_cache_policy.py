@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.services.settings import LLMSettings
 
 from api.schemas.prompt_preview import PromptReplayRequest
 from api.schemas.workflow_configurations import PromptVariablesConfiguration
@@ -187,7 +188,9 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
     effective = SimpleNamespace(
         is_realtime=False,
         model_copy=Mock(
-            return_value=SimpleNamespace(llm=SimpleNamespace(provider="openai"))
+            return_value=SimpleNamespace(
+                llm=SimpleNamespace(provider="openai", model="gpt-4.1")
+            )
         ),
     )
     monkeypatch.setattr(
@@ -230,7 +233,7 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
             configure_prompt_cache=Mock(),
             prewarm_prompt_cache=Mock(return_value=[]),
             cleanup=AsyncMock(),
-            _settings=None,
+            _settings=LLMSettings(),
             _update_settings=AsyncMock(),
             run_inference=AsyncMock(
                 return_value='{"same_move":true,"facts_consistent":true}'
@@ -270,10 +273,7 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
     )
     samples = 3 if failure_stage == "composition" else 4
     judge = [] if failure_stage else [(None, None)]
-    capped = {
-        "llm": {**tuning["llm"], "openai": {"settings": {"max_tokens": 2048}}},
-    }
-    assert builds == [("conversation", capped)] * samples + judge
+    assert builds == [("conversation", tuning)] * samples + judge
     assert result["valid_turns"] == (0 if failure_stage else 1)
     assert result["failed_turns"] == (1 if failure_stage else 0)
     assert sum(service.prewarm_prompt_cache.called for service in services) == 2

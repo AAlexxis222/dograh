@@ -37,6 +37,8 @@ from api.services.configuration.run_model_configuration import (
 )
 from api.services.gen_ai.json_parser import parse_llm_json
 from api.services.pipecat.extraction_llm import close_llm
+from api.services.pipecat.openai_efforts import row_for
+from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
 from api.services.pipecat.pipeline_worker import DograhPipelineWorker
 from api.services.pipecat.service_factory import create_llm_service
 from api.services.pipecat.service_tuning import OUTPUT_CAPS, tuning_for
@@ -60,23 +62,30 @@ from api.utils.template_renderer import render_template, template_clock
 REPLAY_OUTPUT_CAP = 2048
 
 
-def _with_output_cap(tuning: dict | None, provider: str) -> dict:
-    """The definition's tuning, with the replay's cap where it sets none.
+def _sample_settings(
+    llm, model: str, tuned: dict, system_instruction: str
+) -> LLMSettings:
+    """The prompt under test, and the replay's cap where the agent brings none.
 
-    The cap travels in the document, not in the built service, because the
-    factory sends it under the name each model and API takes.
+    The cap goes over the built service, not into its tuning: a tuned call can be
+    refused where an untuned one runs, and Hopper takes no tuning. ``tuned`` is
+    looked at too because a provider's own default cap is not the agent's.
     """
-    tuned = tuning_for(tuning, "llm", provider).settings
-    if any(tuned.get(name) is not None for name in OUTPUT_CAPS):
-        return tuning
-    llm = (tuning or {}).get("llm") or {}
-    own = llm.get(provider) or {}
-    # A cap tuned to null is no cap, and would win over this one.
-    kept = {
-        k: v for k, v in (own.get("settings") or {}).items() if k not in OUTPUT_CAPS
-    }
-    capped = {**own, "settings": {**kept, "max_tokens": REPLAY_OUTPUT_CAP}}
-    return {**(tuning or {}), "llm": {**llm, provider: capped}}
+    settings = type(llm._settings)(system_instruction=system_instruction)
+    built = (getattr(llm._settings, name, None) for name in OUTPUT_CAPS)
+    if any(tuned.get(name) is not None for name in OUTPUT_CAPS) and any(
+        isinstance(cap, int) for cap in built
+    ):
+        return settings
+    completion_cap = isinstance(llm, DograhOpenAIResponsesLLMService) or (
+        row_for(model).chat_cap_translated
+    )
+    setattr(
+        settings,
+        "max_completion_tokens" if completion_cap else "max_tokens",
+        REPLAY_OUTPUT_CAP,
+    )
+    return settings
 
 
 def _timestamp(value, fallback):
@@ -386,7 +395,7 @@ async def compare_recent_prompts(
         :max_turns
     ]
     replay_config, tuning = await _replay_models(organization_id, definition)
-    sample_tuning = _with_output_cap(tuning, replay_config.llm.provider)
+    tuned = tuning_for(tuning, "llm", replay_config.llm.provider).settings
     has_recordings = await db_client.has_active_recordings(organization_id)
     functions = {
         node_id: await preview_node_functions(graph.nodes[node_id], organization_id)
@@ -423,10 +432,12 @@ async def compare_recent_prompts(
                     create_llm_service,
                     replay_config,
                     spoken_output=False,
-                    tuning=sample_tuning,
+                    tuning=tuning,
                     role="conversation",
                 )
-                await llm._update_settings(LLMSettings(system_instruction=prompt.text))
+                await llm._update_settings(
+                    _sample_settings(llm, replay_config.llm.model, tuned, prompt.text)
+                )
                 tools = ToolsSchema(standard_tools=functions[node.id])
                 if mode == "call_context" and hasattr(llm, "configure_prompt_cache"):
                     llm.configure_prompt_cache(
