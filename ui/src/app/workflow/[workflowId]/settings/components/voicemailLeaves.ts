@@ -7,7 +7,7 @@ import {
 } from "@/lib/workflowConfigurationLeaves";
 import type { AnswerMessage, VoicemailDetectionConfiguration } from "@/types/workflow-configurations";
 
-import { readAnswerSupervisorSettings } from "../../components/AnswerSupervisorFields";
+import { isMessageEmpty, readAnswerSupervisorSettings } from "../../components/AnswerSupervisorFields";
 
 export const VOICEMAIL_ROOT = "voicemail_detection";
 
@@ -43,10 +43,12 @@ export function classifierPromptToStore(text: string, builtIn: string, inherited
     return inherited ? "" : undefined;
 }
 
-// A message without a recording may say so with null or with no key at all.
+// A message without a recording may say so with null or with no key at all, and
+// one with nothing to play is no message.
 const comparable = (value: unknown): unknown => {
     if (typeof value !== "object" || value === null) return value;
     const message: AnswerMessage = value;
+    if (isMessageEmpty(message)) return undefined;
     return { ...message, recording_id: message.recording_id ?? null, recording_pk: message.recording_pk ?? null };
 };
 
