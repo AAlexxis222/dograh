@@ -279,6 +279,14 @@ def test_a_provider_preference_pipecat_cannot_build_is_refused(value):
     assert len(specs.validate_service_tuning(tuning)) == 1
 
 
+def test_a_set_the_model_leaves_open_still_takes_other_words():
+    # Pipecat declares any text next to the levels it names.
+    thinking = {"thinking": {"thinking_level": "HIGH"}}
+    assert (
+        specs.validate_service_tuning({"llm": {"google": {"settings": thinking}}}) == []
+    )
+
+
 def test_the_closed_provider_sets_are_the_ones_pipecat_names():
     def literals(model, field):
         return {
