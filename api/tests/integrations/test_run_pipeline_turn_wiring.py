@@ -69,9 +69,11 @@ REALTIME_INPUT = [TerminationFunnelProcessor, OpeningInputGate, LLMUserAggregato
 
 LOCAL = {
     "start": [TranscriptionUserTurnStartStrategy, VADUserTurnStartStrategy],
+    "start_interrupts": {True},
     "stop": [SpeechTimeoutUserTurnStopStrategy],
     "stop_timeout": 5.0,
     "input_path": CASCADE_INPUT,
+    "absorber_wait_and_hold_secs": [],
     "vad": SileroVADAnalyzer,
     "realtime_service_mode": False,
     "greeting_bound": True,
@@ -107,7 +109,7 @@ CASES = {
     "flux": (FLUX, {}, SERVER_TURNS),
     "hybrid": (
         FLUX,
-        {"turn": {"source": "local"}},
+        {"turn": {"source": "local", "hybrid": {"wait_ms": 200, "hold_ms": 900}}},
         {
             **LOCAL,
             "input_path": [
@@ -116,13 +118,15 @@ CASES = {
                 TurnSignalAbsorberProcessor,
                 HybridUserAggregator,
             ],
+            "absorber_wait_and_hold_secs": [(0.2, 0.9)],
         },
     ),
     "realtime": (_realtime("gpt-realtime-2"), {}, REALTIME),
     "realtime_gpt_live": (
         _realtime("gpt-live-1"),
         {},
-        {**REALTIME, "realtime_service_mode": False},
+        # It handles barge-in itself: its start strategy must not interrupt the agent.
+        {**REALTIME, "start_interrupts": {False}, "realtime_service_mode": False},
     ),
 }
 
@@ -209,9 +213,17 @@ def _observed_wiring(processors: list) -> dict:
     greeting_handlers = user._event_handlers["on_before_process_frame"].handlers
     return {
         "start": [type(s) for s in params.user_turn_strategies.start],
+        "start_interrupts": {
+            s._enable_interruptions for s in params.user_turn_strategies.start
+        },
         "stop": [type(s) for s in params.user_turn_strategies.stop],
         "stop_timeout": params.user_turn_stop_timeout,
         "input_path": types[types.index(first) : processors.index(user) + 1],
+        "absorber_wait_and_hold_secs": [
+            (p._wait_s, p._hold_s)
+            for p in processors
+            if isinstance(p, TurnSignalAbsorberProcessor)
+        ],
         "vad": type(params.vad_analyzer),
         "realtime_service_mode": user._realtime_service_mode,
         "greeting_bound": any(
