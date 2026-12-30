@@ -53,8 +53,8 @@ const wayBack = () => screen.getByRole("button", { name: /use organization defau
 const removeButton = (file: string) => screen.getByText(file).parentElement!.querySelectorAll("button")[1];
 const removeAudio = (file: string) => fireEvent.click(removeButton(file));
 const uploadButton = () => screen.queryByRole("button", { name: /upload audio file/i });
-const upload = (container: HTMLElement) =>
-    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["a"], "new.wav")] } });
+const upload = (container: HTMLElement, file = "new.wav") =>
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["a"], file)] } });
 const pressSave = () => act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save General Settings" })); });
 
 interface Case {
@@ -149,6 +149,13 @@ const CASES: Case[] = [
 const AUDIO_BASE = { ambient_noise_configuration: { enabled: true, volume: 0.3, storage_key: "org.wav", storage_backend: "s3", original_filename: "office.wav" } };
 const AUDIO_OWN = { ambient_noise_configuration: { storage_key: "own.wav", storage_backend: "s3", original_filename: "mine.wav" } };
 const AUDIO_UNSET = ["storage_key", "storage_backend", "original_filename"].map((leaf) => ["ambient_noise_configuration", leaf]);
+
+/** What the last save sent, by the name of the leaf; it unset nothing. */
+const sentAudio = () => {
+    const { set, unset } = save.mock.lastCall![0];
+    expect(unset).toEqual([]);
+    return Object.fromEntries(set.map(({ path, value }) => [path.at(-1), value]));
+};
 
 beforeEach(() => {
     save.mockReset();
@@ -249,9 +256,16 @@ describe("general settings taken from the organization", () => {
         upload(container);
         await waitFor(() => screen.getByText("new.wav"));
         await pressSave();
-        expect(save.mock.lastCall![0].unset).toEqual([]);
-        expect(save.mock.lastCall![0].set.map(({ value }) => value)).toEqual(expect.arrayContaining(["up.wav", "new.wav"]));
+        expect(sentAudio()).toEqual({ storage_key: "up.wav", storage_backend: "s3", original_filename: "new.wav" });
         expect([removeButton("new.wav") !== undefined, uploadButton()]).toEqual([true, null]);
+    });
+
+    it("stores the whole of an audio of its own that shares its backend and its name with the organization's", async () => {
+        const { container } = open({}, AUDIO_BASE);
+        upload(container, "office.wav");
+        await waitFor(() => expect(removeButton("office.wav")).toBeDefined());
+        await pressSave();
+        expect(sentAudio()).toEqual({ storage_key: "up.wav", storage_backend: "s3", original_filename: "office.wav" });
     });
 
     it("has nothing to save when a workflow that stores no audio removes one", async () => {

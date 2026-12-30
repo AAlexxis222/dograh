@@ -39,6 +39,15 @@ describe("general settings save", () => {
         });
     });
 
+    it("does not store the organization's audio with an edit of its volume or its switch", () => {
+        const audio = { ...base.ambient_noise_configuration, storage_key: "org.wav", storage_backend: "s3", original_filename: "office.wav" };
+        const state = { ...configuration(), effective: { ...base, ambient_noise_configuration: audio } };
+        expect(generalPatch(state, false, { ...formOf(state), ambientVolume: 0.5 }).set)
+            .toEqual([{ path: ["ambient_noise_configuration", "volume"], value: 0.5 }]);
+        expect(generalPatch(state, false, { ...formOf(state), ambientEnabled: true }).set)
+            .toEqual([{ path: ["ambient_noise_configuration", "enabled"], value: true }]);
+    });
+
     it("unsets an emptied leaf the workflow stores", () => {
         const state = configuration({ user_turn_stop_timeout: 7 });
         expect(generalPatch(state, false, { ...formOf(state), userTurnStopTimeout: undefined }))
