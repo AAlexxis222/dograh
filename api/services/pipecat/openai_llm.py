@@ -22,6 +22,7 @@ from api.errors.knob_refusal import KnobRefusal, http_refusals
 from api.services.configuration.registry import ServiceProviders
 from api.services.pipecat import service_tuning_specs
 from api.services.pipecat.openai_efforts import (
+    chat_wire_effort,
     check_tools_by_chat,
     reasons,
     row_for,
@@ -212,7 +213,7 @@ def openai_chat_inputs(
     These wires declare no ``options`` and send no ``reasoning_effort``, so the
     model runs at the API's own default and that decides the temperature: with
     any effort but ``none`` it would start the run and fail every turn (§1.2)."""
-    effort = row_for(model).api_default
+    effort = chat_wire_effort(model)
     base = {"model": model, **_temperature_of(model, effort, temperature)}
     return _translate(plan, model, "chat_completions", effort), base
 

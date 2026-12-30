@@ -27,8 +27,8 @@ from api.services.configuration.temperature import (
     nearest_temperature,
 )
 from api.services.pipecat.openai_efforts import (
+    chat_wire_effort,
     is_listed,
-    row_for,
     takes_temperature,
 )
 from api.services.pipecat.openai_llm import OPENAI_BUILD_WIRES, OPENAI_CHAT_WIRES
@@ -403,7 +403,7 @@ def llm_temperature_plan(
     nearest = nearest_temperature
     if is_listed(model):
         if provider in OPENAI_CHAT_WIRES and not takes_temperature(
-            model, row_for(model).api_default
+            model, chat_wire_effort(model)
         ):
             return plan
         if provider in OPENAI_BUILD_WIRES:

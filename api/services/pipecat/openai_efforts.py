@@ -186,6 +186,12 @@ def reasons(model: str) -> bool:
     return bool(row_for(model).allowed)
 
 
+def chat_wire_effort(model: str) -> str | None:
+    """The effort ``model`` runs at on the chat wires that send none (OpenRouter,
+    Azure, Dograh): the API's own default."""
+    return row_for(model).api_default
+
+
 def takes_temperature(model: str, effort: str | None) -> bool:
     """Whether ``model`` accepts a temperature next to ``effort``."""
     rule = row_for(model).temperature
