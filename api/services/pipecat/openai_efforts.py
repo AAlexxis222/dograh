@@ -64,6 +64,7 @@ class EffortRow:
     chat_effort_checked: bool = False
     # Whether chat/completions takes the completion cap only as
     # ``max_completion_tokens``, so a tuned ``max_tokens`` is translated.
+    # ``openai_llm.output_cap_name`` reads it, and knows the o-series besides.
     chat_cap_translated: bool = True
 
 
@@ -80,8 +81,8 @@ _NO_REASONING = EffortRow(
 # gpt-5.N-chat-latest: no reasoning either, but the cap keeps its translation.
 _NUMBERED_CHAT = replace(_NO_REASONING, chat_cap_translated=True)
 # Not an OpenAI model this table knows (o-series, OpenRouter catalogue, Azure
-# deployment names): chat/completions keeps today's payload, Responses is
-# refused rather than guessed.
+# deployment names): chat/completions keeps today's payload but for the name of
+# the o-series' cap, Responses is refused rather than guessed.
 _UNLISTED = EffortRow(
     allowed=frozenset(),
     default=None,
@@ -177,8 +178,19 @@ def row_for(model: str) -> EffortRow:
     return _UNLISTED
 
 
+def is_listed(model: str) -> bool:
+    """Whether the matrix has a row for ``model``."""
+    return row_for(model) is not _UNLISTED
+
+
 def reasons(model: str) -> bool:
     return bool(row_for(model).allowed)
+
+
+def chat_wire_effort(model: str) -> str | None:
+    """The effort ``model`` runs at on the chat wires that send none (OpenRouter,
+    Azure, Dograh): the API's own default."""
+    return row_for(model).api_default
 
 
 def takes_temperature(model: str, effort: str | None) -> bool:

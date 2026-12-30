@@ -859,6 +859,11 @@ export interface components {
              * @default false
              */
             filler: boolean;
+            /**
+             * Qa
+             * @default false
+             */
+            qa: boolean;
         };
         /**
          * McpToolConfig

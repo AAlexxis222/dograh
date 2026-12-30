@@ -1,6 +1,7 @@
 """Exercise saved settings all the way to provider request construction."""
 
 import json
+import secrets
 from types import SimpleNamespace
 
 import pytest
@@ -78,9 +79,10 @@ def test_omitted_temperature_preserves_existing_factory_defaults(provider):
         config.model,
         config.api_key,
         endpoint="https://test.openai.azure.com",
+        base_url=getattr(config, "base_url", None),
         project_id="test-project",
-        aws_access_key="test-access-key",
-        aws_secret_key="test-secret-key",
+        aws_access_key=secrets.token_hex(8),
+        aws_secret_key=secrets.token_hex(8),
     )
     expected = {
         "dograh": None,

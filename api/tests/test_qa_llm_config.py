@@ -1,14 +1,17 @@
 """Tests for centralized QA LLM service creation (#527)."""
 
+from secrets import token_hex
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import (
     GoogleVertexLLMConfiguration,
     HuggingFaceLLMConfiguration,
+    OpenRouterLLMConfiguration,
 )
 from api.services.configuration.registry import (
     OpenAILLMService as OpenAILLMConfiguration,
@@ -17,6 +20,7 @@ from api.services.pipecat.service_factory import (
     create_llm_service_with_model_override,
 )
 from api.services.workflow.qa.llm_config import create_qa_llm_service
+from api.tests.service_tuning._transport import chat_payload
 
 _CONFIG_FN = (
     "api.services.workflow.qa.llm_config.get_effective_ai_model_configuration_for_run"
@@ -154,6 +158,8 @@ async def test_workflow_llm_delegates_typed_config_to_central_factory():
         None,
         correlation_id="corr-123",
         usage_context="qa_analysis",
+        tuning=None,
+        role="qa",
     )
     assert factory.call_args.args[0].llm.base_url == "https://api.x.ai/v1"
 
@@ -181,6 +187,8 @@ async def test_workflow_llm_applies_qa_model_override():
         "gpt-5-mini",
         correlation_id=None,
         usage_context="qa_analysis",
+        tuning=None,
+        role="qa",
     )
 
 
@@ -226,6 +234,121 @@ async def test_workflow_llm_supports_provider_without_api_key():
     assert kwargs["project_id"] == "demo-project"
     assert kwargs["location"] == "us-east4"
     assert kwargs["credentials"] == '{"type":"service_account"}'
+
+
+def _zdr_run(scope):
+    return _workflow_run(
+        effective_configurations={
+            "service_tuning": {
+                "llm": {
+                    "_all": {"settings": {"temperature": 0.7}},
+                    "openrouter": {"settings": {"provider": {"zdr": True}}},
+                },
+                "scope": scope,
+            }
+        }
+    )
+
+
+def _tuned_part(llm):
+    payload = chat_payload(llm)
+    return payload["temperature"], payload.get("extra_body")
+
+
+_UNTUNED = (0.1, None)
+_ZDR = {"provider": {"zdr": True}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "qa_model,with_flag",
+    [
+        ("default", (0.7, _ZDR)),
+        # The workflow's own model, named.
+        ("openai/gpt-4.1", (0.7, _ZDR)),
+        # Another model: the tuning was not written for it, but zdr still holds.
+        ("openai/gpt-4.1-mini", (0.1, _ZDR)),
+    ],
+)
+@pytest.mark.parametrize(
+    "scope",
+    [
+        {"qa": True},
+        {"qa": False},
+        {},
+        {"extraction": True, "inference": True, "voicemail": True},
+    ],
+    ids=["qa", "off", "absent", "other_flags"],
+)
+async def test_the_workflow_llm_takes_the_tuning_only_with_its_own_flag(
+    scope, qa_model, with_flag
+):
+    config = EffectiveAIModelConfiguration(
+        llm=OpenRouterLLMConfiguration(api_key=token_hex(8), model="openai/gpt-4.1")
+    )
+    with patch(_CONFIG_FN, AsyncMock(return_value=config)):
+        llm, _ = await create_qa_llm_service(
+            _qa(qa_use_workflow_llm=True, qa_model=qa_model), _zdr_run(scope)
+        )
+    assert _tuned_part(llm) == (with_flag if scope.get("qa") else _UNTUNED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "configured,qa_model,llm_tuning",
+    [
+        (
+            OpenRouterLLMConfiguration(api_key=token_hex(8), model="openai/gpt-4.1"),
+            "openai/gpt-5-mini",
+            {
+                "_all": {"settings": {"temperature": 0.7, "max_tokens": 60}},
+                "openrouter": {
+                    "settings": {"temperature": 0.4, "top_p": 0.5, **_ZDR},
+                },
+            },
+        ),
+        (
+            OpenAILLMConfiguration(api_key=token_hex(8), model="gpt-4.1"),
+            "gpt-6-luna",
+            {"openai": {"settings": {"top_p": 0.5}}},
+        ),
+        (
+            OpenAILLMConfiguration(api_key=token_hex(8), model="gpt-4.1"),
+            "o4-mini",
+            {"openai": {"options": {"api": "responses"}}},
+        ),
+    ],
+    ids=["temperature", "tools", "api"],
+)
+async def test_a_qa_model_of_its_own_runs_whatever_the_conversation_is_tuned_with(
+    configured, qa_model, llm_tuning
+):
+    async def request(scope):
+        tuning = {"llm": llm_tuning, "scope": scope}
+        run = _workflow_run(effective_configurations={"service_tuning": tuning})
+        config = EffectiveAIModelConfiguration(llm=configured)
+        with patch(_CONFIG_FN, AsyncMock(return_value=config)):
+            try:
+                llm, model = await create_qa_llm_service(
+                    _qa(qa_use_workflow_llm=True, qa_model=qa_model), run
+                )
+            except HTTPException as refusal:
+                return refusal.detail
+        assert model == qa_model
+        return chat_payload(llm)
+
+    # The provider's preferences are all that the flag adds to the request.
+    routing = {"extra_body": _ZDR} if "openrouter" in llm_tuning else {}
+    assert await request({"qa": True}) == {**await request({}), **routing}
+
+
+@pytest.mark.asyncio
+async def test_a_provider_of_its_own_stays_untuned():
+    llm, _ = await create_qa_llm_service(
+        _qa(qa_provider="openrouter", qa_model="openai/gpt-4.1"),
+        _zdr_run({"qa": True}),
+    )
+    assert _tuned_part(llm) == _UNTUNED
 
 
 def test_model_override_wrapper_preserves_openai_base_url():

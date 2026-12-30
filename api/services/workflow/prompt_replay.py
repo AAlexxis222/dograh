@@ -30,18 +30,22 @@ from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.services.settings import LLMSettings
 
 from api.db import db_client
+from api.services.configuration.cascade import load_effective_workflow_configurations
 from api.services.configuration.model_connections import resolve_model_configuration
 from api.services.configuration.run_model_configuration import (
     get_workflow_model_override,
 )
 from api.services.gen_ai.json_parser import parse_llm_json
+from api.services.pipecat.extraction_llm import close_llm
+from api.services.pipecat.openai_llm import output_cap_name
+from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
 from api.services.pipecat.pipeline_worker import DograhPipelineWorker
 from api.services.pipecat.service_factory import create_llm_service
+from api.services.pipecat.service_tuning import OUTPUT_CAPS, tuning_for
 from api.services.pipecat.usage_metrics import gross_prompt_tokens
 from api.services.pipecat.worker_runner import run_pipeline_worker
 from api.services.security.egress_guard import build_resolving_service_hosts
 from api.services.workflow.dto import ReactFlowDTO
-from api.services.workflow.final_extraction import _close_llm
 from api.services.workflow.pipecat_engine_context_composer import (
     compose_system_prompt_for_node,
 )
@@ -54,6 +58,29 @@ from api.services.workflow.prompt_variables import (
 )
 from api.services.workflow.workflow_graph import WorkflowGraph
 from api.utils.template_renderer import render_template, template_clock
+
+REPLAY_OUTPUT_CAP = 2048
+
+
+def _sample_settings(
+    llm, model: str, tuned: dict, system_instruction: str
+) -> LLMSettings:
+    """The prompt under test, and the replay's cap where the agent brings none.
+
+    The cap goes over the built service, not into its tuning: a tuned call can be
+    refused where an untuned one runs, and Hopper takes no tuning. ``tuned`` is
+    looked at too because a provider's own default cap is not the agent's.
+    """
+    settings = type(llm._settings)(system_instruction=system_instruction)
+    built = (getattr(llm._settings, name, None) for name in OUTPUT_CAPS)
+    if any(tuned.get(name) is not None for name in OUTPUT_CAPS) and any(
+        isinstance(cap, int) for cap in built
+    ):
+        return settings
+    responses = isinstance(llm, DograhOpenAIResponsesLLMService)
+    api = "responses" if responses else "chat_completions"
+    setattr(settings, output_cap_name(model, api), REPLAY_OUTPUT_CAP)
+    return settings
 
 
 def _timestamp(value, fallback):
@@ -328,6 +355,25 @@ def replay_sample_metrics(results):
     return metrics
 
 
+async def _replay_models(organization_id, definition):
+    """The models and the tuning a run of this definition would have."""
+    resolved = await resolve_model_configuration(
+        organization_id,
+        workflow_override=get_workflow_model_override(
+            definition.workflow_configurations or {}
+        ),
+    )
+    if resolved.effective.is_realtime or resolved.effective.llm is None:
+        raise ValueError("Replay currently requires a text LLM configuration")
+    run_configs = await load_effective_workflow_configurations(
+        db_client, organization_id=organization_id, definition_id=definition.id
+    )
+    return (
+        resolved.effective.model_copy(update={"llm_fallback": None}),
+        run_configs.effective.get("service_tuning"),
+    )
+
+
 async def compare_recent_prompts(
     *,
     organization_id,
@@ -343,15 +389,8 @@ async def compare_recent_prompts(
     items = [item for run in runs for item in reconstruct_replay_turns(run, graph)][
         :max_turns
     ]
-    resolved = await resolve_model_configuration(
-        organization_id,
-        workflow_override=get_workflow_model_override(
-            definition.workflow_configurations or {}
-        ),
-    )
-    if resolved.effective.is_realtime:
-        raise ValueError("Replay currently requires a text LLM configuration")
-    replay_config = resolved.effective.model_copy(update={"llm_fallback": None})
+    replay_config, tuning = await _replay_models(organization_id, definition)
+    tuned = tuning_for(tuning, "llm", replay_config.llm.provider).settings
     has_recordings = await db_client.has_active_recordings(organization_id)
     functions = {
         node_id: await preview_node_functions(graph.nodes[node_id], organization_id)
@@ -385,10 +424,14 @@ async def compare_recent_prompts(
                         if values:
                             messages.insert(0, CallContextMessage(values))
                 llm = await build_resolving_service_hosts(
-                    create_llm_service, replay_config, spoken_output=False
+                    create_llm_service,
+                    replay_config,
+                    spoken_output=False,
+                    tuning=tuning,
+                    role="conversation",
                 )
                 await llm._update_settings(
-                    LLMSettings(system_instruction=prompt.text, max_tokens=2048)
+                    _sample_settings(llm, replay_config.llm.model, tuned, prompt.text)
                 )
                 tools = ToolsSchema(standard_tools=functions[node.id])
                 if mode == "call_context" and hasattr(llm, "configure_prompt_cache"):
@@ -419,7 +462,7 @@ async def compare_recent_prompts(
                 }
             finally:
                 if llm is not None:
-                    await _close_llm(llm)
+                    await close_llm(llm)
 
     results = []
     # Keep the two layouts interleaved; two independent samples measure the
@@ -540,7 +583,7 @@ async def compare_recent_prompts(
             }
     finally:
         if judge is not None:
-            await _close_llm(judge)
+            await close_llm(judge)
 
     def agreement(left, right):
         return (
@@ -568,6 +611,6 @@ async def compare_recent_prompts(
             "Optimized samples use the same automatic cache policy as live calls. Provider cache storage charges may apply.",
             "History is reconstructed from recorded events using the selected definition and current tools. Historical extracted-variable snapshots are unavailable; final call outcomes are excluded. Older logs without LLM timing or tool-group metadata use approximate tool-batch request boundaries.",
             "Action agreement compares tool selection versus speech. Semantic scores use the configured model to judge spoken pairs; inspect paired replies and arguments before enabling.",
-            "Each turn runs twice per layout with a 2,048-token output cap, followed by up to three judge requests. Tools are observed and never executed.",
+            f"Each turn runs twice per layout with a {REPLAY_OUTPUT_CAP:,}-token output cap (a cap tuned in the workflow takes its place), followed by up to three judge requests. Tools are observed and never executed.",
         ],
     }

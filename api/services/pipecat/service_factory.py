@@ -20,7 +20,7 @@ from api.errors.failure import (
     classify_exception,
     log_failure,
 )
-from api.errors.knob_refusal import HTTP_STATUS, KnobRefusal
+from api.errors.knob_refusal import HTTP_STATUS, KnobRefusal, http_refusals
 from api.services.configuration.client_urls import (
     elevenlabs_realtime_stt_host,
     elevenlabs_websocket_url,
@@ -57,6 +57,7 @@ from api.services.pipecat.google_credentials import (
 from api.services.pipecat.minimax_tts import MiniMaxCachingWebsocketTTSService
 from api.services.pipecat.murf_tts import MurfTTSService
 from api.services.pipecat.openai_llm import (
+    OPENAI_BUILD_WIRES,
     OPENAI_CHAT_WIRES,
     OpenAILLMService,
     build_openai_llm,
@@ -88,6 +89,7 @@ from api.services.pipecat.service_plans import (
     deepgram_tts_plan,
     dialogue_plan,
     elevenlabs_tts_ctor,
+    llm_temperature_plan,
     nova_ctor_allowed,
     realtime_plan,
     stt_plan,
@@ -1227,14 +1229,24 @@ def _cartesia_tts_settings(
         "model": config.model,
         "language": language,
     }
+    configured = {}
     if generation_config:
         settings_kwargs["generation_config"] = generation_config
+        configured = generation_config.model_dump(exclude_none=True)
     return build_settings(
         CartesiaTTSSettings,
         settings_kwargs,
-        # _build_msg calls .model_dump() on it (cartesia/tts.py:515-517),
-        # so the tuning document's plain object has to become the model.
-        coerce_settings(plan, {"generation_config": GenerationConfig.model_validate}),
+        # The service dumps it as a model, so the tuning document's plain object
+        # has to become one. It holds speed and volume, which are configured one
+        # by one: a tuned key replaces its own and leaves the others.
+        coerce_settings(
+            plan,
+            {
+                "generation_config": lambda tuned: GenerationConfig.model_validate(
+                    {**configured, **tuned}
+                )
+            },
+        ),
     )
 
 
@@ -1827,14 +1839,18 @@ _LLM_KEY_REQUIRED = frozenset(
 )
 
 
-def _require_llm_keys(
+@http_refusals
+def _require_llm_connection(
     provider: str,
     api_key: str | None,
     aws_access_key: str | None,
     aws_secret_key: str | None,
     project_id: str | None,
+    endpoint: str | None,
+    base_url: str | None,
 ) -> None:
-    """Refuse a provider that cannot be built without a key and has none."""
+    """Refuse a provider missing a key or an address it cannot be built without."""
+    code = "api_key_missing"
     if provider in _LLM_KEY_REQUIRED:
         required = (("api_key", "API key", api_key),)
     elif provider == ServiceProviders.AWS_BEDROCK.value:
@@ -1848,20 +1864,24 @@ def _require_llm_keys(
         # platform. A build without one names no connection: voicemail and QA
         # with a provider of their own would run on the platform's identity.
         required = (("project_id", "project ID", project_id),)
+    # These two have no host of their own.
+    elif provider == ServiceProviders.AZURE.value:
+        code = "address_missing"
+        required = (("endpoint", "endpoint", endpoint),)
+    elif provider == ServiceProviders.SPEACHES.value:
+        code = "address_missing"
+        required = (("base_url", "base URL", base_url),)
     else:
         return
     # A configuration carries the enum member, whose f-string is not its value.
     name = ServiceProviders(provider).value
     for field, label, value in required:
         if not value:
-            raise HTTPException(
-                status_code=400,
-                detail=KnobRefusal(
-                    code="api_key_missing",
-                    where=f"llm.{name}.{field}",
-                    reason=f"the {name} LLM has no {label}",
-                    hint=f"set the {label} of the {name} connection this agent uses",
-                ).as_detail(),
+            raise KnobRefusal(
+                code=code,
+                where=f"llm.{name}.{field}",
+                reason=f"the {name} LLM has no {label}",
+                hint=f"set the {label} of the {name} connection this agent uses",
             )
 
 
@@ -1875,12 +1895,15 @@ def _google_llm_settings(settings_class, base: dict[str, Any], plan):
 def _openrouter_llm_settings(
     base: dict[str, Any], plan, provider_order: list[str] | None
 ) -> OpenRouterLLMSettings:
-    settings = build_settings(OpenRouterLLMSettings, base, plan)
+    """One provider object: the tuned keys over the configured order.
+
+    Pipecat sends it, leaving out the keys that are None.
+    """
     if provider_order:
-        # OpenRouter's provider preferences are a request-body field the
-        # OpenAI client does not know, so they travel in extra_body.
-        settings.extra["extra_body"] = {"provider": {"order": provider_order}}
-    return settings
+        tuned = plan.settings.get("provider") or {}
+        provider = {"order": provider_order, **tuned}
+        plan = replace(plan, settings={**plan.settings, "provider": provider})
+    return build_settings(OpenRouterLLMSettings, base, plan)
 
 
 @_report_service_factory_failures(ErrorSource.LLM, provider_argument=0)
@@ -1937,7 +1960,15 @@ def create_llm_service_from_provider(
     config_cls = REGISTRY[ServiceType.LLM].get(provider)
     if config_cls is None:
         raise HTTPException(status_code=400, detail=f"Invalid LLM provider {provider}")
-    _require_llm_keys(provider, api_key, aws_access_key, aws_secret_key, project_id)
+    _require_llm_connection(
+        provider,
+        api_key,
+        aws_access_key,
+        aws_secret_key,
+        project_id,
+        endpoint,
+        base_url,
+    )
     if isinstance(temperature, NotGiven):
         temperature = config_cls.model_fields["temperature"].default
     try:
@@ -1946,16 +1977,14 @@ def create_llm_service_from_provider(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    plan = llm_temperature_plan(plan, tuning, provider, model, base_url)
     # None means omit the parameter, not send JSON null. This matters for
     # reasoning models and for providers with their own sampling defaults.
     sampling_settings = {} if temperature is None else {"temperature": temperature}
     if provider in OPENAI_CHAT_WIRES:
         plan, chat_base = openai_chat_inputs(model, plan, temperature)
 
-    if provider in (
-        ServiceProviders.OPENAI.value,
-        ServiceProviders.ATLASCLOUD.value,
-    ):
+    if provider in OPENAI_BUILD_WIRES:
         # Voicemail and QA configs with their own provider pass no base_url;
         # without this default the OpenAI client sends the Atlas Cloud key to OpenAI.
         if provider == ServiceProviders.ATLASCLOUD.value and not base_url:
@@ -2079,7 +2108,6 @@ def create_llm_service_from_provider(
             ),
         )
     elif provider == ServiceProviders.SPEACHES.value:
-        base_url = base_url or "http://localhost:11434/v1"
         target = validate_runtime_service_url(base_url, "base_url")
         return pin_openai_client(
             SpeachesLLMService(
@@ -2578,6 +2606,9 @@ def create_llm_service_with_model_override(
     model_override: str | None,
     correlation_id: str | None = None,
     usage_context: str | None = None,
+    *,
+    tuning: dict | None = None,
+    role: LLMRole | None = None,
 ):
     """Create an LLM service with an optional model override.
 
@@ -2589,6 +2620,8 @@ def create_llm_service_with_model_override(
             user_config,
             correlation_id=correlation_id,
             usage_context=usage_context,
+            tuning=tuning,
+            role=role,
         )
 
     if user_config.llm is None:
@@ -2600,4 +2633,6 @@ def create_llm_service_with_model_override(
         overridden_config,
         correlation_id=correlation_id,
         usage_context=usage_context,
+        tuning=tuning,
+        role=role,
     )

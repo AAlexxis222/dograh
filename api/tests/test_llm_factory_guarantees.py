@@ -128,6 +128,27 @@ def test_bedrock_without_one_of_its_two_keys_is_a_named_refusal(missing):
     assert info.value.detail["where"] == f"llm.aws_bedrock.{missing}"
 
 
+@pytest.mark.parametrize(
+    "provider, setting", [("azure", "endpoint"), ("speaches", "base_url")]
+)
+def test_a_provider_with_no_host_of_its_own_is_refused_without_an_address(
+    provider, setting
+):
+    with pytest.raises(HTTPException) as info:
+        create_llm_service_from_provider(provider, "some-model", "k")
+    assert info.value.status_code == 400
+    assert info.value.detail["code"] == "address_missing"
+    assert info.value.detail["where"] == f"llm.{provider}.{setting}"
+
+
+def test_vertex_without_a_project_keeps_the_code_of_a_missing_key():
+    with pytest.raises(HTTPException) as info:
+        create_llm_service_from_provider("google_vertex", "some-model", None)
+    assert info.value.status_code == 400
+    assert info.value.detail["code"] == "api_key_missing"
+    assert info.value.detail["where"] == "llm.google_vertex.project_id"
+
+
 # speaches is self-hosted and takes no key.
 @pytest.mark.parametrize("key", [None, ""])
 @pytest.mark.parametrize(
@@ -158,7 +179,11 @@ def test_the_platforms_openai_key_never_leaves_for_another_provider(
     monkeypatch.setenv("OPENAI_API_KEY", platform_key)
     try:
         llm = create_llm_service_from_provider(
-            provider, "some-model", None, endpoint="https://example.openai.azure.com"
+            provider,
+            "some-model",
+            None,
+            endpoint="https://example.openai.azure.com",
+            base_url="https://llm.example.com/v1" if provider == "speaches" else None,
         )
     except (HTTPException, ValueError):
         return  # refused for want of a key

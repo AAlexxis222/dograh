@@ -287,7 +287,7 @@ def test_a_tuned_temperature_is_refused_by_name_on_a_wire_that_sends_no_effort(
     assert prefix + model in info.value.detail
 
 
-@pytest.mark.parametrize("model", ["gpt-5.1", "gpt-5.2", "gpt-5.4", "gpt-5.4-mini"])
+@pytest.mark.parametrize("model", ["gpt-5.1", "gpt-5.2", "gpt-5.4"])
 @pytest.mark.parametrize("provider, prefix, kwargs", NO_EFFORT_WIRES)
 def test_a_tuned_temperature_travels_where_the_api_defaults_to_none(
     provider, prefix, kwargs, model

@@ -14,12 +14,13 @@ stored documents are clamped with a warning, never rejected.
 from __future__ import annotations
 
 import copy
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from api.constants import (
     MAX_TEXT_CHAT_INACTIVITY_TIMEOUT_SECONDS,
@@ -37,6 +38,7 @@ from api.services.configuration.credential_refs import (
     to_credential_refs,
 )
 from api.services.configuration.service_tuning_bounds import (
+    NUMBER_MAY_BE_TEXT,
     SERVICE_TUNING_NUMERIC_BOUNDS,
     apply_service_tuning_invariants,
 )
@@ -97,6 +99,9 @@ NUMERIC_BOUNDS: tuple[tuple[tuple[str, ...], float, float], ...] = (
     (("turn", "hybrid", "wait_ms"), 0, MAX_HYBRID_WAIT_MS),
     (("turn", "hybrid", "hold_ms"), 0, MAX_HYBRID_HOLD_MS),
 ) + SERVICE_TUNING_NUMERIC_BOUNDS
+
+
+_FLOAT = TypeAdapter(float)
 
 
 @dataclass(frozen=True)
@@ -195,6 +200,15 @@ def _set_path(document: dict[str, Any], path: tuple[str, ...], value: Any) -> No
         node[path[-1]] = value
 
 
+def _number_in_text(text: str) -> float | None:
+    """The number a provider's model reads in ``text``, ``None`` where it reads none."""
+    try:
+        number = _FLOAT.validate_python(text)
+    except ValidationError:
+        return None
+    return None if math.isnan(number) else number
+
+
 def clamp_effective_configurations(
     effective: dict[str, Any], *, provenance: Callable[[str], str]
 ) -> tuple[dict[str, Any], list[str]]:
@@ -205,6 +219,8 @@ def clamp_effective_configurations(
     warnings: list[str] = []
     for path, minimum, maximum in NUMERIC_BOUNDS:
         value = _get_path(clamped, path)
+        if path in NUMBER_MAY_BE_TEXT and isinstance(value, str):
+            value = _number_in_text(value)
         if not isinstance(value, (int, float)) or isinstance(value, bool):
             continue
         bounded = min(max(value, minimum), maximum)

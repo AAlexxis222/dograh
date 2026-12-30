@@ -18,10 +18,14 @@ from pipecat.utils.tracing.tracing_context import TracingContext
 
 from api.schemas.workflow_configurations import CallDispositionOption
 from api.services.configuration import model_connections
+from api.services.configuration.registry import OpenRouterLLMConfiguration
 from api.services.pipecat import tracing_config
+from api.services.pipecat.extraction_llm import close_llm
+from api.services.pipecat.service_factory import create_llm_service
 from api.services.pipecat.service_urls import validate_runtime_service_url
 from api.services.security import egress_guard
 from api.services.workflow import final_extraction as service
+from api.services.workflow.agent_runtime import AgentRuntime
 from api.services.workflow.conversation_history import (
     build_conversation_history,
     normalize_conversation,
@@ -32,6 +36,7 @@ from api.services.workflow.pipecat_engine_variable_extractor import (
     VariableExtractionManager,
 )
 from api.tasks import workflow_completion
+from api.tests.service_tuning._transport import chat_payload
 from api.tests.test_model_connections import catalog as catalog_fixture
 from api.tests.test_model_connections import connection, pipeline
 
@@ -87,6 +92,94 @@ async def test_terminal_frame_does_not_wait_for_extraction(monkeypatch):
     assert request["variables"][0]["prompt"] == "Extract Ada"
     assert request["prompt"] == "For Ada"
     assert request["cache_static_prompt"] is False
+
+
+def visit_tuning(temperature, scope=None):
+    """A visit's document as it is in memory, credentials resolved, and the part
+    of it the final extraction may keep."""
+    secret = token_hex(12)
+    url = f"wss://user:{secret}@stt.example.com"
+    kept = {
+        "llm": {
+            "_all": {"settings": {"temperature": temperature}},
+            "openai": {"options": {"api": "responses"}},
+        },
+        "scope": {"extraction": True} if scope is None else scope,
+    }
+    document = {
+        **kept,
+        "stt": {"deepgram": {"ctor": {"url": url}}},
+        "llm": {
+            **kept["llm"],
+            "openai": {**kept["llm"]["openai"], "ctor": {"url": url}},
+            "groq": {"ctor": {"api_key": secret}},
+        },
+    }
+    return document, kept, secret
+
+
+@pytest.mark.asyncio
+async def test_a_call_freezes_the_tuning_of_its_agent_without_secrets(monkeypatch):
+    instance, _ = engine(monkeypatch)
+    document, kept, secret = visit_tuning(0.4)
+    instance.active_agent.service_tuning = document
+    instance._call_dispositions = (
+        CallDispositionOption(code="qualified", description="Qualified"),
+    )
+    await instance.end_call_with_reason("end_call", True)
+    stored = json.dumps(instance.final_extraction_logs())
+    payload = json.loads(stored)["final_extraction"]
+    assert payload["version"] == 1
+    assert payload["requests"][0]["service_tuning"] == kept
+    assert payload["disposition"]["service_tuning"] == kept
+    for private in ("ctor", "api_key", "://", secret):
+        assert private not in stored
+
+
+@pytest.mark.asyncio
+async def test_a_call_without_llm_tuning_freezes_none(monkeypatch):
+    instance, _ = engine(monkeypatch)
+    instance.active_agent.service_tuning = {"tts": {"openai": {"settings": {}}}}
+    await instance.end_call_with_reason("end_call", True)
+    payload = instance.final_extraction_logs()["final_extraction"]
+    assert payload["requests"][0]["service_tuning"] is None
+    assert payload["disposition"]["service_tuning"] is None
+
+
+@pytest.mark.asyncio
+async def test_each_agent_of_a_transferred_call_freezes_its_own_tuning(monkeypatch):
+    instance, llm = engine(monkeypatch)
+    started = asyncio.Event()
+
+    async def slow(*_args, **_kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    llm.run_inference.side_effect = slow
+    first = instance.active_agent
+    first.service_tuning, first_kept, _ = visit_tuning(0.4)
+    second_tuning, second_kept, _ = visit_tuning(0.8, scope={})
+    await instance._perform_variable_extraction_if_needed(node("earlier"))
+    await asyncio.wait_for(started.wait(), timeout=1)
+    second = AgentRuntime(
+        visit_id="visit-2",
+        workflow_id=10,
+        definition_id=20,
+        workflow_name="Billing",
+        workflow=None,
+        llm=llm,
+        inference_llm=llm,
+        variable_extraction_llm=llm,
+        service_tuning=second_tuning,
+        current_node=node(),
+    )
+    instance.install_agent(second, previous=first)
+    await asyncio.wait_for(instance.end_call_with_reason("end_call", True), timeout=1)
+    payload = instance.final_extraction_logs()["final_extraction"]
+    assert [request["workflow_id"] for request in payload["requests"]] == [9, 10]
+    assert payload["requests"][0]["service_tuning"] == first_kept
+    assert payload["requests"][1]["service_tuning"] == second_kept
+    assert payload["disposition"]["service_tuning"] == second_kept
 
 
 TRACE_ID = "0af7651916cd43dd8448eb211c80319c"
@@ -348,6 +441,73 @@ async def test_worker_uses_child_model_and_is_idempotent(worker, variable):
     llm.cleanup.assert_awaited_once()
     await service.run_final_extraction(1, 7, "lease")
     assert llm.run_inference.await_count == 1
+
+
+@pytest.fixture
+def requests_sent(worker, monkeypatch):
+    """The provider request of every client the worker builds, from the real factory."""
+    _, llm, _ = worker
+    llm.run_inference.side_effect = [
+        '{"name":"Ada"}',
+        '{"call_disposition":"qualified"}',
+    ]
+    config = OpenRouterLLMConfiguration(
+        api_key=token_hex(12), model="openai/gpt-4.1", provider_order=["groq"]
+    )
+    service.hydrate_model_configuration_snapshot.return_value = SimpleNamespace(
+        llm=config
+    )
+    sent = []
+
+    def build(*args, **kwargs):
+        sent.append(chat_payload(create_llm_service(*args, **kwargs)))
+        return llm
+
+    monkeypatch.setattr(service, "create_llm_service", build)
+    return sent
+
+
+ZDR = {
+    "openrouter": {"settings": {"temperature": 0.7, "provider": {"zdr": True}}},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("frozen", "temperature", "provider"),
+    [
+        pytest.param(
+            {"service_tuning": {"llm": ZDR, "scope": {"extraction": True}}},
+            0.7,
+            {"order": ["groq"], "zdr": True},
+            id="scope_on",
+        ),
+        pytest.param(
+            {"service_tuning": {"llm": ZDR, "scope": {}}},
+            0.1,
+            {"order": ["groq"]},
+            id="scope_off",
+        ),
+        pytest.param({"service_tuning": None}, 0.1, {"order": ["groq"]}, id="untuned"),
+        # Stored by a release that froze no tuning.
+        pytest.param({}, 0.1, {"order": ["groq"]}, id="older_request"),
+    ],
+)
+async def test_worker_builds_with_the_frozen_tuning(
+    worker, requests_sent, frozen, temperature, provider
+):
+    run, _, saved = worker
+    payload = run.logs["final_extraction"]
+    payload["requests"][0].update(frozen)
+    payload["disposition"].update(
+        frozen, options=[{"code": "qualified", "description": "Goal met"}]
+    )
+    await service.run_final_extraction(1, 7, "lease")
+    assert saved.call_args.kwargs["status"] == "done"
+    assert saved.call_args.kwargs["disposition"] == "qualified"
+    assert [
+        (request["temperature"], request["extra_body"]) for request in requests_sent
+    ] == [(temperature, {"provider": provider})] * 2
 
 
 @pytest.mark.asyncio
@@ -721,16 +881,21 @@ async def test_cancelled_worker_leaves_extraction_pending(worker):
 
 
 @pytest.mark.asyncio
-async def test_standalone_client_can_be_created_and_closed_off_pipeline():
+@pytest.mark.parametrize("api", ["chat_completions", "responses"])
+async def test_standalone_client_can_be_created_and_closed_off_pipeline(api):
     from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
     from api.tests.integrations._run_pipeline_helpers import USER_CONFIGURATION
 
     config = EffectiveAIModelConfiguration.model_validate(USER_CONFIGURATION)
     # Client construction and cleanup must work without a running pipeline;
     # no inference request is made with the dummy provider credentials.
-    llm = await service._create_llm(config, None)
+    tuning = {
+        "llm": {"openai": {"options": {"api": api}}},
+        "scope": {"extraction": True},
+    }
+    llm = await service._create_llm(config, None, tuning)
     assert not llm._client.is_closed()
-    await service._close_llm(llm)
+    await close_llm(llm)
     assert llm._client.is_closed()
 
 
@@ -753,6 +918,6 @@ async def test_fallback_cleanup_closes_every_owned_sdk_client(
         monkeypatch.setattr(
             llm, "cleanup", AsyncMock(side_effect=RuntimeError("cleanup failed"))
         )
-    await service._close_llm(llm)
+    await close_llm(llm)
     assert primary._client.is_closed()
     assert fallback._client.is_closed()

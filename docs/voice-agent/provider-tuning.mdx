@@ -45,8 +45,10 @@ A `stt.deepgram.ctor.tag` list is sent one tag per element on Flux models and as
 on Nova models.
 
 "Merged over the defaults" is key by key: a tuned setting replaces the value the run would have
-built for that key, it does not combine with it. The one place this matters is vocabulary
-biasing. The run builds the STT service with the workflow's keyword dictionary already in the
+built for that key, it does not combine with it. Two objects are the exception, and are merged key
+by key inside too: Cartesia `generation_config` and OpenRouter `provider`, see
+[Objects merged with the model configuration](#objects-merged-with-the-model-configuration). Where
+the replacement matters most is vocabulary biasing. The run builds the STT service with the workflow's keyword dictionary already in the
 setting that carries it, `keyterm` on Deepgram (Flux and Nova) and Dograh Flux, `keyterms_prompt`
 on AssemblyAI, `additional_vocab` on Speechmatics, so a tuned value for that setting **replaces**
 the dictionary rather than adding to it. To keep the dictionary's words, repeat them in the tuned
@@ -55,8 +57,8 @@ list. The other biasing knobs (Cartesia `keyterm`, ElevenLabs `keyterms`, OpenAI
 
 `_all` is a provider key that applies to every provider of its kind. `llm._all.settings.temperature`
 and `max_tokens` are the two fields every LLM provider declares, so they can be set once for all of
-them; on a `gpt-5` or `gpt-6` reasoning model the cap is translated and the temperature travels only
-with some efforts, see the model-dependent table below. A provider's own key wins over `_all` key by
+them; on OpenAI's reasoning models the cap is translated and the temperature travels only with some
+efforts, or not at all, see the model-dependent table below. A provider's own key wins over `_all` key by
 key. The TTS section has one `_all` key, `ctor.silence_time_s`: setting it makes every TTS service but Camb push that much
 silence after each spoken turn (an aid to transports that cut the tail of a turn short). Unset,
 nothing is pushed, as before.
@@ -73,10 +75,13 @@ string or a list of strings, where Nova declares them as anything; `redact` also
 
 A setting whose value is an object, Cartesia `generation_config`, Gladia `pre_processing`,
 `realtime_processing` and `messages_config`, Speechmatics `additional_vocab` and `known_speakers`,
-Google `thinking` and `safety_settings`, Gemini Live `thinking`, `proactivity` and
+Google `thinking` and `safety_settings`, OpenRouter `provider`, Gemini Live `thinking`, `proactivity` and
 `context_window_compression`, is checked against the provider's own model at save time too: a
 misspelt key inside it, at any depth, and a scalar the model rejects are each a `422` naming the
-path, instead of a key silently dropped or a run that fails to start.
+path, instead of a key silently dropped or a run that fails to start. So is, in OpenRouter `provider`,
+a `data_collection` other than `allow` and `deny` or a `sort` other than `price`, `throughput` and
+`latency`. Inside these objects a finite number may also be written as a string, `"1.2"`; the
+[ranges](#ranges) of Cartesia's `speed` and `volume` apply to it all the same.
 
 The save cannot see which model the run will use, though, so a handful of knobs are
 **model-dependent**: they are accepted and then applied only if the selected model is one that uses
@@ -89,12 +94,13 @@ the run log naming the knob, the model and the reason:
 | Deepgram Nova-only settings (`endpointing`, `utterance_end_ms`, `keywords`, `redact`, …) | The model is not a Flux model |
 | `stt.deepgram.ctor.url` | The model is a Flux model. Nova takes a different constructor argument |
 | `stt.deepgram.settings.language_hints` | The model is `flux-general-multi` |
-| `tts.deepgram.settings.speed` | The voice is an Aura-2 English or Spanish one, or the model is Flux |
+| `tts.deepgram.settings.speed` | The voice is an Aura-2 English or Spanish one. On Flux TTS no tuned setting applies: its speed is the one of the model configuration |
 | `realtime.openai_realtime` (every setting) | The model is not `gpt-live-1` |
 | Every `stt.dograh` setting and constructor argument | The configured language is one Dograh's Flux proxy serves (`multi` or one of its hinted languages). On any other language Dograh STT is a different service that takes none of them, and every knob is dropped with a warning naming the model and the language |
 | `llm.openai.options.reasoning` and `verbosity` | The model is a `gpt-5` or `gpt-6` reasoning model. On any other model, the chat variants (`gpt-5-chat`, `gpt-5.1-chat-latest`…) included, they are accepted and dropped |
-| `llm.<openai>.settings.temperature` | The model does not reason (the chat variants included), or it runs at an effort that takes one, see [below](#temperature-on-reasoning-models). A knob that cannot be honoured is not dropped: the run fails to start with an error naming the model, so remove the temperature or choose another model |
-| `llm.<openai>.settings.max_tokens` | Always, but on a `gpt-5` or `gpt-6` reasoning model it is sent as `max_completion_tokens`, the only completion cap that API accepts |
+| `llm.<provider>.settings.temperature` | The model takes one. Above the model's own maximum it is lowered to it (1.0 on AWS Bedrock, and on Claude models through AtlasCloud and OpenRouter), and on a model that takes none, such as `o3-mini`, the newest Claude models or `gemini-3.6-flash`, it is dropped; either way with one warning. The `gpt-5` and `gpt-6` models are the exception, next row |
+| `llm.<openai>.settings.temperature` on a `gpt-5` or `gpt-6` model | The model does not reason (the chat variants), or it runs at an effort that takes one, see [below](#temperature-on-reasoning-models). Here a temperature that cannot be honoured is not dropped, except on the `mini` and `nano` variants named there: the run fails to start with an error naming the model, so remove the temperature or choose another model |
+| `llm.<openai>.settings.max_tokens` | Always, but on a `gpt-5` or `gpt-6` reasoning model and on the o-series (`o1`, `o3`, `o4`) it is sent as `max_completion_tokens`, the only completion cap that API accepts |
 
 Which models reason is keyed to the model name, not to the provider: it holds on every wire that
 carries OpenAI's models over chat completions (`openai`, `atlascloud`, `openrouter` as
@@ -114,11 +120,14 @@ a release.
 | `openai` over the Responses API | `medium` by default, or your `reasoning.effort` | Only once you set `none` |
 | `openrouter`, `azure`, `dograh` | OpenAI's own default, because no effort is sent | `gpt-5.1` to `gpt-5.4`, except their `pro` and `codex` variants. `gpt-5.5`, `gpt-5.6` and `gpt-6` reason by default and take none |
 
+On `openrouter` and `azure` the `mini` and `nano` variants of `gpt-5.1` to `gpt-5.4` take none either: a
+tuned one is dropped there with a warning, it does not stop the run. On every wire, one that travels is
+still lowered to the provider's maximum.
+
 This table is about a temperature set in `service_tuning`. The one of the model configuration follows
 the same rule, but where it cannot travel it is left out instead of failing the run. It is also left
-out, and the field is not offered, in two cases where a tuned one travels: `gpt-5.1` to `gpt-5.6`,
-chat variants included, on `openai` and `atlascloud`, and the `mini` and `nano` variants of `gpt-5.1`
-to `gpt-5.4` on `openrouter` and `azure`.
+out, and the field is not offered, in one case where a tuned one travels: `gpt-5.1` to `gpt-5.6`,
+chat variants included, on `openai` and `atlascloud`.
 
 ### Providers covered
 
@@ -136,6 +145,31 @@ selects it, so a knob belonging to the other one is a `422` at save time rather 
 
 Camb exposes `user_instructions` (read on `mars-instruct` only) and the request `ctor.timeout`;
 Speaches TTS speaks OpenAI's audio API and takes its `instructions` and `speed`.
+
+`tts.cartesia.settings.accent` is the accent a multilingual voice speaks the language with, such as
+`british`; it has to be one the voice supports. `stt.speechmatics.settings.transcript_filtering_config`
+is Speechmatics' own object for processing the transcript, for example
+`{ "remove_disfluencies": true }`; its keys are not checked at save time.
+
+### Objects merged with the model configuration
+
+Cartesia `generation_config` is merged over the voice speed and volume of the model configuration:
+tuning the speed keeps the configured volume. A `null` inside the object unsets that one value, and
+`null` in place of the object clears all of it.
+
+OpenRouter `provider` holds OpenRouter's provider preferences and is merged over the provider order of
+the model configuration into the one object the request carries. A tuned key wins over the configured
+order, a `null` inside unsets that key, and `null` in place of the object leaves the configured order.
+This asks for providers that keep no data, whatever the configured order is:
+
+```json
+{ "llm": { "openrouter": { "settings": { "provider": { "zdr": true } } } } }
+```
+
+Like every `llm` setting, it reaches the LLMs other than the conversation's only where
+[`scope`](#scope) opts them in: without `scope.extraction` a transcript is still sent for extraction
+without it, and without `scope.qa` it is still sent so to a QA node that uses the workflow's LLM. A QA
+node with a provider of its own never takes it.
 
 ## Untuned defaults
 
@@ -183,17 +217,27 @@ explicit `null` there is rejected; write "use the constructor default" by leavin
 
 A value outside the provider's supported range is clamped when the configuration is resolved, and
 the clamp is reported as a warning rather than failing the run. The warning names the path, the
-value written and the value used.
+value written and the value used. A knob that the model configuration also has takes the range of that
+field, with three exceptions: ElevenLabs `speed`, narrower here than in the model configuration;
+Azure Speech `rate`, a string that no range applies to; and the LLM `temperature`, lowered to 2.0 here
+also on Speaches, Dograh and OpenAI at a custom address, where the model configuration sets no maximum.
 
 | Path | Range |
 | --- | --- |
 | `stt.deepgram\|dograh.settings.eot_threshold` | 0.5 – 1.0 |
 | `stt.deepgram\|dograh.settings.eager_eot_threshold` | 0.3 – 0.9 |
 | `stt.deepgram\|dograh.settings.eot_timeout_ms` | 500 – 60000 |
+| `stt.deepgram.settings.endpointing` (milliseconds) | 10 – 2000 |
+| `tts.cartesia.settings.generation_config.speed` | 0.6 – 1.5 |
+| `tts.cartesia.settings.generation_config.volume` | 0.5 – 2.0 |
 | `tts.deepgram.settings.speed` | 0.7 – 1.5 |
+| `tts.dograh\|minimax\|smallest.settings.speed`, `tts.rime.settings.speedAlpha`, `tts.sarvam.settings.pace` | 0.5 – 2.0 |
+| `tts.google.settings.speaking_rate` | 0.25 – 2.0 |
+| `tts.inworld.settings.speaking_rate`, `tts.speaches.settings.speed` | 0.25 – 4.0 |
+| `tts.minimax.settings.volume` | 0.01 – 10.0 |
 | `tts.elevenlabs.settings.speed` | 0.7 – 1.2 |
 | `tts.elevenlabs.settings.stability`, `similarity_boost`, `style` | 0.0 – 1.0 |
-| `llm.<provider>.settings.temperature`, `llm._all.settings.temperature` | 0.0 – 2.0 |
+| `llm.<provider>.settings.temperature`, `llm._all.settings.temperature` | 0.0 – 2.0, then the model's own limit when the service is built |
 | `stt.elevenlabs.settings.vad_threshold` | 0.1 – 0.9 |
 | `stt.elevenlabs.settings.vad_silence_threshold_secs` | 0.3 – 3.0 |
 | `realtime.ultravox_realtime.settings.temperature` | 0.0 – 1.0 |
@@ -211,7 +255,7 @@ Other numeric knobs have no declared bounds yet and are passed through as writte
 
 `llm` tuning applies to the conversation LLM only. A run builds other LLM instances, variable
 extraction during the conversation, voicemail detection, the inference LLM of a realtime pipeline,
-and those keep the defaults unless you opt them in:
+the analysis of a QA node after the call, and those keep the defaults unless you opt them in:
 
 ```json
 { "llm": { "openai": { "settings": { "temperature": 0.4 } } }, "scope": { "extraction": true } }
@@ -220,8 +264,9 @@ and those keep the defaults unless you opt them in:
 | Flag | Applies the `llm` tuning to |
 | --- | --- |
 | `inference` | The inference LLM of a speech-to-speech pipeline |
-| `extraction` | Variable extraction while the conversation runs. It does not reach the final extraction, see below |
-| `voicemail` | Voicemail detection |
+| `extraction` | Variable extraction, while the conversation runs and in the final extraction, see below |
+| `voicemail` | Voicemail detection, except `max_tokens` and `max_completion_tokens`: the detector caps its own answer. With another model of the workflow's provider it takes only OpenRouter's `provider`, see below; on another provider, that provider's own section and not `_all` |
+| `qa` | The analysis of a QA node that uses the workflow's LLM. With a model of its own it takes only OpenRouter's `provider`, see below |
 | `filler` | Filler-word generation. Declared, but `true` is a `422` until that role exists, see [Knobs this build does not serve](#knobs-this-build-does-not-serve) |
 
 Extraction normally reuses the conversation LLM instead of building its own. With `llm` tuning and
@@ -230,8 +275,19 @@ conversation's knobs into extraction or deny extraction what it was granted, so 
 separate untuned instance for it. Turning `scope.extraction` on brings sharing back.
 
 The final extraction, the call disposition and the variables of the last node, runs in a background
-worker after a voice call hangs up or a text chat ends. It builds its LLM from the model
-configuration alone: no `llm` tuning reaches it, whatever `scope.extraction` says.
+worker after a voice call hangs up or a text chat ends. With `scope.extraction` on, it applies the
+`llm` tuning of the agent that was speaking, stored with the run when the call ends; after a transfer
+that is the new agent's tuning, not the first one's. With it off, the LLM is built from the model
+configuration alone. Only `settings`, `options` and `scope` are stored, never `ctor`.
+
+`scope.qa` applies the whole `llm` tuning to a QA analysis that runs on the workflow's own model, not only
+`zdr`: a temperature or an output cap written for the conversation reaches it too. When the QA node names
+another model, only OpenRouter's `provider` reaches it, because the rest was written for the
+conversation's model. A QA node that names its own provider stays untuned.
+
+Inside that `provider`, `only`, `order` with `allow_fallbacks: false`, `quantizations` and `max_price` are
+chosen for the conversation's model, and they can leave another model, in a QA node or in voicemail
+detection, with no provider to serve it.
 
 `realtime` tuning is separate: it configures the speech-to-speech session itself, and `scope` does
 not reach it.
@@ -331,9 +387,6 @@ model-dependent knobs listed above:
   is no VAD to configure.
 - **OpenAI realtime STT `prompt`** is dropped, with a warning, on `gpt-realtime-whisper`, which does
   not accept it.
-
-Cartesia's `generation_config` is a whole object: tuning it replaces the one derived from the voice
-speed and volume in the model configuration rather than merging into it.
 
 ## Behaviour changes
 

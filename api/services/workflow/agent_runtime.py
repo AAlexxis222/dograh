@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Callable, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import wraps
 from typing import TYPE_CHECKING, Any
@@ -49,6 +50,7 @@ from pipecat.services.llm_service import (
 
 from api.schemas.tool import ToolMessages
 from api.schemas.workflow_configurations import PromptVariablesConfiguration
+from api.services.pipecat.service_tuning import tuning_for_final_extraction
 from api.services.workflow.tool_execution import ToolExecutionOwner
 
 if TYPE_CHECKING:
@@ -128,6 +130,29 @@ class AgentRuntime:
             FunctionCallHandler, float | None, Callable[[], bool], ToolMessages | None
         ],
     ] = field(default_factory=dict, init=False, repr=False)
+
+    def bind_to_run(
+        self,
+        workflow_run: Any,
+        run_definition: Any,
+        run_configs: dict[str, Any],
+    ) -> None:
+        """Record what the final extraction freezes about the agent a run starts on."""
+        self.service_tuning = run_configs.get("service_tuning")
+        self.workflow_id = workflow_run.workflow_id
+        self.definition_id = run_definition.id
+        self.model_configuration_snapshot = dict(
+            workflow_run.model_configuration_snapshot or {}
+        )
+
+    def frozen_for_extraction(self) -> dict[str, Any]:
+        """The keys every request to the completion worker carries about this agent."""
+        return {
+            "workflow_id": self.workflow_id,
+            "definition_id": self.definition_id,
+            "model_configuration_snapshot": deepcopy(self.model_configuration_snapshot),
+            "service_tuning": tuning_for_final_extraction(self.service_tuning),
+        }
 
     def bind_tool(
         self,

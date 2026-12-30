@@ -159,6 +159,7 @@ def test_runtime_blocks_speaches_default_llm_base_url_in_saas(monkeypatch):
             provider=ServiceProviders.SPEACHES.value,
             model="llama3",
             api_key=None,
+            base_url=SpeachesLLMConfiguration().base_url,
         )
 
     assert exc_info.value.status_code == 400

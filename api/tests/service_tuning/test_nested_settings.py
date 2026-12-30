@@ -11,15 +11,20 @@ import dataclasses
 import inspect
 import sys
 import typing
+from secrets import token_hex
 from unittest.mock import patch
 
 import pytest
+from pipecat.services.openrouter.llm import OpenRouterProviderPreferences
 from pydantic import BaseModel, ValidationError, field_validator
 
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
 from api.services.pipecat import service_plans
 from api.services.pipecat import service_tuning_specs as specs
-from api.services.pipecat.service_factory import create_tts_service
+from api.services.pipecat.service_factory import (
+    create_llm_service_from_provider,
+    create_tts_service,
+)
 from api.tests.service_tuning._transport import audio_config, user_config_tts
 
 _SAFETY = {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"}
@@ -41,6 +46,7 @@ NESTED = [
     ("llm", "google", "safety_settings", [_SAFETY], [{**_SAFETY, "categry": "x"}], [{"category": 7}]),
     ("llm", "google_vertex", "thinking", {"include_thoughts": True}, {"thoughts": True}, {"include_thoughts": 7}),
     ("llm", "google_vertex", "safety_settings", [_SAFETY], [{"catgory": "x"}], [{"threshold": 7}]),
+    ("llm", "openrouter", "provider", {"zdr": True}, {"zrd": True}, {"order": "groq"}),
     ("realtime", "google_realtime", "thinking", {"include_thoughts": True}, {"thoughts": True}, {"thinking_budget": "lots"}),
     ("realtime", "google_realtime", "proactivity", {"proactive_audio": True}, {"proactive": True}, {"proactive_audio": 7}),
     ("realtime", "google_realtime", "context_window_compression", {"enabled": True, "trigger_tokens": 1000}, {"enable": True}, {"enabled": 7}),
@@ -113,6 +119,217 @@ def test_boolean_never_rides_a_numeric_field_inside_a_nested_object():
         WorkflowConfigurationDefaults.model_validate(
             _doc("tts", "cartesia", "generation_config", {"speed": True})
         )
+
+
+_WRONG_TYPE = "wrong type"
+_UNKNOWN_KEY = "unknown key"
+_NOT_ONE_OF = "must be one of"
+
+
+@pytest.mark.parametrize(
+    "path,value,where,error",
+    [
+        (
+            "llm.openrouter.provider",
+            {"preferred_max_latency": True},
+            ".preferred_max_latency",
+            _WRONG_TYPE,
+        ),
+        (
+            "llm.openrouter.provider",
+            {"max_price": {"prompt": True}},
+            ".max_price.prompt",
+            _WRONG_TYPE,
+        ),
+        # A word outside a closed set.
+        (
+            "llm.openrouter.provider",
+            {"data_collection": "denny"},
+            ".data_collection",
+            _NOT_ONE_OF,
+        ),
+        ("llm.openrouter.provider", {"sort": "prize"}, ".sort", _NOT_ONE_OF),
+        ("llm.openrouter.provider", {"sort": {"by": "prize"}}, ".sort.by", _NOT_ONE_OF),
+        (
+            "llm.openrouter.provider",
+            {"sort": {"by": "price", "partition": "all"}},
+            ".sort.partition",
+            _NOT_ONE_OF,
+        ),
+        # A misspelt key one level further down.
+        (
+            "llm.openrouter.provider",
+            {"sort": {"by": "price", "partion": "none"}},
+            ".sort.partion",
+            _UNKNOWN_KEY,
+        ),
+        (
+            "llm.openrouter.provider",
+            {"max_price": {"promt": 1}},
+            ".max_price.promt",
+            _UNKNOWN_KEY,
+        ),
+        (
+            "llm.openrouter.provider",
+            {"preferred_min_throughput": {"p55": 100, "p09": 50}},
+            ".preferred_min_throughput.p55",
+            _UNKNOWN_KEY,
+        ),
+        (
+            "llm.openrouter.provider",
+            {"preferred_max_latency": {"p5": 1}},
+            ".preferred_max_latency.p5",
+            _UNKNOWN_KEY,
+        ),
+    ],
+)
+def test_a_value_inside_a_nested_object_is_checked_like_a_flat_one(
+    path, value, where, error
+):
+    kind, provider, name = path.split(".")
+    errors = specs.validate_service_tuning(
+        {kind: {provider: {"settings": {name: value}}}}
+    )
+    assert len(errors) == 1
+    assert f"{kind}.{provider}.settings.{name}{where}: {error}" in errors[0]
+
+
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        ("tts.cartesia.generation_config", {"speed": "9", "volume": "50"}),
+        ("stt.gladia.pre_processing", {"speech_threshold": "0.5"}),
+        ("llm.google.thinking", {"thinking_budget": "1024"}),
+        (
+            "realtime.google_realtime.context_window_compression",
+            {"trigger_tokens": "1000"},
+        ),
+        ("llm.openrouter.provider", {"preferred_max_latency": "3"}),
+        ("llm.openrouter.provider", {"preferred_max_latency": {"p50": "3"}}),
+    ],
+)
+def test_a_number_written_as_text_inside_a_nested_object_is_accepted(path, value):
+    # The provider's model reads it, and stored documents may carry one: this
+    # check also runs when the organization defaults are read.
+    kind, provider, name = path.split(".")
+    tuning = {kind: {provider: {"settings": {name: value}}}}
+    assert specs.validate_service_tuning(tuning) == []
+
+
+@pytest.mark.parametrize("text", ["nan", " NaN ", "-nan", "inf", "-Infinity", "1e999"])
+@pytest.mark.parametrize(
+    "path,nest",
+    [
+        ("tts.cartesia.generation_config.speed", lambda v: {"speed": v}),
+        (
+            "stt.gladia.pre_processing.speech_threshold",
+            lambda v: {"speech_threshold": v},
+        ),
+        (
+            "llm.openrouter.provider.preferred_max_latency",
+            lambda v: {"preferred_max_latency": v},
+        ),
+        (
+            "llm.openrouter.provider.preferred_max_latency.p50",
+            lambda v: {"preferred_max_latency": {"p50": v}},
+        ),
+    ],
+)
+def test_a_text_that_reads_as_no_finite_number_is_refused(path, nest, text):
+    # The provider's model reads it, and the JSON of the request cannot carry it.
+    kind, provider, name, *inside = path.split(".")
+    errors = specs.validate_service_tuning(
+        {kind: {provider: {"settings": {name: nest(text)}}}}
+    )
+    where = ".".join([kind, provider, "settings", name, *inside])
+    assert errors == [f"{where}: must be a finite number"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        {},
+        {"zdr": True},
+        {"zdr": None, "data_collection": None, "sort": None, "max_price": None},
+        {"order": ["groq", "together"], "only": ["groq"], "ignore": ["azure"]},
+        {"quantizations": ["fp8", "bf16"], "allow_fallbacks": False},
+        {"require_parameters": True, "enforce_distillable_text": False},
+        {"data_collection": "allow"},
+        {"data_collection": "deny"},
+        {"sort": "price"},
+        {"sort": "throughput"},
+        {"sort": "latency"},
+        {"sort": {"by": "throughput", "partition": "none"}},
+        {"sort": {"by": "latency", "partition": "model"}},
+        {"sort": {"by": "price"}},
+        {"sort": {"by": None, "partition": None}},
+        {"preferred_min_throughput": 100, "preferred_max_latency": 2.5},
+        {"preferred_min_throughput": {"p50": 100, "p75": 80, "p90": 50, "p99": 10}},
+        {"preferred_max_latency": {"p50": 1.5}},
+        {"max_price": {"prompt": 1, "completion": 2.5, "request": 0, "image": 0.1}},
+        # OpenRouter's reference writes the prices as text, and has one for audio.
+        {"max_price": {"prompt": "1", "completion": "2.5", "audio": "0.01"}},
+    ],
+)
+def test_every_documented_provider_preference_is_accepted_and_sent(value):
+    tuning = {"llm": {"openrouter": {"settings": {"provider": value}}}}
+    assert specs.validate_service_tuning(tuning) == []
+    create_llm_service_from_provider(
+        "openrouter", "openai/gpt-4.1", token_hex(8), tuning=tuning
+    ).build_chat_completion_params({"messages": []})
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"max_price": {"prompt": "cheap"}},
+        {"max_price": {"prompt": None}},
+        {"max_price": 3},
+        {"preferred_max_latency": {"p50": None}},
+        {"sort": 3},
+        {"data_collection": 3},
+        {"sort": ["price"]},
+    ],
+)
+def test_a_provider_preference_pipecat_cannot_build_is_refused(value):
+    tuning = {"llm": {"openrouter": {"settings": {"provider": value}}}}
+    assert len(specs.validate_service_tuning(tuning)) == 1
+
+
+def test_a_set_the_model_leaves_open_still_takes_other_words():
+    # Pipecat declares any text next to the levels it names.
+    thinking = {"thinking": {"thinking_level": "HIGH"}}
+    assert (
+        specs.validate_service_tuning({"llm": {"google": {"settings": thinking}}}) == []
+    )
+
+
+def test_the_closed_provider_sets_are_the_ones_pipecat_names():
+    def literals(model, field):
+        return {
+            value
+            for member in typing.get_args(model.model_fields[field].annotation)
+            if typing.get_origin(member) is typing.Literal
+            for value in typing.get_args(member)
+        }
+
+    checked = specs.SPECS[("llm", "openrouter")].settings_models["provider"]
+    for field in ("data_collection", "sort"):
+        named = literals(OpenRouterProviderPreferences, field)
+        assert literals(checked, field) == named and named
+
+
+def test_a_stored_preference_that_no_longer_validates_still_runs():
+    provider = {"data_collection": "denny", "max_price": {"promt": 1}}
+    llm = create_llm_service_from_provider(
+        "openrouter",
+        "openai/gpt-4.1",
+        token_hex(8),
+        tuning={"llm": {"openrouter": {"settings": {"provider": provider}}}},
+    )
+    sent = llm.build_chat_completion_params({"messages": []})
+    assert sent["extra_body"] == {"provider": provider}
 
 
 def test_genai_alias_spelling_is_accepted_like_the_model_accepts_it():
