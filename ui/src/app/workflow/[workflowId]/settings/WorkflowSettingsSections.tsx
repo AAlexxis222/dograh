@@ -270,9 +270,7 @@ function GeneralSection({
     );
     const [maxCallDuration, setMaxCallDuration] = useState(effective.max_call_duration);
     const [maxUserIdleTimeout, setMaxUserIdleTimeout] = useState(effective.max_user_idle_timeout);
-    const [userTurnStopTimeout, setUserTurnStopTimeout] = useState<number | undefined>(
-        effective.user_turn_stop_timeout as number | undefined,
-    );
+    const [userTurnStopTimeout, setUserTurnStopTimeout] = useState(effective.user_turn_stop_timeout);
     const [smartTurnStopSecs, setSmartTurnStopSecs] = useState(effective.smart_turn_stop_secs);
     const [turnStartStrategy, setTurnStartStrategy] = useState<TurnStartStrategy>(
         coerceTurnStartStrategy(effective.turn_start_strategy),
@@ -488,14 +486,14 @@ function GeneralSection({
                     <SwitchWithBadge
                         id="ambient-noise-enabled"
                         label="Use Ambient Noise"
-                        badge={badge(GENERAL_LEAVES.ambientEnabled)}
+                        badge={badge("ambientEnabled")}
                         checked={ambientNoiseConfig.enabled}
-                        onCheckedChange={(checked) => edit(GENERAL_LEAVES.ambientEnabled, setAmbientNoiseConfig)((prev) => ({ ...prev, enabled: checked }))}
+                        onCheckedChange={(checked) => edit("ambientEnabled", setAmbientNoiseConfig)((prev) => ({ ...prev, enabled: checked }))}
                     />
                     {ambientNoiseConfig.enabled && (
                         <div className="space-y-4">
                             <div className="space-y-2">
-                                <LabelWithBadge htmlFor="ambient-volume" badge={badge(GENERAL_LEAVES.ambientVolume)}>Volume</LabelWithBadge>
+                                <LabelWithBadge htmlFor="ambient-volume" badge={badge("ambientVolume")}>Volume</LabelWithBadge>
                                 <Input
                                     id="ambient-volume"
                                     type="number"
@@ -505,14 +503,14 @@ function GeneralSection({
                                     value={ambientNoiseConfig.volume}
                                     onChange={(e) => {
                                         const value = parseFloat(e.target.value);
-                                        if (!isNaN(value)) edit(GENERAL_LEAVES.ambientVolume, setAmbientNoiseConfig)((prev) => ({ ...prev, volume: value }));
+                                        if (!isNaN(value)) edit("ambientVolume", setAmbientNoiseConfig)((prev) => ({ ...prev, volume: value }));
                                     }}
                                 />
                             </div>
 
                             {/* Custom Audio File */}
                             <div className="space-y-2">
-                                <LabelWithBadge badge={badge(GENERAL_LEAVES.ambientStorageKey)}>Custom Audio File</LabelWithBadge>
+                                <LabelWithBadge badge={badge("ambientStorageKey")}>Custom Audio File</LabelWithBadge>
                                 <p className="text-xs text-muted-foreground">
                                     Upload your own audio file or use the default office ambience.
                                 </p>
@@ -610,10 +608,10 @@ function GeneralSection({
                         </p>
                     </div>
                     <div className="space-y-2">
-                        <LabelWithBadge htmlFor="turn_stop_strategy" badge={badge(GENERAL_LEAVES.turnStopStrategy)}>Detection Strategy</LabelWithBadge>
+                        <LabelWithBadge htmlFor="turn_stop_strategy" badge={badge("turnStopStrategy")}>Detection Strategy</LabelWithBadge>
                         <Select
                             value={turnStopStrategy}
-                            onValueChange={edit<TurnStopStrategy>(GENERAL_LEAVES.turnStopStrategy, setTurnStopStrategy)}
+                            onValueChange={edit<TurnStopStrategy>("turnStopStrategy", setTurnStopStrategy)}
                         >
                             <SelectTrigger id="turn_stop_strategy">
                                 <SelectValue placeholder="Select strategy" />
@@ -631,7 +629,7 @@ function GeneralSection({
                     </div>
                     {turnStopStrategy === "turn_analyzer" && (
                         <div className="space-y-2">
-                            <LabelWithBadge htmlFor="smart_turn_stop_secs" badge={badge(GENERAL_LEAVES.smartTurnStopSecs)}>Incomplete Turn Timeout (seconds)</LabelWithBadge>
+                            <LabelWithBadge htmlFor="smart_turn_stop_secs" badge={badge("smartTurnStopSecs")}>Incomplete Turn Timeout (seconds)</LabelWithBadge>
                             <Input
                                 id="smart_turn_stop_secs"
                                 type="number"
@@ -641,7 +639,7 @@ function GeneralSection({
                                 value={smartTurnStopSecs}
                                 onChange={(e) => {
                                     const value = parseFloat(e.target.value);
-                                    if (!isNaN(value) && value >= 0.5) edit(GENERAL_LEAVES.smartTurnStopSecs, setSmartTurnStopSecs)(value);
+                                    if (!isNaN(value) && value >= 0.5) edit("smartTurnStopSecs", setSmartTurnStopSecs)(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">
@@ -662,10 +660,10 @@ function GeneralSection({
                         </p>
                     </div>
                     <div className="space-y-2">
-                        <LabelWithBadge htmlFor="turn_start_strategy" badge={badge(GENERAL_LEAVES.turnStartStrategy)}>Interruption Strategy</LabelWithBadge>
+                        <LabelWithBadge htmlFor="turn_start_strategy" badge={badge("turnStartStrategy")}>Interruption Strategy</LabelWithBadge>
                         <Select
                             value={turnStartStrategy}
-                            onValueChange={edit<TurnStartStrategy>(GENERAL_LEAVES.turnStartStrategy, setTurnStartStrategy)}
+                            onValueChange={edit<TurnStartStrategy>("turnStartStrategy", setTurnStartStrategy)}
                         >
                             <SelectTrigger id="turn_start_strategy">
                                 <SelectValue placeholder="Select strategy" />
@@ -684,7 +682,7 @@ function GeneralSection({
                     </div>
                     {turnStartStrategy === "min_words" && (
                         <div className="space-y-2">
-                            <LabelWithBadge htmlFor="turn_start_min_words" badge={badge(GENERAL_LEAVES.turnStartMinWords)}>Minimum Words Before Interruption</LabelWithBadge>
+                            <LabelWithBadge htmlFor="turn_start_min_words" badge={badge("turnStartMinWords")}>Minimum Words Before Interruption</LabelWithBadge>
                             <Input
                                 id="turn_start_min_words"
                                 type="number"
@@ -694,7 +692,7 @@ function GeneralSection({
                                 value={turnStartMinWords}
                                 onChange={(e) => {
                                     const value = parseInt(e.target.value);
-                                    if (!isNaN(value) && value >= 1) edit(GENERAL_LEAVES.turnStartMinWords, setTurnStartMinWords)(value);
+                                    if (!isNaN(value) && value >= 1) edit("turnStartMinWords", setTurnStartMinWords)(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">
@@ -717,9 +715,9 @@ function GeneralSection({
                     <SwitchWithBadge
                         id="transcript-end-timestamps-enabled"
                         label="Enhanced Timestamped Transcript"
-                        badge={badge(GENERAL_LEAVES.transcriptEndTimestamps)}
+                        badge={badge("transcriptEndTimestamps")}
                         checked={includeTranscriptEndTimestamps}
-                        onCheckedChange={edit(GENERAL_LEAVES.transcriptEndTimestamps, setIncludeTranscriptEndTimestamps)}
+                        onCheckedChange={edit("transcriptEndTimestamps", setIncludeTranscriptEndTimestamps)}
                     />
                     <div className="rounded-md border bg-muted/20 p-3">
                         <pre className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
@@ -742,9 +740,9 @@ function GeneralSection({
                     <SwitchWithBadge
                         id="context-compaction-enabled"
                         label="Enable Context Compaction"
-                        badge={badge(GENERAL_LEAVES.contextCompactionEnabled)}
+                        badge={badge("contextCompactionEnabled")}
                         checked={contextCompactionEnabled}
-                        onCheckedChange={edit(GENERAL_LEAVES.contextCompactionEnabled, setContextCompactionEnabled)}
+                        onCheckedChange={edit("contextCompactionEnabled", setContextCompactionEnabled)}
                     />
                 </div>
 
@@ -761,9 +759,9 @@ function GeneralSection({
                     <SwitchWithBadge
                         id="tts-cache-enabled"
                         label="Enable Speech Caching"
-                        badge={badge(GENERAL_LEAVES.ttsCacheEnabled)}
+                        badge={badge("ttsCacheEnabled")}
                         checked={ttsCacheEnabled}
-                        onCheckedChange={edit(GENERAL_LEAVES.ttsCacheEnabled, setTtsCacheEnabled)}
+                        onCheckedChange={edit("ttsCacheEnabled", setTtsCacheEnabled)}
                     />
                 </div>
 
@@ -771,11 +769,11 @@ function GeneralSection({
 
                 <div className="space-y-3">
                     <div className="flex justify-end">
-                        {badge(GENERAL_LEAVES.callDispositions, formatCallDispositionsBase)}
+                        {badge("callDispositions", formatCallDispositionsBase)}
                     </div>
                     <CallDispositionEditor
                         rows={callDispositionRows}
-                        onChange={edit(GENERAL_LEAVES.callDispositions, setCallDispositionRows)}
+                        onChange={edit("callDispositions", setCallDispositionRows)}
                         defaultDispositions={defaultCallDispositions}
                     />
                 </div>
@@ -792,7 +790,7 @@ function GeneralSection({
                     </div>
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div className="space-y-2">
-                            <LabelWithBadge htmlFor="max_call_duration" badge={badge(GENERAL_LEAVES.maxCallDuration)}>Max Call Duration (seconds)</LabelWithBadge>
+                            <LabelWithBadge htmlFor="max_call_duration" badge={badge("maxCallDuration")}>Max Call Duration (seconds)</LabelWithBadge>
                             <Input
                                 id="max_call_duration"
                                 type="number"
@@ -800,13 +798,13 @@ function GeneralSection({
                                 value={maxCallDuration}
                                 onChange={(e) => {
                                     const value = parseInt(e.target.value);
-                                    if (!isNaN(value) && value > 0) edit(GENERAL_LEAVES.maxCallDuration, setMaxCallDuration)(value);
+                                    if (!isNaN(value) && value > 0) edit("maxCallDuration", setMaxCallDuration)(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">Default: 600 (10 minutes)</p>
                         </div>
                         <div className="space-y-2">
-                            <LabelWithBadge htmlFor="max_user_idle_timeout" badge={badge(GENERAL_LEAVES.maxUserIdleTimeout)}>Max User Idle Timeout (seconds)</LabelWithBadge>
+                            <LabelWithBadge htmlFor="max_user_idle_timeout" badge={badge("maxUserIdleTimeout")}>Max User Idle Timeout (seconds)</LabelWithBadge>
                             <Input
                                 id="max_user_idle_timeout"
                                 type="number"
@@ -814,16 +812,16 @@ function GeneralSection({
                                 value={maxUserIdleTimeout}
                                 onChange={(e) => {
                                     const value = parseInt(e.target.value);
-                                    if (!isNaN(value) && value > 0) edit(GENERAL_LEAVES.maxUserIdleTimeout, setMaxUserIdleTimeout)(value);
+                                    if (!isNaN(value) && value > 0) edit("maxUserIdleTimeout", setMaxUserIdleTimeout)(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">Default: 10 seconds</p>
                         </div>
                         <UserTurnStopTimeoutField
                             value={userTurnStopTimeout}
-                            onChange={edit(GENERAL_LEAVES.userTurnStopTimeout, setUserTurnStopTimeout)}
+                            onChange={edit("userTurnStopTimeout", setUserTurnStopTimeout)}
                             configuration={configuration}
-                            badge={badge(GENERAL_LEAVES.userTurnStopTimeout)}
+                            badge={badge("userTurnStopTimeout")}
                         />
                     </div>
                 </div>

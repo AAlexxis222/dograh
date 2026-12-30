@@ -1,9 +1,8 @@
 import { type Dispatch, type SetStateAction, useState } from "react";
 
-import { getAtPath, leafKey, type LeafPath } from "@/lib/workflowConfigurationLeaves";
+import { leafKey, type LeafPath } from "@/lib/workflowConfigurationLeaves";
 import {
     type AmbientNoiseConfiguration,
-    type CallDispositionOption,
     coerceTurnStartStrategy,
     type TurnStartStrategy,
     type TurnStopStrategy,
@@ -33,7 +32,14 @@ export interface GeneralSetters {
     setIncludeTranscriptEndTimestamps: Setter<boolean>;
 }
 
-type LeafName = keyof typeof GENERAL_LEAVES;
+/**
+ * The leaves with a badge of their own. The other two of the custom audio travel
+ * with its key; the External PBX ones cannot be inherited.
+ */
+type InheritableLeaf = Exclude<
+    keyof typeof GENERAL_LEAVES,
+    "ambientStorageBackend" | "ambientOriginalFilename" | "externalPbxFieldMappings" | "externalPbxLeadHeaders"
+>;
 
 const CUSTOM_AUDIO_LEAVES = [
     GENERAL_LEAVES.ambientStorageKey,
@@ -41,21 +47,21 @@ const CUSTOM_AUDIO_LEAVES = [
     GENERAL_LEAVES.ambientOriginalFilename,
 ];
 
-/** How each inheritable control takes the value of the organization's layer. */
-const controls = (base: WorkflowConfigurations, set: GeneralSetters): Partial<Record<LeafName, (value: never) => void>> => ({
-    maxCallDuration: set.setMaxCallDuration,
-    maxUserIdleTimeout: set.setMaxUserIdleTimeout,
-    userTurnStopTimeout: set.setUserTurnStopTimeout,
-    smartTurnStopSecs: set.setSmartTurnStopSecs,
-    turnStartStrategy: (value) => set.setTurnStartStrategy(coerceTurnStartStrategy(String(value))),
-    turnStartMinWords: set.setTurnStartMinWords,
-    turnStopStrategy: set.setTurnStopStrategy,
-    contextCompactionEnabled: (value) => set.setContextCompactionEnabled(Boolean(value)),
-    ttsCacheEnabled: (value) => set.setTtsCacheEnabled(Boolean(value)),
-    transcriptEndTimestamps: (value) => set.setIncludeTranscriptEndTimestamps(Boolean(value)),
-    callDispositions: (value?: CallDispositionOption[]) => set.setCallDispositionRows(createCallDispositionRows(value ?? [])),
-    ambientEnabled: (value) => set.setAmbientNoiseConfig((prev) => ({ ...prev, enabled: Boolean(value) })),
-    ambientVolume: (volume: number) => set.setAmbientNoiseConfig((prev) => ({ ...prev, volume })),
+/** How each inheritable control takes the value of the organization's layer; a leaf without an entry does not compile. */
+const controls = (base: WorkflowConfigurations, set: GeneralSetters): Record<InheritableLeaf, () => void> => ({
+    maxCallDuration: () => set.setMaxCallDuration(base.max_call_duration),
+    maxUserIdleTimeout: () => set.setMaxUserIdleTimeout(base.max_user_idle_timeout),
+    userTurnStopTimeout: () => set.setUserTurnStopTimeout(base.user_turn_stop_timeout),
+    smartTurnStopSecs: () => set.setSmartTurnStopSecs(base.smart_turn_stop_secs),
+    turnStartStrategy: () => set.setTurnStartStrategy(coerceTurnStartStrategy(base.turn_start_strategy)),
+    turnStartMinWords: () => set.setTurnStartMinWords(base.turn_start_min_words),
+    turnStopStrategy: () => set.setTurnStopStrategy(base.turn_stop_strategy),
+    contextCompactionEnabled: () => set.setContextCompactionEnabled(Boolean(base.context_compaction_enabled)),
+    ttsCacheEnabled: () => set.setTtsCacheEnabled(Boolean(base.tts_cache_enabled)),
+    transcriptEndTimestamps: () => set.setIncludeTranscriptEndTimestamps(Boolean(base.transcript_configuration?.include_end_timestamps)),
+    callDispositions: () => set.setCallDispositionRows(createCallDispositionRows(base.call_dispositions ?? [])),
+    ambientEnabled: () => set.setAmbientNoiseConfig((prev) => ({ ...prev, enabled: Boolean(base.ambient_noise_configuration?.enabled) })),
+    ambientVolume: () => set.setAmbientNoiseConfig((prev) => ({ ...prev, volume: base.ambient_noise_configuration?.volume })),
     ambientStorageKey: () => set.setAmbientNoiseConfig((prev) => ({
         ...prev,
         storage_key: base.ambient_noise_configuration?.storage_key,
@@ -85,24 +91,28 @@ export function useGeneralRevert(configuration: WorkflowConfigurationState, sett
     const { reverted, revert, unrevert } = useRevertedLeaves();
 
     // Shows the organization value of a leaf and marks it for `unset` on save.
-    const revertLeaf = (path: LeafPath) => {
-        const name = (Object.keys(GENERAL_LEAVES) as LeafName[]).find((key) => leafKey(GENERAL_LEAVES[key]) === leafKey(path));
-        const show = name && controls(configuration.base, setters)[name];
-        (show as ((value: unknown) => void) | undefined)?.(getAtPath(configuration.base, path));
+    const revertLeaf = (name: InheritableLeaf) => {
+        controls(configuration.base, setters)[name]();
         // The three custom-audio leaves travel together.
-        revert(...(name === "ambientStorageKey" ? CUSTOM_AUDIO_LEAVES : [path]));
+        revert(...(name === "ambientStorageKey" ? CUSTOM_AUDIO_LEAVES : [GENERAL_LEAVES[name]]));
     };
 
     return {
         reverted,
         /** A control's change handler: an edit of the leaf cancels its pending revert. */
-        edit: <T,>(path: LeafPath, setter: (value: T) => void) => (value: T) => {
-            unrevert(path);
+        edit: <T,>(name: InheritableLeaf, setter: (value: T) => void) => (value: T) => {
+            unrevert(GENERAL_LEAVES[name]);
             setter(value);
         },
         unrevertAmbientAudio: () => unrevert(...CUSTOM_AUDIO_LEAVES),
-        badge: (path: LeafPath, formatBase?: (value: unknown) => string) => (
-            <InheritedBadge path={path} configuration={configuration} reverted={reverted} onRevert={revertLeaf} formatBase={formatBase} />
+        badge: (name: InheritableLeaf, formatBase?: (value: unknown) => string) => (
+            <InheritedBadge
+                path={GENERAL_LEAVES[name]}
+                configuration={configuration}
+                reverted={reverted}
+                onRevert={() => revertLeaf(name)}
+                formatBase={formatBase}
+            />
         ),
     };
 }
