@@ -49,8 +49,10 @@ const choose = (label: RegExp, option: string) => {
     fireEvent.keyDown(screen.getByRole("option", { name: option }), { key: "Enter" });
 };
 const wayBack = () => screen.getByRole("button", { name: /use organization default/i });
-/** The X beside the audio's file name. */
-const removeAudio = (file: string) => fireEvent.click(screen.getByText(file).parentElement!.querySelectorAll("button")[1]);
+/** The X beside the audio's file name, after its play button. */
+const removeButton = (file: string) => screen.getByText(file).parentElement!.querySelectorAll("button")[1];
+const removeAudio = (file: string) => fireEvent.click(removeButton(file));
+const uploadButton = () => screen.queryByRole("button", { name: /upload audio file/i });
 const upload = (container: HTMLElement) =>
     fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["a"], "new.wav")] } });
 const pressSave = () => act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save General Settings" })); });
@@ -226,12 +228,30 @@ describe("general settings taken from the organization", () => {
         expect(screen.queryByText("Inherited · unsaved")).toBeNull();
     });
 
-    it("keeps the way back pending when the organization's audio it shows is removed", () => {
+    it("offers another file, and nothing to remove, beside the organization's audio", async () => {
         open(AUDIO_OWN, AUDIO_BASE);
-        fireEvent.click(wayBack());
-        removeAudio("office.wav");
-        expect(screen.queryByText("office.wav")).not.toBeNull();
-        screen.getByText("Inherited · unsaved");
+        expect([removeButton("mine.wav") !== undefined, uploadButton()]).toEqual([true, null]);
+        const besideTheOrganizations = () => [removeButton("office.wav") !== undefined, uploadButton() !== null];
+        removeAudio("mine.wav");
+        expect(besideTheOrganizations()).toEqual([false, true]);
+        await pressSave();
+        expect(besideTheOrganizations()).toEqual([false, true]);
+    });
+
+    it("saves an audio of its own over an inherited one, and drops it again before that", async () => {
+        const { container } = open({}, AUDIO_BASE);
+        expect(container.querySelector('input[type="file"]')).not.toBeNull();
+        upload(container);
+        await waitFor(() => screen.getByText("new.wav"));
+        removeAudio("new.wav");
+        screen.getByText("office.wav");
+        expect((screen.getByRole("button", { name: "Save General Settings" }) as HTMLButtonElement).disabled).toBe(true);
+        upload(container);
+        await waitFor(() => screen.getByText("new.wav"));
+        await pressSave();
+        expect(save.mock.lastCall![0].unset).toEqual([]);
+        expect(save.mock.lastCall![0].set.map(({ value }) => value)).toEqual(expect.arrayContaining(["up.wav", "new.wav"]));
+        expect([removeButton("new.wav") !== undefined, uploadButton()]).toEqual([true, null]);
     });
 
     it("has nothing to save when a workflow that stores no audio removes one", async () => {
@@ -257,17 +277,15 @@ describe("general settings taken from the organization", () => {
         },
     );
 
-    it("stays on the way back chosen while an upload was in flight", async () => {
+    it("offers no other way back while an upload is in flight, and shows the file once it lands", async () => {
         let land: (response: object) => void = () => {};
         vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { land = resolve as typeof land; }));
         const { container } = open(AUDIO_OWN, AUDIO_BASE);
-        removeAudio("mine.wav");
+        fireEvent.click(wayBack());
         await act(async () => { upload(container); });
-        expect(screen.queryByText("office.wav")).not.toBeNull();
-        removeAudio("office.wav");
+        expect(removeButton("office.wav")).toBeUndefined();
+        expect(screen.queryByRole("button", { name: /use organization default/i })).toBeNull();
         await act(async () => { land({ ok: true }); });
-        expect(screen.queryByText("new.wav")).toBeNull();
-        screen.getByText("office.wav");
-        screen.getByText("Inherited · unsaved");
+        screen.getByText("new.wav");
     });
 });
