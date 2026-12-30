@@ -105,6 +105,8 @@ from api.services.pipecat.service_tuning import (
     coerce_settings,
     llm_document_for_role,
     tuning_for,
+    tuning_for_another_model,
+    warn_tuning_refused,
 )
 from api.services.pipecat.service_tuning import (
     warn_dropped as _warn_dropped,
@@ -1906,7 +1908,38 @@ def _openrouter_llm_settings(
     return build_settings(OpenRouterLLMSettings, base, plan)
 
 
+def _without_a_refused_tuning(build):
+    """Let an LLM start without a tuning that was written for another model.
+
+    ``tuning_of_another`` says which LLM this is, for the log, where the tuning was
+    written for a model other than its own. If the build refuses it, the service is
+    built with what ``tuning_for_another_model`` leaves. A refusal that is not about
+    the tuning is met again there, and raised as it is.
+    """
+
+    @wraps(build)
+    def wrapped(
+        provider, model, *args, tuning=None, tuning_of_another: str | None = None, **kw
+    ):
+        try:
+            return build(provider, model, *args, tuning=tuning, **kw)
+        except HTTPException as exc:
+            if not (tuning and tuning_of_another):
+                raise
+            refusal = exc.detail
+        kept = tuning_for_another_model(tuning)
+        service = build(provider, model, *args, tuning=kept, **kw)
+        # After the build, which runs again when it meets a host not resolved yet.
+        # A configuration carries the enum member, whose f-string is not its value.
+        name = ServiceProviders(provider).value
+        warn_tuning_refused(tuning_of_another, name, model, tuning, kept, refusal)
+        return service
+
+    return wrapped
+
+
 @_report_service_factory_failures(ErrorSource.LLM, provider_argument=0)
+@_without_a_refused_tuning
 def create_llm_service_from_provider(
     provider: str,
     model: str,
@@ -2485,7 +2518,8 @@ def create_llm_service(
     ``spoken_output=False`` marks replies that are read rather than synthesized,
     so markup and JSON in them are kept. ``tuning`` and ``role`` reach the
     primary and every fallback target alike; without a ``role`` the tuning
-    applies as for the conversation.
+    applies as for the conversation. The primary refuses a setting it does not
+    take; a target is built without the tuning instead.
     """
     policy = getattr(user_config, "llm_fallback", None)
     if policy is None:
@@ -2526,6 +2560,7 @@ def create_llm_service(
                 spoken_output=spoken_output,
                 tuning=tuning,
                 role=role,
+                tuning_of_another=f"{role or 'conversation'} fallback",
             )
         routes.append(
             FallbackRoute(condition=rule.condition, service=services[identity])
@@ -2542,6 +2577,7 @@ def _create_single_llm_service(
     spoken_output: bool = True,
     tuning: dict | None = None,
     role: LLMRole | None = None,
+    tuning_of_another: str | None = None,
 ):
     """Create and return appropriate LLM service based on user configuration.
 
@@ -2550,6 +2586,7 @@ def _create_single_llm_service(
         role: Which LLM instance this is. ``llm`` tuning reaches the
             conversation LLM always and the secondary instances only when
             ``service_tuning.scope`` opts them in.
+        tuning_of_another: See ``_without_a_refused_tuning``.
     """
     provider = user_config.llm.provider
     model = user_config.llm.model
@@ -2592,6 +2629,7 @@ def _create_single_llm_service(
         usage_context=usage_context,
         tuning=llm_document_for_role(tuning, role or "conversation"),
         role=role,
+        tuning_of_another=tuning_of_another,
         temperature=getattr(user_config.llm, "temperature", NOT_GIVEN),
         enable_direct_mode=enable_direct_mode,
         **kwargs,

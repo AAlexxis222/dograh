@@ -130,6 +130,32 @@ def tuning_for_another_model(document: dict | None) -> dict[str, Any] | None:
     return {**document, "llm": llm}
 
 
+def warn_tuning_refused(
+    who: str,
+    provider: str,
+    model: str,
+    tuning: dict,
+    kept: dict | None,
+    refusal: dict | str,
+) -> None:
+    """One run-log line for an LLM built without the tuning of another model.
+
+    It names settings and never their values.
+    """
+    refused = refusal["where"] if isinstance(refusal, dict) else refusal
+    before, after = (tuning_for(doc, "llm", provider) for doc in (tuning, kept))
+    left_out = [
+        f"{section}.{name}"
+        for section in ("settings", "options")
+        for name in sorted(getattr(before, section).keys() - getattr(after, section))
+    ]
+    logger.warning(
+        f"service_tuning: the {who} LLM {provider}/{model} refuses the tuning of "
+        f"another model ({refused}) and is built without it; left out: "
+        f"{', '.join(left_out)}"
+    )
+
+
 def tuning_for_final_extraction(document: dict | None) -> dict[str, Any] | None:
     """The part of a visit's document the final extraction builds its LLM with.
 
