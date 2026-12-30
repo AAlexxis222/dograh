@@ -57,8 +57,8 @@ list. The other biasing knobs (Cartesia `keyterm`, ElevenLabs `keyterms`, OpenAI
 
 `_all` is a provider key that applies to every provider of its kind. `llm._all.settings.temperature`
 and `max_tokens` are the two fields every LLM provider declares, so they can be set once for all of
-them; on a `gpt-5` or `gpt-6` reasoning model the cap is translated and the temperature travels only
-with some efforts, see the model-dependent table below. A provider's own key wins over `_all` key by
+them; on OpenAI's reasoning models the cap is translated and the temperature travels only with some
+efforts, or not at all, see the model-dependent table below. A provider's own key wins over `_all` key by
 key. The TTS section has one `_all` key, `ctor.silence_time_s`: setting it makes every TTS service but Camb push that much
 silence after each spoken turn (an aid to transports that cut the tail of a turn short). Unset,
 nothing is pushed, as before.
@@ -100,7 +100,7 @@ the run log naming the knob, the model and the reason:
 | `llm.openai.options.reasoning` and `verbosity` | The model is a `gpt-5` or `gpt-6` reasoning model. On any other model, the chat variants (`gpt-5-chat`, `gpt-5.1-chat-latest`…) included, they are accepted and dropped |
 | `llm.<provider>.settings.temperature` | The model takes one. Above the model's own maximum it is lowered to it (1.0 on AWS Bedrock, and on Claude models through AtlasCloud and OpenRouter), and on a model that takes none, such as `o3-mini`, the newest Claude models or `gemini-3.6-flash`, it is dropped; either way with one warning. The `gpt-5` and `gpt-6` models are the exception, next row |
 | `llm.<openai>.settings.temperature` on a `gpt-5` or `gpt-6` model | The model does not reason (the chat variants), or it runs at an effort that takes one, see [below](#temperature-on-reasoning-models). Here a temperature that cannot be honoured is not dropped, except on the `mini` and `nano` variants named there: the run fails to start with an error naming the model, so remove the temperature or choose another model |
-| `llm.<openai>.settings.max_tokens` | Always, but on a `gpt-5` or `gpt-6` reasoning model it is sent as `max_completion_tokens`, the only completion cap that API accepts |
+| `llm.<openai>.settings.max_tokens` | Always, but on a `gpt-5` or `gpt-6` reasoning model and on the o-series (`o1`, `o3`, `o4`) it is sent as `max_completion_tokens`, the only completion cap that API accepts |
 
 Which models reason is keyed to the model name, not to the provider: it holds on every wire that
 carries OpenAI's models over chat completions (`openai`, `atlascloud`, `openrouter` as

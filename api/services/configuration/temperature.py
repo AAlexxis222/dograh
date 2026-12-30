@@ -15,6 +15,8 @@ TEMPERATURE_DESCRIPTION = (
     "Leave blank to use the provider default."
 )
 
+# The reasoning models named o1, o3 and o4, where a name starts.
+O_SERIES_PATTERN = r"o[134](?:-|$)"
 # The factory's GPT-5 branch sends a reasoning effort and no sampling
 # settings, so temperature is not offered for that family (gpt-5-chat does
 # not reason and keeps it). o-series models
@@ -25,7 +27,9 @@ TEMPERATURE_DESCRIPTION = (
 # agents nobody touched sound.
 # https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.4
 OPENAI_REASONING_RULE = {
-    "pattern": r"(^|/)(gpt-5(?!-chat)|gpt-6-astra|gpt-6\.1-sol|o[134](?:-|$))",
+    "pattern": (
+        rf"(^|/)(gpt-5(?!-chat)|gpt-6-astra|gpt-6\.1-sol|{O_SERIES_PATTERN})"
+    ),
     "supported": False,
 }
 # Azure and OpenRouter are sent no reasoning effort, so the models below run at
@@ -47,7 +51,7 @@ UNSUPPORTED_GPT5_PATTERN = (
     r"gpt-5(?:(?:\.\d+)?-(?:mini|nano|pro))?(?:-\d{4}-\d{2}-\d{2})?$"
 )
 AZURE_REASONING_RULE = {
-    "pattern": rf"^({UNSUPPORTED_GPT5_PATTERN}|o[134](?:-|$))",
+    "pattern": rf"^({UNSUPPORTED_GPT5_PATTERN}|{O_SERIES_PATTERN})",
     "supported": False,
 }
 # Claude's documented range is 0..1; post-4.6 models no longer support sampling.
@@ -125,7 +129,7 @@ TEMPERATURE_POLICIES = {
         # OpenRouter forwards explicit sampling settings to the selected model.
         "model_constraints": [
             AZURE_REASONING_RULE
-            | {"pattern": rf"^openai/({UNSUPPORTED_GPT5_PATTERN}|o[134](?:-|$))"},
+            | {"pattern": rf"^openai/({UNSUPPORTED_GPT5_PATTERN}|{O_SERIES_PATTERN})"},
             DEFAULT_EFFORT_RULE,
             *CLAUDE_RULES,
             *GEMINI_RULES,
