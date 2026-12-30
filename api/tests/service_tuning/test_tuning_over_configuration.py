@@ -5,6 +5,7 @@ value replaces it. Ranges come from ``service_tuning_bounds.py``, applied when
 the run's configuration is resolved; a base value is never clamped by them.
 """
 
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -159,6 +160,36 @@ async def test_elevenlabs_tts_speed():
     assert await speed(None) == 0.9
     assert await speed(_resolved(path, 1.1)) == 1.1
     assert await speed(_resolved(path, 5)) == 1.2
+
+
+_CARTESIA_CONFIGURED = {"speed": 1.2, "volume": 0.8}
+
+
+@pytest.mark.parametrize(
+    "configured,tuned,sent",
+    [
+        (_CARTESIA_CONFIGURED, {"speed": 0.9}, {"speed": 0.9, "volume": 0.8}),
+        (_CARTESIA_CONFIGURED, {"volume": 1.5}, {"speed": 1.2, "volume": 1.5}),
+        (
+            _CARTESIA_CONFIGURED,
+            {"emotion": "calm"},
+            {"speed": 1.2, "volume": 0.8, "emotion": "calm"},
+        ),
+        # A null inside unsets that value; one in place of the object, all of them.
+        (_CARTESIA_CONFIGURED, {"volume": None}, {"speed": 1.2}),
+        (_CARTESIA_CONFIGURED, {"speed": None, "volume": None}, None),
+        (_CARTESIA_CONFIGURED, None, None),
+        (_CARTESIA_CONFIGURED, {}, _CARTESIA_CONFIGURED),
+        ({}, {"speed": 0.9}, {"speed": 0.9}),
+    ],
+)
+def test_cartesia_generation_config(configured, tuned, sent):
+    service = create_tts_service(
+        user_config_tts("cartesia", model="sonic-3.6", **configured),
+        audio_config(),
+        tuning=_resolved("tts.cartesia.generation_config", tuned),
+    )
+    assert json.loads(service._build_msg()).get("generation_config") == sent
 
 
 def test_minimax_tts_volume():
