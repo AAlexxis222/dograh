@@ -37,7 +37,7 @@ from api.services.configuration.run_model_configuration import (
 )
 from api.services.gen_ai.json_parser import parse_llm_json
 from api.services.pipecat.extraction_llm import close_llm
-from api.services.pipecat.openai_efforts import row_for
+from api.services.pipecat.openai_llm import output_cap_name
 from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
 from api.services.pipecat.pipeline_worker import DograhPipelineWorker
 from api.services.pipecat.service_factory import create_llm_service
@@ -77,14 +77,9 @@ def _sample_settings(
         isinstance(cap, int) for cap in built
     ):
         return settings
-    completion_cap = isinstance(llm, DograhOpenAIResponsesLLMService) or (
-        row_for(model).chat_cap_translated
-    )
-    setattr(
-        settings,
-        "max_completion_tokens" if completion_cap else "max_tokens",
-        REPLAY_OUTPUT_CAP,
-    )
+    responses = isinstance(llm, DograhOpenAIResponsesLLMService)
+    api = "responses" if responses else "chat_completions"
+    setattr(settings, output_cap_name(model, api), REPLAY_OUTPUT_CAP)
     return settings
 
 

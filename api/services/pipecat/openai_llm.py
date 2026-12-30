@@ -154,6 +154,13 @@ def _refuse_temperature(model: str, api: str) -> None:
     )
 
 
+def output_cap_name(model: str, api: str) -> str:
+    """The setting that carries the output cap ``model`` takes over ``api``."""
+    if api == "responses" or row_for(model).chat_cap_translated:
+        return "max_completion_tokens"
+    return "max_tokens"
+
+
 def _translate(
     plan: TuningPlan, model: str, api: str, effort: str | None
 ) -> TuningPlan:
@@ -172,10 +179,11 @@ def _translate(
     An explicitly tuned ``max_completion_tokens`` wins over a translated
     ``max_tokens``. Returns a copy; the plan is never mutated.
     """
+    cap_name = output_cap_name(model, api)
     if api == "responses":
         _reject_unread_on_responses(plan)
         _reject_top_p_on_responses(plan, model, effort)
-    elif not row_for(model).chat_cap_translated:
+    elif cap_name == "max_tokens":
         return plan
     if not {"temperature", "max_tokens"} & set(plan.settings):
         return plan
@@ -185,7 +193,7 @@ def _translate(
         name: value for name, value in plan.settings.items() if name != "max_tokens"
     }
     if "max_tokens" in plan.settings:
-        settings.setdefault("max_completion_tokens", plan.settings["max_tokens"])
+        settings.setdefault(cap_name, plan.settings["max_tokens"])
     return replace(plan, settings=settings)
 
 
