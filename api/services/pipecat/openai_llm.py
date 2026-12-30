@@ -21,7 +21,6 @@ from loguru import logger
 
 from api.errors.knob_refusal import KnobRefusal, http_refusals
 from api.services.configuration.registry import ServiceProviders
-from api.services.configuration.temperature import O_SERIES_PATTERN
 from api.services.pipecat import service_tuning_specs
 from api.services.pipecat.openai_efforts import (
     chat_wire_effort,
@@ -160,11 +159,12 @@ def output_cap_name(model: str, api: str) -> str:
     """The setting that carries the output cap ``model`` takes over ``api``.
 
     The o-series is not in the matrix, and it takes the cap only under the new name.
+    Its names count inside a longer one too: a fine-tune, a deployment or a variant.
     """
     if (
         api == "responses"
         or row_for(model).chat_cap_translated
-        or re.search(rf"(^|/){O_SERIES_PATTERN}", model)
+        or re.search(r"(^|[/:-])o[134]([-:]|$)", model)
     ):
         return "max_completion_tokens"
     return "max_tokens"
