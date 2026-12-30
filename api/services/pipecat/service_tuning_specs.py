@@ -1363,13 +1363,14 @@ def _has_opinion(member: Any, value: Any) -> bool:
 
 
 def _scalar_shape_error(model: Any, value: Any, path: str) -> str | None:
-    """A boolean or a text on a numeric field, or a text outside a closed set."""
+    """A boolean on a numeric field, or a text outside a closed set.
+
+    A number written as text passes: the provider's model reads it, and stored
+    documents, which this check sees too, may carry one.
+    """
     if typing.get_origin(model) is Literal and isinstance(value, str):
         return _one_of(path, value, frozenset(typing.get_args(model)))
-    # A ``Decimal`` field is one that also takes its number as text.
-    if (isinstance(value, bool) and model in (int, float, Decimal)) or (
-        isinstance(value, str) and model in (int, float)
-    ):
+    if isinstance(value, bool) and model in (int, float, Decimal):
         return f"{path}: wrong type"
     return None
 
@@ -1379,8 +1380,8 @@ def _model_shape_errors(model: Any, value: Any, path: str) -> list[str]:
 
     Neither is something the model's own validation reports: unknown keys
     are ignored unless ``extra="forbid"``, and lax mode coerces ``true`` to
-    ``1.0`` and ``"9"`` to ``9.0`` on a float field — the same hole
-    ``_scalar_verdict`` closes for top-level settings. The ranges skip both.
+    ``1.0`` on a float field — the same hole
+    ``_scalar_verdict`` closes for top-level settings.
     """
     origin = typing.get_origin(model)
     if origin is list:

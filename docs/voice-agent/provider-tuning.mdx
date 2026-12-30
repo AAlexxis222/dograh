@@ -78,10 +78,10 @@ A setting whose value is an object, Cartesia `generation_config`, Gladia `pre_pr
 Google `thinking` and `safety_settings`, OpenRouter `provider`, Gemini Live `thinking`, `proactivity` and
 `context_window_compression`, is checked against the provider's own model at save time too: a
 misspelt key inside it, at any depth, and a scalar the model rejects are each a `422` naming the
-path, instead of a key silently dropped or a run that fails to start. So is a number written as a
-string, except the prices of OpenRouter's `max_price`, which its own reference writes that way, and in
-OpenRouter `provider` a `data_collection` other than `allow` and `deny` or a `sort` other than
-`price`, `throughput` and `latency`.
+path, instead of a key silently dropped or a run that fails to start. So is, in OpenRouter `provider`,
+a `data_collection` other than `allow` and `deny` or a `sort` other than `price`, `throughput` and
+`latency`. Inside these objects a number may also be written as a string, `"1.2"`; the
+[ranges](#ranges) of Cartesia's `speed` and `volume` apply to it all the same.
 
 The save cannot see which model the run will use, though, so a handful of knobs are
 **model-dependent**: they are accepted and then applied only if the selected model is one that uses

@@ -141,6 +141,15 @@ SERVICE_TUNING_NUMERIC_BOUNDS: tuple[tuple[tuple[str, ...], float, float], ...] 
 )
 
 
+# Bounds on a value inside an object. The factory builds the provider's model from
+# it, which reads a number written as text, so the clamp has to read it too.
+NUMBER_MAY_BE_TEXT: frozenset[tuple[str, ...]] = frozenset(
+    path
+    for path, _, _ in SERVICE_TUNING_NUMERIC_BOUNDS
+    if len(path) > len(("service_tuning", "kind", "provider", "settings", "name"))
+)
+
+
 def _is_number(value: Any) -> bool:
     """``isinstance(True, int)`` is True, so a bool would compare as 1/0 and
     produce a nonsense warning ("True lowered to eot_threshold 0.7"). Same
