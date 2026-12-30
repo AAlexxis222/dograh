@@ -71,11 +71,11 @@ fi
 # Install dograh API requirements first so pipecat's extras win on any
 # shared transitive dependencies (matches api/Dockerfile and CI workflow).
 echo "Installing dograh API requirements..."
-uv pip install -r api/requirements.txt
+uv pip install -c api/requirements.lock -r api/requirements.txt
 
 if [ "$DEV_MODE" -eq 1 ]; then
     echo "Installing dograh API dev requirements..."
-    uv pip install -r api/requirements.dev.txt
+    uv pip install -c api/requirements.lock -r api/requirements.dev.txt
 fi
 
 # Install pipecat in editable mode with all extras
@@ -87,6 +87,6 @@ if [ "$DEV_MODE" -eq 1 ]; then
     # override pipecat's protobuf version constraint.
     pipecat_install_args+=(--group pipecat/pyproject.toml:dev)
 fi
-uv pip install "${pipecat_install_args[@]}"
+uv pip install -c api/requirements.lock "${pipecat_install_args[@]}"
 
 echo "Setup complete! Requirements are installed."

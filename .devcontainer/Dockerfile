@@ -33,23 +33,19 @@ ENV VIRTUAL_ENV=/workspaces/dograh/venv \
     PATH=/workspaces/dograh/venv/bin:$PATH
 RUN mkdir -p /workspaces/dograh && python3.13 -m venv "$VIRTUAL_ENV"
 
-# Layer 1: API deps. Cache invalidates only when these two files change.
+# Layer 1: API deps. Cache invalidates only when these three files change.
 RUN --mount=type=bind,source=api/requirements.txt,target=/tmp/req.txt \
     --mount=type=bind,source=api/requirements.dev.txt,target=/tmp/req.dev.txt \
+    --mount=type=bind,source=api/requirements.lock,target=/tmp/req.lock \
     --mount=type=cache,target=/root/.cache/uv \
-    uv pip install -r /tmp/req.txt -r /tmp/req.dev.txt
+    uv pip install -c /tmp/req.lock -r /tmp/req.txt -r /tmp/req.dev.txt
 
-# Layer 2: pipecat deps. Cache invalidates when pipecat source changes.
-# After installing pipecat, swap opencv-python (pulled by pipecat[webrtc]) for
-# opencv-python-headless (mirrored from api/Dockerfile). The non-headless build
-# links against X11/Qt (libxcb*); without those shared libs in the image,
-# `import cv2` fails at runtime.
+# Layer 2: pipecat deps. Cache invalidates when pipecat source or the lock changes.
 RUN --mount=type=bind,source=pipecat,target=/tmp/pipecat,rw \
+    --mount=type=bind,source=api/requirements.lock,target=/tmp/req.lock \
     --mount=type=cache,target=/root/.cache/uv \
-    uv pip install '/tmp/pipecat[cartesia,deepgram,openai,elevenlabs,groq,google,azure,sarvam,soundfile,silero,webrtc,speechmatics,openrouter,camb,mcp,inworld,smallest]' \
- && uv pip install --group /tmp/pipecat/pyproject.toml:dev \
- && uv pip uninstall opencv-python \
- && uv pip install opencv-python-headless
+    uv pip install -c /tmp/req.lock '/tmp/pipecat[cartesia,deepgram,openai,elevenlabs,groq,google,azure,sarvam,soundfile,silero,webrtc,speechmatics,openrouter,camb,mcp,inworld,smallest]' \
+ && uv pip install -c /tmp/req.lock --group /tmp/pipecat/pyproject.toml:dev
 
 
 # =============================================================================
