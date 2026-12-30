@@ -425,6 +425,7 @@ _RESPONSES = {"llm": {"openai": {"options": {"api": "responses"}}}}
         ("openai", "gpt-5.4", None, {"max_completion_tokens": 2048}),
         ("openai", "o3-mini", None, {"max_completion_tokens": 2048}),
         ("openrouter", "openai/o4-mini", None, {"max_completion_tokens": 2048}),
+        ("openai", "ft:o4-mini:org::id", None, {"max_completion_tokens": 2048}),
         ("openai", "gpt-5.4", _RESPONSES, {"max_output_tokens": 2048}),
         ("openai", "gpt-4.1", _RESPONSES, {"max_output_tokens": 2048}),
         # A tuned cap is the one a call would run with.

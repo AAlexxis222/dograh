@@ -170,6 +170,11 @@ def _tuned_payload(provider, model, **settings):
         ("openrouter", "openai/o4-mini"),
         ("azure", "o3"),
         ("dograh", "o1-mini"),
+        # A fine-tune, a deployment named after the model and a variant.
+        ("openai", "ft:o4-mini-2025-04-16:org::id"),
+        ("azure", "prod-o3-mini"),
+        ("azure", "prod-o3"),
+        ("openrouter", "openai/o3:online"),
     ],
 )
 def test_an_o_series_model_takes_the_cap_as_max_completion_tokens(provider, model):
@@ -185,7 +190,11 @@ def test_an_o_series_model_takes_the_cap_as_max_completion_tokens(provider, mode
 
 
 @pytest.mark.parametrize(
-    "model", ["gpt-4o", "gpt-oss-120b", "o2-mini", "o30", "foo3-mini", "grok-3-mini"]
+    "model",
+    [
+        *("gpt-4o", "gpt-4o-mini", "chatgpt-4o-latest", "ft:gpt-4o-mini:org::id"),
+        *("gpt-oss-120b", "o2-mini", "o30", "foo1-x", "foo3-mini", "grok-3-mini"),
+    ],
 )
 def test_any_other_unlisted_model_keeps_the_cap_as_max_tokens(model):
     payload = _tuned_payload("openai", model, max_tokens=400)
