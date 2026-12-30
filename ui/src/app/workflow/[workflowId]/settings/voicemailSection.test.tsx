@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -156,12 +156,28 @@ it("saves another provider with the key typed for it", async () => {
     expect(stored()).toEqual({ provider: "groq", api_key: typed });
 });
 
+const LEAVE_MESSAGE = { enabled: true, voicemail_action: "leave_message" };
+const WRITTEN = { text: "Call us", recording_id: null, recording_pk: null };
+
+it.each([
+    ["Voicemail message", "voicemail_message", { recording_pk: 3 }],
+    ["Voicemail message", "voicemail_message", { recording_id: "rec-3" }],
+    ["Screening message", "screening_message", { recording_pk: 3 }],
+    ["Screening message", "screening_message", { recording_id: "rec-3" }],
+])("replaces the organization's recorded %s (%s) with a written one", async (label, leaf, recording) => {
+    open({ ...LEAVE_MESSAGE, voicemail_message: { text: "Bye" }, [leaf]: recording });
+    expect(saveButton().disabled).toBe(true);
+    const format = () => within(screen.getByRole("group", { name: label })).getByLabelText("Message format") as HTMLSelectElement;
+    expect(format().value).toBe("audio");
+    fireEvent.change(format(), { target: { value: "text" } });
+    type(label, "Call us");
+    await pressSave();
+    expect(stored()).toEqual({ [leaf]: WRITTEN });
+    expect([format().value, value(label)]).toEqual(["text", "Call us"]);
+});
+
 it("shows the organization's recorded message after going back from a written one", () => {
-    const message = { enabled: true, voicemail_action: "leave_message" };
-    open(
-        { ...message, voicemail_message: { recording_pk: 3 } },
-        { voicemail_message: { text: "Call us", recording_id: null, recording_pk: null } },
-    );
+    open({ ...LEAVE_MESSAGE, voicemail_message: { recording_pk: 3 } }, { voicemail_message: WRITTEN });
     const format = () => (screen.getAllByLabelText("Message format")[0] as HTMLSelectElement).value;
     expect(format()).toBe("text");
     fireEvent.click(wayBack()!);
