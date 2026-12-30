@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
+from loguru import logger
 from openai import NOT_GIVEN, OpenAIError
 
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
@@ -212,3 +213,128 @@ async def test_a_cold_fallback_host_does_not_build_the_primary_twice(
     )
     assert isinstance(llm, FallbackLLMProcessor)
     assert build.call_count == 2  # the primary and its target, once each
+
+
+@pytest.fixture
+def warnings():
+    records = []
+    sink = logger.add(lambda m: records.append(m.record["message"]), level="WARNING")
+    yield records
+    logger.remove(sink)
+
+
+@pytest.fixture
+def public_hosts(enforced, monkeypatch):
+    monkeypatch.setattr(
+        "socket.getaddrinfo",
+        lambda host, port, *a, **k: [
+            (socket.AF_INET, 1, 6, "", ("93.184.216.34", port))
+        ],
+    )
+
+
+def _built_or_refusal(*args, **kwargs):
+    try:
+        return create_llm_service(*args, **kwargs)
+    except HTTPException as refusal:
+        return refusal.detail
+
+
+_ZDR = {"provider": {"zdr": True}}
+_TEMPERATURE = {"llm": {"openai": {"settings": {"temperature": 0.4}}}}
+
+
+@pytest.mark.parametrize(
+    "provider, model, target_model, section, refused, left_out",
+    [
+        (
+            "openai",
+            "gpt-4.1",
+            "gpt-5-mini",
+            {"settings": {"temperature": 0.4, "seed": 7}},
+            "temperature",
+            "settings.seed, settings.temperature",
+        ),
+        (
+            "openai",
+            "gpt-5.4",
+            "gpt-5-mini",
+            {"options": {"api": "responses", "reasoning": {"effort": "xhigh"}}},
+            "llm.openai.options.reasoning.effort",
+            "options.api, options.reasoning",
+        ),
+        (
+            "openrouter",
+            "openai/gpt-4.1",
+            "openai/gpt-5-mini",
+            {"settings": {"temperature": 0.4, **_ZDR}},
+            "temperature",
+            "settings.temperature",
+        ),
+    ],
+    ids=["temperature", "api", "openrouter"],
+)
+def test_a_fallback_that_refuses_the_tuning_is_built_without_it(
+    warnings, provider, model, target_model, section, refused, left_out
+):
+    connection = {"provider": provider, "api_key": secrets.token_hex(8)}
+    target = {**connection, "model": target_model}
+    llm = _built_or_refusal(
+        _with_fallback({**connection, "model": model}, target),
+        tuning={"llm": {provider: section}},
+        role="conversation",
+    )
+    assert isinstance(llm, FallbackLLMProcessor), llm
+    untuned = create_llm_service(
+        EffectiveAIModelConfiguration.model_validate({"llm": target})
+    )
+    # OpenRouter's preferences say where a request may go, so they stay.
+    routing = {"extra_body": _ZDR} if provider == "openrouter" else {}
+    assert chat_payload(llm._services[1]) == {**chat_payload(untuned), **routing}
+    (warning,) = warnings
+    assert f"conversation fallback LLM {provider}/{target_model}" in warning
+    assert refused in warning
+    assert warning.endswith(f"left out: {left_out}")
+    # Names only: a tuned value may be the client's own.
+    assert "0.4" not in warning and "xhigh" not in warning
+
+
+async def test_a_cold_host_and_a_refused_tuning_build_with_one_warning(
+    public_hosts, warnings
+):
+    llm = await build_resolving_service_hosts(
+        _built_or_refusal,
+        _with_fallback(
+            _openai(base_url="https://primary.example.com/v1"),
+            _openai(model="gpt-5-mini", base_url="https://backup.example.com/v1"),
+        ),
+        tuning=_TEMPERATURE,
+    )
+    assert isinstance(llm, FallbackLLMProcessor), llm
+    assert len(warnings) == 1
+
+
+def test_the_primary_still_refuses_its_own_tuning_by_name():
+    refusal = _built_or_refusal(
+        _with_fallback(_openai(model="gpt-5-mini"), _openai()), tuning=_TEMPERATURE
+    )
+    assert "temperature is not accepted by gpt-5-mini" in str(refusal)
+
+
+@pytest.mark.parametrize(
+    "broken, named",
+    [
+        ({"api_key": ""}, "llm.openai.api_key"),
+        ({"base_url": "http://127.0.0.1:8000/v1"}, "base_url"),
+    ],
+    ids=["key", "url"],
+)
+def test_a_fallback_refused_for_its_connection_is_not_blamed_on_the_tuning(
+    public_hosts, warnings, broken, named
+):
+    config = _with_fallback(_openai(), _openai(model="gpt-5-mini"))
+    rule = config.llm_fallback.rules[0]
+    rule.target = rule.target.model_copy(update=broken)
+    refusal = _built_or_refusal(config, tuning=_TEMPERATURE)
+    assert named in str(refusal)
+    assert not [w for w in warnings if "left out" in w]
