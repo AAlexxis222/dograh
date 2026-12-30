@@ -1,7 +1,7 @@
 "use client";
 
 import { format } from "date-fns";
-import { BookA, Brain, CalendarIcon, Clipboard, Download, ExternalLink, FileDown, Fingerprint, Loader2, Pause, PhoneOff, Play, Plus, Rocket, Settings, Trash2Icon, Upload, Variable, X } from "lucide-react";
+import { BookA, Brain, CalendarIcon, Clipboard, Download, ExternalLink, FileDown, Fingerprint, Pause, PhoneOff, Play, Plus, Rocket, Settings, Trash2Icon, Variable, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -28,10 +28,11 @@ import { useAudioPlayback } from "@/hooks/useAudioPlayback";
 import { saveErrorMessage } from "@/lib/apiError";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import logger from "@/lib/logger";
+import { cn } from "@/lib/utils";
 import {
     type ConfigurationPatch,
-    hasPath,
     isPatchEmpty,
+    type LeafPath,
     sectionKey,
 } from "@/lib/workflowConfigurationLeaves";
 import {
@@ -39,7 +40,6 @@ import {
     type CallDispositionOption,
     coerceTurnStartStrategy,
     DEFAULT_TURN_START_MIN_WORDS,
-    DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION,
     type ExternalPBXFieldMapping,
     TURN_START_STRATEGY_OPTIONS,
     type TurnStartStrategy,
@@ -48,9 +48,11 @@ import {
     type WorkflowConfigurationState,
 } from "@/types/workflow-configurations";
 
-import { AnswerSupervisorFields, isVoicemailMessageMissing, readAnswerSupervisorSettings } from "../components/AnswerSupervisorFields";
+import { AnswerSupervisorFields, isVoicemailMessageMissing } from "../components/AnswerSupervisorFields";
 import { EmbedDialog } from "../components/EmbedDialog";
 import type { useWorkflowState } from "../hooks/useWorkflowState";
+import { AmbientAudioUpload } from "./components/AmbientAudioUpload";
+import { CardTitleWithBadge, LabelWithBadge, SwitchWithBadge } from "./components/BadgedControls";
 import {
     CallDispositionEditor,
     type CallDispositionRow,
@@ -58,9 +60,12 @@ import {
     normalizeCallDispositions,
     validateCallDispositionRows,
 } from "./components/CallDispositionEditor";
-import { EmptyNameError, GENERAL_LEAVES, generalPatch, hasGeneralEdits, isUserTurnStopTimeoutValid, UnsavedChangesHint, useAgentName, UserTurnStopTimeoutField } from "./components/generalEdits";
+import { audioName, EmptyNameError, formatCallDispositionsBase, GENERAL_LEAVES, generalPatch, hasGeneralEdits, isUserTurnStopTimeoutValid, UnsavedChangesHint, useAgentName, UserTurnStopTimeoutField } from "./components/generalEdits";
+import { formatBaseValue, InheritedBadge } from "./components/InheritedBadge";
 import { PromptCachingSection } from "./components/PromptCachingSection";
-import { classifierPromptToStore, VOICEMAIL_ROOT, voicemailPatch } from "./components/voicemailLeaves";
+import { useGeneralRevert } from "./components/useGeneralRevert";
+import { useVoicemailForm, VOICEMAIL_PATH } from "./components/useVoicemailForm";
+import { VOICEMAIL_ROOT } from "./components/voicemailLeaves";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -80,6 +85,8 @@ const NAV_ITEMS = [
     { id: "report", label: "Report", icon: FileDown },
     { id: "identity", label: "Agent UUID", icon: Fingerprint },
 ];
+
+export const SECTION_IDS = NAV_ITEMS.map(({ id }) => id);
 
 // ---------------------------------------------------------------------------
 // Section: Report
@@ -265,9 +272,7 @@ function GeneralSection({
     );
     const [maxCallDuration, setMaxCallDuration] = useState(effective.max_call_duration);
     const [maxUserIdleTimeout, setMaxUserIdleTimeout] = useState(effective.max_user_idle_timeout);
-    const [userTurnStopTimeout, setUserTurnStopTimeout] = useState<number | undefined>(
-        effective.user_turn_stop_timeout as number | undefined,
-    );
+    const [userTurnStopTimeout, setUserTurnStopTimeout] = useState(effective.user_turn_stop_timeout);
     const [smartTurnStopSecs, setSmartTurnStopSecs] = useState(effective.smart_turn_stop_secs);
     const [turnStartStrategy, setTurnStartStrategy] = useState<TurnStartStrategy>(
         coerceTurnStartStrategy(effective.turn_start_strategy),
@@ -296,6 +301,11 @@ function GeneralSection({
     const [externalPbxLeadHeaders, setExternalPbxLeadHeaders] = useState<string[]>(
         effective.external_pbx_lead_headers,
     );
+    const { reverted, edit, badgeOf, revertAudio, hasOwnAudio, beginAudioUpload } = useGeneralRevert(configuration, {
+        setAmbientNoiseConfig, setMaxCallDuration, setMaxUserIdleTimeout, setUserTurnStopTimeout,
+        setSmartTurnStopSecs, setTurnStartStrategy, setTurnStartMinWords, setTurnStopStrategy,
+        setContextCompactionEnabled, setTtsCacheEnabled, setCallDispositionRows, setIncludeTranscriptEndTimestamps,
+    });
     const [isSaving, setIsSaving] = useState(false);
     const [isUploadingAudio, setIsUploadingAudio] = useState(false);
     const [audioUploadError, setAudioUploadError] = useState<string | null>(null);
@@ -344,7 +354,9 @@ function GeneralSection({
         transcriptEndTimestamps: includeTranscriptEndTimestamps,
         externalPbxFieldMappings,
         externalPbxLeadHeaders: externalPbxLeadHeaders.map((field) => field.trim()),
-    });
+    }, reverted);
+    const badge = badgeOf(patch);
+    const ownAudio = Boolean(ambientNoiseConfig.storage_key) && hasOwnAudio(patch);
     const isDirty = hasGeneralEdits(patch, editedName);
 
     useUnsavedChanges("general", isDirty);
@@ -355,6 +367,7 @@ function GeneralSection({
             return;
         }
 
+        const showUploadedAudio = beginAudioUpload();
         setIsUploadingAudio(true);
         setAudioUploadError(null);
 
@@ -386,34 +399,17 @@ function GeneralSection({
             }
 
             // 3. Update config with storage reference
-            setAmbientNoiseConfig((prev) => ({
-                ...prev,
+            showUploadedAudio({
                 storage_key: data.storage_key,
                 storage_backend: data.storage_backend,
                 original_filename: file.name,
-            }));
+            });
         } catch (err) {
             setAudioUploadError(err instanceof Error ? err.message : "Upload failed");
         } finally {
             setIsUploadingAudio(false);
             if (ambientFileInputRef.current) ambientFileInputRef.current.value = "";
         }
-    };
-
-    // Removing an audio the workflow does not store cannot unset anything: the
-    // organization's audio keeps playing, so the control shows it again instead
-    // of an empty state that contradicts what the agent does.
-    const handleRemoveCustomAudio = () => {
-        const baseAmbient = hasPath(configuration.own, GENERAL_LEAVES.ambientStorageKey)
-            ? undefined
-            : base.ambient_noise_configuration;
-        setAmbientNoiseConfig((prev) => ({
-            enabled: prev.enabled,
-            volume: prev.volume,
-            storage_key: baseAmbient?.storage_key,
-            storage_backend: baseAmbient?.storage_backend,
-            original_filename: baseAmbient?.original_filename,
-        }));
     };
 
     const handleSave = async () => {
@@ -473,20 +469,17 @@ function GeneralSection({
                             Add background ambient noise to make the conversation sound more natural.
                         </p>
                     </div>
-                    <div className="flex items-center justify-between">
-                        <Label htmlFor="ambient-noise-enabled" className="text-sm">Use Ambient Noise</Label>
-                        <Switch
-                            id="ambient-noise-enabled"
-                            checked={ambientNoiseConfig.enabled}
-                            onCheckedChange={(checked) =>
-                                setAmbientNoiseConfig((prev) => ({ ...prev, enabled: checked }))
-                            }
-                        />
-                    </div>
+                    <SwitchWithBadge
+                        id="ambient-noise-enabled"
+                        label="Use Ambient Noise"
+                        badge={badge("ambientEnabled")}
+                        checked={ambientNoiseConfig.enabled}
+                        onCheckedChange={(checked) => edit("ambientEnabled", setAmbientNoiseConfig)((prev) => ({ ...prev, enabled: checked }))}
+                    />
                     {ambientNoiseConfig.enabled && (
                         <div className="space-y-4">
                             <div className="space-y-2">
-                                <Label htmlFor="ambient-volume" className="text-xs">Volume</Label>
+                                <LabelWithBadge htmlFor="ambient-volume" badge={badge("ambientVolume")}>Volume</LabelWithBadge>
                                 <Input
                                     id="ambient-volume"
                                     type="number"
@@ -496,22 +489,22 @@ function GeneralSection({
                                     value={ambientNoiseConfig.volume}
                                     onChange={(e) => {
                                         const value = parseFloat(e.target.value);
-                                        if (!isNaN(value)) setAmbientNoiseConfig((prev) => ({ ...prev, volume: value }));
+                                        if (!isNaN(value)) edit("ambientVolume", setAmbientNoiseConfig)((prev) => ({ ...prev, volume: value }));
                                     }}
                                 />
                             </div>
 
                             {/* Custom Audio File */}
                             <div className="space-y-2">
-                                <Label className="text-xs">Custom Audio File</Label>
+                                <LabelWithBadge badge={badge("ambientStorageKey", () => formatBaseValue(audioName(base.ambient_noise_configuration)))}>Custom Audio File</LabelWithBadge>
                                 <p className="text-xs text-muted-foreground">
                                     Upload your own audio file or use the default office ambience.
                                 </p>
 
-                                {ambientNoiseConfig.storage_key ? (
+                                {ambientNoiseConfig.storage_key && (
                                     <div className="flex items-center gap-2 rounded-md border p-2 bg-muted/10">
                                         <code className="text-xs bg-muted px-1.5 py-0.5 rounded font-mono truncate flex-1">
-                                            {ambientNoiseConfig.original_filename || "Custom audio"}
+                                            {audioName(ambientNoiseConfig)}
                                         </code>
                                         <Button
                                             type="button"
@@ -536,44 +529,17 @@ function GeneralSection({
                                                 <Play className="w-3.5 h-3.5" />
                                             )}
                                         </Button>
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant="ghost"
-                                            className="h-6 w-6 p-0 shrink-0"
-                                            onClick={handleRemoveCustomAudio}
-                                        >
-                                            <X className="w-3.5 h-3.5" />
-                                        </Button>
+                                        {ownAudio && (
+                                            <Button type="button" size="sm" variant="ghost" className="h-6 w-6 p-0 shrink-0" onClick={revertAudio}>
+                                                <X className="w-3.5 h-3.5" />
+                                            </Button>
+                                        )}
                                     </div>
-                                ) : (
-                                    <div>
-                                        <input
-                                            ref={ambientFileInputRef}
-                                            type="file"
-                                            accept="audio/*"
-                                            onChange={(e) => {
-                                                const file = e.target.files?.[0];
-                                                if (file) handleAmbientFileUpload(file);
-                                            }}
-                                            className="hidden"
-                                        />
-                                        <Button
-                                            type="button"
-                                            variant="outline"
-                                            size="sm"
-                                            className="text-sm font-normal"
-                                            onClick={() => ambientFileInputRef.current?.click()}
-                                            disabled={isUploadingAudio}
-                                        >
-                                            {isUploadingAudio ? (
-                                                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                                            ) : (
-                                                <Upload className="w-4 h-4 mr-2" />
-                                            )}
-                                            {isUploadingAudio ? "Uploading..." : "Upload audio file (max 10MB)"}
-                                        </Button>
-                                    </div>
+                                )}
+
+                                {/* Also beside the organization's audio: a file of the workflow's own can take its place. */}
+                                {!ownAudio && (
+                                    <AmbientAudioUpload inputRef={ambientFileInputRef} isUploading={isUploadingAudio} onFile={handleAmbientFileUpload} />
                                 )}
 
                                 {audioUploadError && (
@@ -601,10 +567,10 @@ function GeneralSection({
                         </p>
                     </div>
                     <div className="space-y-2">
-                        <Label htmlFor="turn_stop_strategy" className="text-xs">Detection Strategy</Label>
+                        <LabelWithBadge htmlFor="turn_stop_strategy" badge={badge("turnStopStrategy")}>Detection Strategy</LabelWithBadge>
                         <Select
                             value={turnStopStrategy}
-                            onValueChange={(value: TurnStopStrategy) => setTurnStopStrategy(value)}
+                            onValueChange={edit<TurnStopStrategy>("turnStopStrategy", setTurnStopStrategy)}
                         >
                             <SelectTrigger id="turn_stop_strategy">
                                 <SelectValue placeholder="Select strategy" />
@@ -622,9 +588,7 @@ function GeneralSection({
                     </div>
                     {turnStopStrategy === "turn_analyzer" && (
                         <div className="space-y-2">
-                            <Label htmlFor="smart_turn_stop_secs" className="text-xs">
-                                Incomplete Turn Timeout (seconds)
-                            </Label>
+                            <LabelWithBadge htmlFor="smart_turn_stop_secs" badge={badge("smartTurnStopSecs")}>Incomplete Turn Timeout (seconds)</LabelWithBadge>
                             <Input
                                 id="smart_turn_stop_secs"
                                 type="number"
@@ -634,7 +598,7 @@ function GeneralSection({
                                 value={smartTurnStopSecs}
                                 onChange={(e) => {
                                     const value = parseFloat(e.target.value);
-                                    if (!isNaN(value) && value >= 0.5) setSmartTurnStopSecs(value);
+                                    if (!isNaN(value) && value >= 0.5) edit("smartTurnStopSecs", setSmartTurnStopSecs)(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">
@@ -655,10 +619,10 @@ function GeneralSection({
                         </p>
                     </div>
                     <div className="space-y-2">
-                        <Label htmlFor="turn_start_strategy" className="text-xs">Interruption Strategy</Label>
+                        <LabelWithBadge htmlFor="turn_start_strategy" badge={badge("turnStartStrategy")}>Interruption Strategy</LabelWithBadge>
                         <Select
                             value={turnStartStrategy}
-                            onValueChange={(value: TurnStartStrategy) => setTurnStartStrategy(value)}
+                            onValueChange={edit<TurnStartStrategy>("turnStartStrategy", setTurnStartStrategy)}
                         >
                             <SelectTrigger id="turn_start_strategy">
                                 <SelectValue placeholder="Select strategy" />
@@ -677,9 +641,7 @@ function GeneralSection({
                     </div>
                     {turnStartStrategy === "min_words" && (
                         <div className="space-y-2">
-                            <Label htmlFor="turn_start_min_words" className="text-xs">
-                                Minimum Words Before Interruption
-                            </Label>
+                            <LabelWithBadge htmlFor="turn_start_min_words" badge={badge("turnStartMinWords")}>Minimum Words Before Interruption</LabelWithBadge>
                             <Input
                                 id="turn_start_min_words"
                                 type="number"
@@ -689,7 +651,7 @@ function GeneralSection({
                                 value={turnStartMinWords}
                                 onChange={(e) => {
                                     const value = parseInt(e.target.value);
-                                    if (!isNaN(value) && value >= 1) setTurnStartMinWords(value);
+                                    if (!isNaN(value) && value >= 1) edit("turnStartMinWords", setTurnStartMinWords)(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">
@@ -709,16 +671,13 @@ function GeneralSection({
                             Include start and stop timestamps for each speaker in the uploaded transcript.
                         </p>
                     </div>
-                    <div className="flex items-center justify-between">
-                        <Label htmlFor="transcript-end-timestamps-enabled" className="text-sm">
-                            Enhanced Timestamped Transcript
-                        </Label>
-                        <Switch
-                            id="transcript-end-timestamps-enabled"
-                            checked={includeTranscriptEndTimestamps}
-                            onCheckedChange={setIncludeTranscriptEndTimestamps}
-                        />
-                    </div>
+                    <SwitchWithBadge
+                        id="transcript-end-timestamps-enabled"
+                        label="Enhanced Timestamped Transcript"
+                        badge={badge("transcriptEndTimestamps")}
+                        checked={includeTranscriptEndTimestamps}
+                        onCheckedChange={edit("transcriptEndTimestamps", setIncludeTranscriptEndTimestamps)}
+                    />
                     <div className="rounded-md border bg-muted/20 p-3">
                         <pre className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
                             {`[2026-07-06T10:00:00.000Z -> 2026-07-06T10:00:04.800Z] assistant: Can you confirm your date of birth?
@@ -737,16 +696,13 @@ function GeneralSection({
                             Automatically summarize conversation context when transitioning between nodes. Not applicable in Realtime mode - the speech-to-speech service manages its own conversation state and this setting is ignored.
                         </p>
                     </div>
-                    <div className="flex items-center justify-between">
-                        <Label htmlFor="context-compaction-enabled" className="text-sm">
-                            Enable Context Compaction
-                        </Label>
-                        <Switch
-                            id="context-compaction-enabled"
-                            checked={contextCompactionEnabled}
-                            onCheckedChange={setContextCompactionEnabled}
-                        />
-                    </div>
+                    <SwitchWithBadge
+                        id="context-compaction-enabled"
+                        label="Enable Context Compaction"
+                        badge={badge("contextCompactionEnabled")}
+                        checked={contextCompactionEnabled}
+                        onCheckedChange={edit("contextCompactionEnabled", setContextCompactionEnabled)}
+                    />
                 </div>
 
                 <Separator />
@@ -759,25 +715,27 @@ function GeneralSection({
                             Cached audio expires after 24 hours. Currently available with MiniMax TTS.
                         </p>
                     </div>
-                    <div className="flex items-center justify-between">
-                        <Label htmlFor="tts-cache-enabled" className="text-sm">
-                            Enable Speech Caching
-                        </Label>
-                        <Switch
-                            id="tts-cache-enabled"
-                            checked={ttsCacheEnabled}
-                            onCheckedChange={setTtsCacheEnabled}
-                        />
-                    </div>
+                    <SwitchWithBadge
+                        id="tts-cache-enabled"
+                        label="Enable Speech Caching"
+                        badge={badge("ttsCacheEnabled")}
+                        checked={ttsCacheEnabled}
+                        onCheckedChange={edit("ttsCacheEnabled", setTtsCacheEnabled)}
+                    />
                 </div>
 
                 <Separator />
 
-                <CallDispositionEditor
-                    rows={callDispositionRows}
-                    onChange={setCallDispositionRows}
-                    defaultDispositions={defaultCallDispositions}
-                />
+                <div className="space-y-3">
+                    <div className="flex justify-end">
+                        {badge("callDispositions", formatCallDispositionsBase)}
+                    </div>
+                    <CallDispositionEditor
+                        rows={callDispositionRows}
+                        onChange={edit("callDispositions", setCallDispositionRows)}
+                        defaultDispositions={defaultCallDispositions}
+                    />
+                </div>
 
                 <Separator />
 
@@ -789,9 +747,9 @@ function GeneralSection({
                             Configure call duration limits and idle timeout settings.
                         </p>
                     </div>
-                    <div className="grid grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div className="space-y-2">
-                            <Label htmlFor="max_call_duration" className="text-xs">Max Call Duration (seconds)</Label>
+                            <LabelWithBadge htmlFor="max_call_duration" badge={badge("maxCallDuration")}>Max Call Duration (seconds)</LabelWithBadge>
                             <Input
                                 id="max_call_duration"
                                 type="number"
@@ -799,15 +757,13 @@ function GeneralSection({
                                 value={maxCallDuration}
                                 onChange={(e) => {
                                     const value = parseInt(e.target.value);
-                                    if (!isNaN(value) && value > 0) setMaxCallDuration(value);
+                                    if (!isNaN(value) && value > 0) edit("maxCallDuration", setMaxCallDuration)(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">Default: 600 (10 minutes)</p>
                         </div>
                         <div className="space-y-2">
-                            <Label htmlFor="max_user_idle_timeout" className="text-xs">
-                                Max User Idle Timeout (seconds)
-                            </Label>
+                            <LabelWithBadge htmlFor="max_user_idle_timeout" badge={badge("maxUserIdleTimeout")}>Max User Idle Timeout (seconds)</LabelWithBadge>
                             <Input
                                 id="max_user_idle_timeout"
                                 type="number"
@@ -815,12 +771,17 @@ function GeneralSection({
                                 value={maxUserIdleTimeout}
                                 onChange={(e) => {
                                     const value = parseInt(e.target.value);
-                                    if (!isNaN(value) && value > 0) setMaxUserIdleTimeout(value);
+                                    if (!isNaN(value) && value > 0) edit("maxUserIdleTimeout", setMaxUserIdleTimeout)(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">Default: 10 seconds</p>
                         </div>
-                        <UserTurnStopTimeoutField value={userTurnStopTimeout} onChange={setUserTurnStopTimeout} configuration={configuration} />
+                        <UserTurnStopTimeoutField
+                            value={userTurnStopTimeout}
+                            onChange={edit("userTurnStopTimeout", setUserTurnStopTimeout)}
+                            configuration={configuration}
+                            badge={badge("userTurnStopTimeout")}
+                        />
                     </div>
                 </div>
 
@@ -1109,24 +1070,38 @@ export function TemplateVariablesSection({
 // Section: Dictionary
 // ---------------------------------------------------------------------------
 
-function DictionarySection({
-    dictionary,
-    onSave,
-}: {
-    dictionary: string;
+const DICTIONARY_LEAF: LeafPath = ["dictionary"];
+
+interface DictionarySectionProps {
+    configuration: WorkflowConfigurationState;
     onSave: (dictionary: string) => Promise<void>;
-}) {
+    /** Stops storing the workflow's own dictionary. */
+    onRevert: (patch: ConfigurationPatch) => Promise<void>;
+}
+
+function DictionarySection({ configuration, onSave, onRevert }: DictionarySectionProps) {
+    const dictionary = configuration.effective.dictionary ?? "";
     const [dictionaryValue, setDictionaryValue] = useState(dictionary);
+    // Set ⇒ the save stops storing the workflow's own dictionary.
+    const [pendingRevert, setPendingRevert] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
 
-    const isDirty = dictionaryValue !== dictionary;
+    const patch: ConfigurationPatch = pendingRevert
+        ? { set: [], unset: [DICTIONARY_LEAF] }
+        : { set: dictionaryValue === dictionary ? [] : [{ path: DICTIONARY_LEAF, value: dictionaryValue }], unset: [] };
+    const isDirty = !isPatchEmpty(patch);
 
     useUnsavedChanges("dictionary", isDirty);
+
+    const handleRevert = () => {
+        setPendingRevert(true);
+        setDictionaryValue(configuration.base.dictionary ?? "");
+    };
 
     const handleSave = async () => {
         setIsSaving(true);
         try {
-            await onSave(dictionaryValue);
+            await (pendingRevert ? onRevert(patch) : onSave(dictionaryValue));
             toast.success(`Dictionary saved. ${PUBLISH_WORKFLOW_REMINDER}`);
         } catch (error) {
             console.error("Failed to save dictionary:", error);
@@ -1139,10 +1114,17 @@ function DictionarySection({
     return (
         <Card id="dictionary">
             <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-base">
-                    <BookA className="h-4 w-4" />
+                <CardTitleWithBadge icon={BookA} badge={
+                    <InheritedBadge
+                        path={DICTIONARY_LEAF}
+                        configuration={configuration}
+                        patch={patch}
+                        onRevert={handleRevert}
+                        disabled={isSaving}
+                    />
+                }>
                     Dictionary
-                </CardTitle>
+                </CardTitleWithBadge>
                 <CardDescription>
                     Add words the agent should actively listen for &mdash; company jargon, names,
                     industry terms. May incur extra cost depending on provider.
@@ -1152,7 +1134,10 @@ function DictionarySection({
                 <Textarea
                     placeholder="Enter words separated by comma (e.g. billing department, tretinoin)"
                     value={dictionaryValue}
-                    onChange={(e) => setDictionaryValue(e.target.value)}
+                    onChange={(e) => {
+                        setPendingRevert(false);
+                        setDictionaryValue(e.target.value);
+                    }}
                     rows={4}
                     className="resize-none"
                 />
@@ -1168,25 +1153,17 @@ function DictionarySection({
 }
 
 /** The dictionary section, re-seeded only when the dictionary it reads changes. */
-export function ConfiguredDictionarySection({
-    configuration,
-    onSave,
-}: {
-    configuration: WorkflowConfigurationState;
-    onSave: React.ComponentProps<typeof DictionarySection>["onSave"];
-}) {
-    return (
-        <DictionarySection
-            key={sectionKey(configuration, [["dictionary"]])}
-            dictionary={configuration.effective.dictionary ?? ""}
-            onSave={onSave}
-        />
-    );
+export function ConfiguredDictionarySection(props: DictionarySectionProps) {
+    return <DictionarySection key={sectionKey(props.configuration, [DICTIONARY_LEAF])} {...props} />;
 }
 
 // ---------------------------------------------------------------------------
 // Section: Voicemail & Screening
 // ---------------------------------------------------------------------------
+
+// The organization block is a whole object: the badge only says whether it is on.
+const formatVoicemailBase = (value: unknown) =>
+    (value as VoicemailDetectionConfiguration).enabled ? "enabled" : "disabled";
 
 function VoicemailSection({
     configuration,
@@ -1197,51 +1174,15 @@ function VoicemailSection({
     defaultAnswerClassifierPrompt: string;
     onSave: (patch: ConfigurationPatch, workflowName?: string) => Promise<void>;
 }) {
-    const voicemailDetection = configuration.effective.voicemail_detection;
-    const getConfig = (): VoicemailDetectionConfiguration => ({
-        ...DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION,
-        ...voicemailDetection,
-    });
-
-    const [enabled, setEnabled] = useState(getConfig().enabled);
-    const [useWorkflowLlm, setUseWorkflowLlm] = useState(getConfig().use_workflow_llm);
-    const [provider, setProvider] = useState(getConfig().provider || "openai");
-    const [model, setModel] = useState(getConfig().model || "gpt-4.1");
-    const [apiKey, setApiKey] = useState(getConfig().api_key || "");
-    const savedPrompt = getConfig().system_prompt;
-    const [systemPrompt, setSystemPrompt] = useState(savedPrompt || "");
-    const [promptEdited, setPromptEdited] = useState(false);
-
-    // The defaults endpoint resolves after first paint. A workflow that saved its
-    // own instructions keeps showing those; one that never did starts from the
-    // built-in text so it can be edited rather than written from scratch.
-    useEffect(() => {
-        if (promptEdited) return;
-        setSystemPrompt(savedPrompt || defaultAnswerClassifierPrompt);
-    }, [defaultAnswerClassifierPrompt, promptEdited, savedPrompt]);
-    const [answerSettings, setAnswerSettings] = useState(readAnswerSupervisorSettings(getConfig()));
+    const {
+        enabled, setEnabled, useWorkflowLlm, setUseWorkflowLlm, provider, setProvider, storedProvider,
+        model, setModel, apiKey, setApiKey, systemPrompt, setSystemPrompt, settlePrompt,
+        answerSettings, setAnswerSettings, pendingRevert, revert, keepOwn, saveFailed, patch,
+    } = useVoicemailForm(configuration, defaultAnswerClassifierPrompt);
     const [isSaving, setIsSaving] = useState(false);
-
-    const nextPrompt = promptEdited
-        ? classifierPromptToStore(systemPrompt, defaultAnswerClassifierPrompt, configuration.base.voicemail_detection?.system_prompt)
-        : savedPrompt;
-
-    const patch = useMemo(() => {
-        const init: VoicemailDetectionConfiguration = {
-            ...DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION,
-            ...voicemailDetection,
-        };
-        return voicemailPatch(init, {
-            ...answerSettings,
-            enabled,
-            use_workflow_llm: useWorkflowLlm,
-            provider,
-            model,
-            api_key: apiKey === (init.api_key || "") ? init.api_key : apiKey,
-            system_prompt: nextPrompt,
-        }, configuration.own);
-    }, [enabled, useWorkflowLlm, provider, model, apiKey, nextPrompt, answerSettings, voicemailDetection, configuration.own]);
     const isDirty = !isPatchEmpty(patch);
+    // Going back only drops the workflow's block, so it asks for no message.
+    const messageMissing = !pendingRevert && enabled && isVoicemailMessageMissing(answerSettings);
 
     useUnsavedChanges("voicemail", isDirty);
 
@@ -1249,10 +1190,10 @@ function VoicemailSection({
         setIsSaving(true);
         try {
             await onSave(patch);
-            setSystemPrompt(nextPrompt || defaultAnswerClassifierPrompt);
-            setPromptEdited(false);
+            settlePrompt();
             toast.success(`Voicemail settings saved. ${PUBLISH_WORKFLOW_REMINDER}`);
         } catch (error) {
+            saveFailed(error);
             console.error("Failed to save voicemail settings:", error);
             toast.error(saveErrorMessage(error, "Failed to save voicemail settings"));
         } finally {
@@ -1263,10 +1204,19 @@ function VoicemailSection({
     return (
         <Card id="voicemail">
             <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-base">
-                    <PhoneOff className="h-4 w-4" />
+                <CardTitleWithBadge icon={PhoneOff} badge={
+                    <InheritedBadge
+                        path={VOICEMAIL_PATH}
+                        configuration={configuration}
+                        patch={patch}
+                        onRevert={revert}
+                        onKeep={keepOwn}
+                        disabled={isSaving}
+                        formatBase={formatVoicemailBase}
+                    />
+                }>
                     Voicemail & Screening
-                </CardTitle>
+                </CardTitleWithBadge>
                 <CardDescription>
                     Choose how the agent handles voicemail and call screening. Applies to outbound calls with separate speech and language models.
                     <span className="mt-2 block">
@@ -1274,77 +1224,79 @@ function VoicemailSection({
                     </span>
                 </CardDescription>
             </CardHeader>
-            <CardContent inert={isSaving} className="space-y-4">
-                <div className="flex items-center space-x-2 rounded-md border bg-muted/20 p-2">
-                    <Switch id="voicemail-enabled" checked={enabled} onCheckedChange={setEnabled} />
-                    <Label htmlFor="voicemail-enabled">Enable voicemail and screening handling</Label>
-                </div>
+            <CardContent inert={isSaving} className={cn(isSaving && "opacity-50")}>
+                {/* Unlike inert, a disabled fieldset still opens its disclosures, so the organization's block can be read.
+                    The Radix selects open on pointerdown, which a browser also sends to a disabled button. */}
+                <fieldset disabled={pendingRevert} className="min-w-0 space-y-4 [&_button:disabled]:pointer-events-none">
+                    <div className="flex items-center space-x-2 rounded-md border bg-muted/20 p-2">
+                        <Switch id="voicemail-enabled" checked={enabled} onCheckedChange={setEnabled} />
+                        <Label htmlFor="voicemail-enabled">Enable voicemail and screening handling</Label>
+                    </div>
 
-                {enabled && (
-                    <>
-                        <AnswerSupervisorFields value={answerSettings} onChange={setAnswerSettings} />
-                        <details className="rounded-md border p-3">
-                            <summary className="cursor-pointer text-sm font-medium">Classification model</summary>
-                            <div className="mt-3 space-y-3">
-                                <div className="flex items-center space-x-2 rounded-md border bg-muted/20 p-2">
-                                    <Switch
-                                        id="voicemail-use-workflow-llm"
-                                        checked={useWorkflowLlm}
-                                        onCheckedChange={setUseWorkflowLlm}
-                                    />
-                                    <Label htmlFor="voicemail-use-workflow-llm">Use Workflow LLM</Label>
-                                    <Label className="ml-2 text-xs text-muted-foreground">
-                                        Use the LLM configured in your account settings.
-                                    </Label>
+                    {enabled && (
+                        <>
+                            {/* Re-mounted with the block: it keeps its own text or recording choice. */}
+                            <AnswerSupervisorFields key={String(pendingRevert)} value={answerSettings} onChange={setAnswerSettings} />
+                            <details className="rounded-md border p-3">
+                                <summary className="cursor-pointer text-sm font-medium">Classification model</summary>
+                                <div className="mt-3 space-y-3">
+                                    <div className="flex items-center space-x-2 rounded-md border bg-muted/20 p-2">
+                                        <Switch
+                                            id="voicemail-use-workflow-llm"
+                                            checked={useWorkflowLlm}
+                                            onCheckedChange={setUseWorkflowLlm}
+                                        />
+                                        <Label htmlFor="voicemail-use-workflow-llm">Use Workflow LLM</Label>
+                                        <Label className="ml-2 text-xs text-muted-foreground">
+                                            Use the LLM configured in your account settings.
+                                        </Label>
+                                    </div>
+
+                                    {!useWorkflowLlm && (
+                                        <LLMConfigSelector
+                                            provider={provider}
+                                            storedProvider={storedProvider}
+                                            onProviderChange={setProvider}
+                                            model={model}
+                                            onModelChange={setModel}
+                                            apiKey={apiKey}
+                                            onApiKeyChange={setApiKey}
+                                        />
+                                    )}
+
+                                    <div className="space-y-2">
+                                        <Label htmlFor="voicemail-system-prompt">Classifier instructions</Label>
+                                        <Textarea
+                                            id="voicemail-system-prompt"
+                                            disabled={isSaving}
+                                            rows={6}
+                                            maxLength={8000}
+                                            value={systemPrompt}
+                                            placeholder="Leave blank to use the built-in instructions."
+                                            onChange={e => setSystemPrompt(e.target.value)}
+                                        />
+                                        <p className="text-xs text-muted-foreground">
+                                            These instructions decide whether the answering party is a person, a
+                                            voicemail, a screening service or an IVR menu. Edit them when your
+                                            calls are not in English: describe the greetings and carrier
+                                            announcements your callers actually hear. Leave them unchanged to
+                                            keep following the built-in instructions as they improve; clear the
+                                            box to go back to them. The reply must be a single label —
+                                            CONVERSATION, VOICEMAIL, NO_MESSAGE, SCREENER, SCREENING_WAIT, IVR
+                                            or UNKNOWN. Anything else is read as UNKNOWN, which lets the call
+                                            through to the agent, so instructions that only answer CONVERSATION
+                                            or VOICEMAIL will silently disable screening and IVR handling.
+                                        </p>
+                                    </div>
                                 </div>
-
-                                {!useWorkflowLlm && (
-                                    <LLMConfigSelector
-                                        provider={provider}
-                                        storedProvider={getConfig().provider}
-                                        onProviderChange={setProvider}
-                                        model={model}
-                                        onModelChange={setModel}
-                                        apiKey={apiKey}
-                                        onApiKeyChange={setApiKey}
-                                    />
-                                )}
-
-                                <div className="space-y-2">
-                                    <Label htmlFor="voicemail-system-prompt">Classifier instructions</Label>
-                                    <Textarea
-                                        id="voicemail-system-prompt"
-                                        disabled={isSaving}
-                                        rows={6}
-                                        maxLength={8000}
-                                        value={systemPrompt}
-                                        placeholder="Leave blank to use the built-in instructions."
-                                        onChange={e => {
-                                            setPromptEdited(true);
-                                            setSystemPrompt(e.target.value);
-                                        }}
-                                    />
-                                    <p className="text-xs text-muted-foreground">
-                                        These instructions decide whether the answering party is a person, a
-                                        voicemail, a screening service or an IVR menu. Edit them when your
-                                        calls are not in English: describe the greetings and carrier
-                                        announcements your callers actually hear. Leave them unchanged to
-                                        keep following the built-in instructions as they improve; clear the
-                                        box to go back to them. The reply must be a single label —
-                                        CONVERSATION, VOICEMAIL, NO_MESSAGE, SCREENER, SCREENING_WAIT, IVR
-                                        or UNKNOWN. Anything else is read as UNKNOWN, which lets the call
-                                        through to the agent, so instructions that only answer CONVERSATION
-                                        or VOICEMAIL will silently disable screening and IVR handling.
-                                    </p>
-                                </div>
-                            </div>
-                        </details>
-                    </>
-                )}
+                            </details>
+                        </>
+                    )}
+                </fieldset>
             </CardContent>
             <CardFooter className="justify-end gap-3 border-t pt-6">
                 {isDirty && <span className="text-xs text-muted-foreground">Unsaved changes</span>}
-                <Button onClick={handleSave} disabled={isSaving || !isDirty || (enabled && isVoicemailMessageMissing(answerSettings))}>
+                <Button onClick={handleSave} disabled={isSaving || !isDirty || messageMissing}>
                     {isSaving ? "Saving..." : "Save Voicemail Settings"}
                 </Button>
             </CardFooter>
@@ -1509,7 +1461,7 @@ export function WorkflowSettingsSections({
                                 />
                             )}
 
-                            {show("dictionary") && <ConfiguredDictionarySection configuration={configurationState} onSave={saveDictionary} />}
+                            {show("dictionary") && <ConfiguredDictionarySection configuration={configurationState} onSave={saveDictionary} onRevert={saveWorkflowConfigurations} />}
                             {show("prompt-caching") && <PromptCachingSection workflowConfigurations={configurationState.effective} onSave={saveWorkflowConfigurations} />}
 
                             {show("voicemail") && (

@@ -11,7 +11,7 @@ import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import type { AnswerMessage, AnswerSupervisorSettings } from "@/types/workflow-configurations";
 
-const selectClass = "w-full rounded-md border bg-background p-2 text-sm";
+const selectClass = "w-full rounded-md border bg-background p-2 text-sm disabled:cursor-not-allowed disabled:opacity-50";
 
 export function readAnswerSupervisorSettings(config: AnswerSupervisorSettings): AnswerSupervisorSettings {
     const { listening_window_ms, human_utterance_max_ms,
@@ -22,11 +22,19 @@ export function readAnswerSupervisorSettings(config: AnswerSupervisorSettings): 
         max_screening_rearms, voicemail_action, voicemail_message, screening_message };
 }
 
+/** Whether a call has nothing to play: neither text nor a recording. */
+export const isMessageEmpty = (message: AnswerMessage | undefined): boolean =>
+    !(message?.text?.trim() || message?.recording_id || message?.recording_pk);
+
 export function isVoicemailMessageMissing(config: AnswerSupervisorSettings): boolean {
-    const message = config.voicemail_message;
-    return config.voicemail_action === "leave_message" &&
-        !Boolean(message?.text?.trim() || message?.recording_id || message?.recording_pk);
+    return config.voicemail_action === "leave_message" && isMessageEmpty(config.voicemail_message);
 }
+
+// The server merges a message key by key with the organization's, and a call plays
+// the recording before the text: null, unlike an absent key, takes the place of an
+// inherited recording.
+const writtenMessage = (text: string): AnswerMessage => ({ text, recording_id: null, recording_pk: null });
+const recordedMessage = (pk: string): AnswerMessage => ({ recording_id: null, recording_pk: Number(pk) || null });
 
 function MessageField({ label, value = {}, onChange, recordings }: {
     label: string;
@@ -43,19 +51,19 @@ function MessageField({ label, value = {}, onChange, recordings }: {
         <select id={`${id}-format`} className={selectClass} value={audio ? "audio" : "text"}
             onChange={e => {
                 setAudio(e.target.value === "audio");
-                if (e.target.value === "text") onChange({ text: value.text || "" });
+                if (e.target.value === "text") onChange(writtenMessage(value.text || ""));
                 else onChange({ text: value.text, recording_id: value.recording_id, recording_pk: value.recording_pk });
             }}>
             <option value="text">Text</option>
             <option value="audio">Recording</option>
         </select>
         {audio ? <RecordingSelect value={selected ? String(selected) : ""} recordings={recordings}
-            onChange={pk => onChange({ recording_pk: pk ? Number(pk) : undefined })} />
+            onChange={pk => onChange(recordedMessage(pk))} />
             : <>
                 <Label htmlFor={id} className="sr-only">{label}</Label>
                 <Textarea id={id} maxLength={5000} rows={3} value={value.text || ""}
                     placeholder={label === "Voicemail message" ? "Hi, this is Alex from Acme. Please call us back at..." : "Alex from Acme, calling about your appointment."}
-                    onChange={e => onChange({ text: e.target.value })} />
+                    onChange={e => onChange(writtenMessage(e.target.value))} />
             </>}
     </fieldset>;
 }

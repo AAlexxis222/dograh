@@ -51,8 +51,8 @@ export const TURN_START_STRATEGY_OPTIONS: Array<{
 
 export interface AnswerMessage {
     text?: string;
-    recording_id?: string;
-    recording_pk?: number;
+    recording_id?: string | null;
+    recording_pk?: number | null;
 }
 
 export interface AnswerSupervisorSettings {
@@ -122,6 +122,7 @@ export type WorkflowConfigurations = WorkflowConfigurationBase & {
     ambient_noise_configuration: AmbientNoiseConfiguration;
     max_call_duration: number;  // Maximum call duration in seconds
     max_user_idle_timeout: number;  // Maximum user idle time in seconds
+    user_turn_stop_timeout?: number;  // Seconds of silence that end a user turn; absent means the platform default
     smart_turn_stop_secs: number;  // Timeout in seconds for incomplete turn detection
     turn_start_strategy: TurnStartStrategy;  // Strategy for detecting start of user turn/interruption
     turn_start_min_words: number;  // Minimum transcribed words required for minimum-word interruptions

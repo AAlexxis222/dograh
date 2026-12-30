@@ -26,6 +26,7 @@ vi.mock("@/components/flow/renderer", () => ({ useNodeSpecs: () => mocks.specs }
 
 import { useWorkflowStore } from "@/app/workflow/[workflowId]/stores/workflowStore";
 import type { FlowEdge, FlowNode } from "@/components/flow/types";
+import { SavedNotReloadedError } from "@/lib/apiError";
 
 import { useWorkflowState } from "./useWorkflowState";
 
@@ -210,7 +211,7 @@ describe("useWorkflowState configuration provenance", () => {
         request.mockImplementationOnce(failure);
         await act(() => expect(result.current.saveWorkflowConfigurations(
             { set: [{ path: ["max_call_duration"], value: 900 }], unset: [] },
-        )).rejects.toThrow(/reloading/));
+        )).rejects.toThrow(SavedNotReloadedError));
         expect(mocks.updateWorkflow).toHaveBeenCalledTimes(1);
         expect(result.current.configurationState?.own).toEqual({ dictionary: "mine" });
         expect(result.current.configurationLoadError).toBeNull();

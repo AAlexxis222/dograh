@@ -7,6 +7,9 @@ import type { AnswerSupervisorSettings } from "@/types/workflow-configurations";
 import { AnswerSupervisorFields } from "./AnswerSupervisorFields";
 
 vi.mock("@/lib/auth", () => ({ useAuth: () => ({ user: null, loading: false }) }));
+vi.mock("@/components/flow/TextOrAudioInput", () => ({
+    RecordingSelect: ({ onChange }: { onChange: (pk: string) => void }) => <button onClick={() => onChange("5")}>Recording 5</button>,
+}));
 
 function Harness({ initial = {} }: { initial?: AnswerSupervisorSettings }) {
     const [value, setValue] = useState(initial);
@@ -42,17 +45,24 @@ describe("AnswerSupervisorFields", () => {
         ["Voicemail message", "voicemail_message"],
         ["Screening message", "screening_message"],
     ] as const)("preserves %s text when toggling formats without selecting a recording", (label, key) => {
+        const written = { text: "Alex calling about your appointment.", recording_id: null, recording_pk: null };
         render(<Harness initial={{ voicemail_action: "leave_message" }} />);
         fireEvent.change(screen.getByLabelText(label), { target: { value: "Alex calling about your appointment." } });
         const field = screen.getByRole("group", { name: label });
         const format = within(field).getByLabelText("Message format");
 
         fireEvent.change(format, { target: { value: "audio" } });
-        expect(JSON.parse(screen.getByTestId("saved").textContent!)[key]).toEqual({ text: "Alex calling about your appointment." });
+        expect(JSON.parse(screen.getByTestId("saved").textContent!)[key]).toEqual(written);
 
         fireEvent.change(format, { target: { value: "text" } });
         expect((screen.getByLabelText(label) as HTMLTextAreaElement).value).toBe("Alex calling about your appointment.");
-        expect(JSON.parse(screen.getByTestId("saved").textContent!)[key]).toEqual({ text: "Alex calling about your appointment." });
+        expect(JSON.parse(screen.getByTestId("saved").textContent!)[key]).toEqual(written);
+    });
+
+    it("stores a chosen recording with the other reference null, so an inherited one does not survive", () => {
+        render(<Harness initial={{ screening_message: { recording_id: "old" } }} />);
+        fireEvent.click(screen.getByRole("button", { name: "Recording 5" }));
+        expect(JSON.parse(screen.getByTestId("saved").textContent!).screening_message).toEqual({ recording_id: null, recording_pk: 5 });
     });
 
     it("clears an old recording when switching voicemail to text", () => {
@@ -61,7 +71,7 @@ describe("AnswerSupervisorFields", () => {
         fireEvent.change(within(field).getByLabelText("Message format"), { target: { value: "text" } });
         fireEvent.change(screen.getByLabelText("Voicemail message"), { target: { value: "Call back." } });
         const config = JSON.parse(screen.getByTestId("saved").textContent!);
-        expect(config.voicemail_message).toEqual({ text: "Call back." });
+        expect(config.voicemail_message).toEqual({ text: "Call back.", recording_id: null, recording_pk: null });
         expect(config.screening_message).toEqual({ text: "Alex calling." });
     });
 

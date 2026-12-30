@@ -12,7 +12,7 @@ import type {
     WidgetTexts,
     WorkflowResponse,
 } from "@/client/types.gen";
-import { detailFromError } from "@/lib/apiError";
+import { detailFromError, SavedNotReloadedError } from "@/lib/apiError";
 import logger from "@/lib/logger";
 import {
     applyConfigurationPatch,
@@ -203,7 +203,7 @@ export const useWorkflowConfiguration = ({ workflowId, user, reportVersion }: Us
                 // Keep the current layers on screen while the re-read is in
                 // flight: sections stay mounted, so unsaved edits elsewhere live.
                 if (!(await loadConfiguration({ reset: false }))) {
-                    throw new Error("Saved, but reloading the configuration failed; reload the page");
+                    throw new SavedNotReloadedError();
                 }
                 logger.info('Workflow configurations saved successfully');
             } catch (error) {

@@ -1,7 +1,6 @@
 import { useState } from "react";
 
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
     buildConfigurationPatch,
     type ConfigurationPatch,
@@ -9,8 +8,11 @@ import {
     hasPath,
     isPatchEmpty,
     type LeafPath,
+    withCompanions,
 } from "@/lib/workflowConfigurationLeaves";
-import type { WorkflowConfigurationState } from "@/types/workflow-configurations";
+import type { AmbientNoiseConfiguration, WorkflowConfigurationState } from "@/types/workflow-configurations";
+
+import { LabelWithBadge } from "./BadgedControls";
 
 // Every configuration leaf this section owns. A save carries only the ones the
 // user edited, never the whole materialised document.
@@ -35,6 +37,14 @@ export const GENERAL_LEAVES = {
     externalPbxLeadHeaders: ["external_pbx_lead_headers"],
 } as const satisfies Record<string, LeafPath>;
 
+// The organization's dispositions are a list of objects; JSON inside a link
+// label is unreadable, so the badge says how many would be inherited.
+export const formatCallDispositionsBase = (value: unknown): string =>
+    Array.isArray(value) ? `${value.length} option${value.length === 1 ? "" : "s"}` : String(value);
+
+/** The custom audio as the user knows it: its storage key says nothing to them. */
+export const audioName = (audio: AmbientNoiseConfiguration): string => audio.original_filename || "Custom audio";
+
 // Empty means "inherit"; any value present must satisfy the schema's gt=0.
 export const isUserTurnStopTimeoutValid = (value: number | undefined) => value === undefined || value > 0;
 
@@ -42,17 +52,17 @@ export function UserTurnStopTimeoutField({
     value,
     onChange,
     configuration,
+    badge,
 }: {
     value: number | undefined;
     onChange: (value: number | undefined) => void;
     configuration: WorkflowConfigurationState;
+    badge?: React.ReactNode;
 }) {
     const { base } = configuration;
     return (
         <div className="space-y-2">
-            <Label htmlFor="user_turn_stop_timeout" className="text-xs">
-                User Turn Stop Timeout (seconds)
-            </Label>
+            <LabelWithBadge htmlFor="user_turn_stop_timeout" badge={badge}>User Turn Stop Timeout (seconds)</LabelWithBadge>
             <Input
                 id="user_turn_stop_timeout"
                 type="number"
@@ -114,16 +124,25 @@ export function useAgentName(workflowName: string) {
     };
 }
 
-/** What a save of the general form would send. */
+/**
+ * What a save of the general form would send. An uploaded audio takes its backend
+ * and its file name with it, inherited or not: with its key alone, the file would
+ * be looked up wherever the organization keeps its own.
+ */
 export function generalPatch(
     configuration: WorkflowConfigurationState,
     externalPbxIntegrationsEnabled: boolean,
     form: GeneralForm,
+    reverted?: ReadonlySet<string>,
 ): ConfigurationPatch {
     const leaves = (Object.keys(GENERAL_LEAVES) as Array<keyof typeof GENERAL_LEAVES>)
         .filter((key) => externalPbxIntegrationsEnabled || !EXTERNAL_PBX_KEYS.includes(key))
         .map((key) => ({ path: GENERAL_LEAVES[key], value: form[key] }));
-    return buildConfigurationPatch(configuration.effective, configuration.own, leaves);
+    const patch = buildConfigurationPatch(configuration.effective, configuration.own, leaves, reverted);
+    return withCompanions(patch, configuration.own, GENERAL_LEAVES.ambientStorageKey, [
+        { path: GENERAL_LEAVES.ambientStorageBackend, value: form.ambientStorageBackend },
+        { path: GENERAL_LEAVES.ambientOriginalFilename, value: form.ambientOriginalFilename },
+    ]);
 }
 
 export const hasGeneralEdits = (patch: ConfigurationPatch, editedName: string | undefined): boolean =>

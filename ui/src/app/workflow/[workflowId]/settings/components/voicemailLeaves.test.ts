@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createUuid } from "@/lib/uuid";
-import type { VoicemailDetectionConfiguration } from "@/types/workflow-configurations";
+import type { AnswerMessage, VoicemailDetectionConfiguration } from "@/types/workflow-configurations";
 
 import { classifierPromptToStore, voicemailPatch } from "./voicemailLeaves";
 
@@ -35,6 +35,36 @@ describe("voicemail settings save", () => {
         expect(voicemailPatch({ ...inherited, api_key: typed }, { ...inherited, api_key: "" }, {}).set).toHaveLength(1);
         // A provider changed with the key is sent once.
         expect(voicemailPatch(inherited, { ...inherited, provider: "openai", api_key: typed }, {}).set).toHaveLength(3);
+    });
+});
+
+describe("voicemail and screening messages", () => {
+    const NO_RECORDING = { recording_id: null, recording_pk: null };
+    const sent = (leaf: string, before: AnswerMessage | undefined, after: AnswerMessage) =>
+        voicemailPatch({ ...inherited, [leaf]: before }, { ...inherited, [leaf]: after }, {}).set.map(({ value }) => value);
+
+    it.each(["voicemail_message", "screening_message"])("compares a %s by its text and the recording it names", (leaf) => {
+        for (const before of [{ text: "House" }, { text: "House", recording_id: null }, { text: "House", ...NO_RECORDING }]) {
+            expect(sent(leaf, before, { text: "House", ...NO_RECORDING })).toEqual([]);
+        }
+        expect(sent(leaf, { recording_pk: 3 }, { recording_id: null, recording_pk: 3 })).toEqual([]);
+
+        const written = { text: "House", ...NO_RECORDING };
+        for (const before of [undefined, { text: "Other" }, { text: "House", recording_pk: 3 }, { text: "House", recording_id: "rec-3" }]) {
+            expect(sent(leaf, before, written)).toEqual([written]);
+        }
+        const recorded = { recording_id: null, recording_pk: 4 };
+        expect(sent(leaf, { recording_pk: 3 }, recorded)).toEqual([recorded]);
+    });
+
+    it.each(["voicemail_message", "screening_message"])("takes a %s with nothing to play for none at all", (leaf) => {
+        // Blank text plays nothing either, as the server reads it.
+        for (const emptied of [{ text: "", ...NO_RECORDING }, { text: "  ", ...NO_RECORDING }]) {
+            for (const before of [undefined, {}, { text: "" }]) expect(sent(leaf, before, emptied)).toEqual([]);
+            for (const before of [{ text: "House" }, { recording_pk: 3 }, { recording_id: "rec-3" }]) {
+                expect(sent(leaf, before, emptied)).toEqual([emptied]);
+            }
+        }
     });
 });
 
