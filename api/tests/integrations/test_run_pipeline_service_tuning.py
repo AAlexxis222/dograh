@@ -344,7 +344,8 @@ async def test_realtime_extraction_shares_the_inference_llm_only_when_tuned_alik
                 is_completed=False,
                 initial_context={},
                 call_type="outbound",
-                definition=SimpleNamespace(id=1, workflow_json=WORKFLOW_DEFINITION),
+                definition=SimpleNamespace(id=9, workflow_json=WORKFLOW_DEFINITION),
+                model_configuration_snapshot={"version": 1},
             ),
             resolved_user_config=SimpleNamespace(
                 is_realtime=True, realtime=model, llm=model, embeddings=None
@@ -359,4 +360,8 @@ async def test_realtime_extraction_shares_the_inference_llm_only_when_tuned_alik
     assert create_realtime.call_args.kwargs["tuning"] == tuning
     assert [c.kwargs["role"] for c in create_llm.call_args_list] == roles
     assert all(c.kwargs["tuning"] == tuning for c in create_llm.call_args_list)
-    assert [engine.active_agent.service_tuning for engine in engines] == [tuning]
+    (engine,) = engines
+    agent = engine.active_agent
+    assert agent.service_tuning == tuning
+    assert (agent.workflow_id, agent.definition_id) == (1, 9)
+    assert agent.model_configuration_snapshot == {"version": 1}

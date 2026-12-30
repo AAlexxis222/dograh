@@ -1092,7 +1092,7 @@ async def _run_pipeline_impl(
         # Voice calls hand final extraction to the completion worker after hangup.
         defer_final_extraction=True,
     )
-    engine.active_agent.service_tuning = service_tuning
+    engine.active_agent.bind_to_run(workflow_run, run_definition, run_configs)
 
     # Create pipeline components
     audio_buffer, context = create_pipeline_components(audio_config)
@@ -1410,24 +1410,16 @@ async def _run_pipeline_impl(
         # attached once the call pipeline is running, both in the call-start
         # sequence that `register_event_handlers` runs.
         agent = engine.active_agent
-        agent.workflow_id = workflow_id
-        agent.definition_id = run_definition.id
         agent.workflow_name = workflow.name
         agent.is_child = True
         agent.worker = None
     else:
         # The realtime agent is call-owned: its one service is already in the
-        # pipeline, so only its identity and what it runs are recorded here.
+        # pipeline, so only its name and what it runs are recorded here.
         agent = engine.active_agent
-        agent.workflow_id = workflow_id
-        agent.definition_id = run_definition.id
         agent.workflow_name = workflow.name
         agent.user_config = user_config
         agent.runtime_configuration = runtime_configuration
-
-    engine.active_agent.model_configuration_snapshot = dict(
-        workflow_run.model_configuration_snapshot or {}
-    )
 
     # Initialize the engine to set the initial context with
     # System Prompt and Tools
