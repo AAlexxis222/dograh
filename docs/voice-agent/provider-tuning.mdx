@@ -217,8 +217,9 @@ explicit `null` there is rejected; write "use the constructor default" by leavin
 A value outside the provider's supported range is clamped when the configuration is resolved, and
 the clamp is reported as a warning rather than failing the run. The warning names the path, the
 value written and the value used. A knob that the model configuration also has takes the range of that
-field, with two exceptions: ElevenLabs `speed`, narrower here than in the model configuration, and
-Azure Speech `rate`, a string that no range applies to.
+field, with three exceptions: ElevenLabs `speed`, narrower here than in the model configuration;
+Azure Speech `rate`, a string that no range applies to; and the LLM `temperature`, lowered to 2.0 here
+also on Speaches, Dograh and OpenAI at a custom address, where the model configuration sets no maximum.
 
 | Path | Range |
 | --- | --- |

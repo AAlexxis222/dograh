@@ -10,7 +10,8 @@ creation takes temperature 0-1 and maxDuration 10-3600 s; the row takes
 max_duration as a number of seconds only, so every value passes this clamp.
 A knob the model configuration also has takes the range of that field, repeated
 here and compared by test_tuning_over_configuration.py, which names the two
-exceptions (ElevenLabs speed above, and Azure's rate, a string).
+exceptions (ElevenLabs speed above, and Azure's rate, a string). LLM temperature
+is a third: Speaches, Dograh and OpenAI at a custom address configure no maximum.
 """
 
 from __future__ import annotations
