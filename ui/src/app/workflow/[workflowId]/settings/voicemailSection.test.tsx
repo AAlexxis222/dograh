@@ -105,17 +105,44 @@ it.each([
     expect(screen.queryByText(/· unsaved/)?.textContent).toBe(mark);
 });
 
-const locked = () => screen.getByLabelText("Classifier instructions").closest("[inert]") !== null;
+const instructions = () => screen.getByLabelText("Classifier instructions");
+/** No control in it takes an edit, but its disclosures open. */
+const disabled = () => instructions().matches(":disabled");
+/** Nothing in it answers. */
+const inert = () => instructions().closest("[inert]") !== null;
 const keep = () => screen.queryByRole("button", { name: "Keep this workflow's settings" });
 const saveButton = () => screen.getByText("Save Voicemail Settings") as HTMLButtonElement;
 
-it("shows the organization's block locked while the way back is pending", () => {
+it("shows the organization's block disabled while the way back is pending", () => {
     open(ORGANIZATION, OWN);
-    expect(locked()).toBe(false);
+    expect(disabled()).toBe(false);
     expect(keep()).toBeNull();
     fireEvent.click(wayBack()!);
-    expect(locked()).toBe(true);
+    expect(disabled()).toBe(true);
     expect(keep()).not.toBeNull();
+});
+
+it("opens what the save will apply while the way back is pending, and changes nothing in it", async () => {
+    open({ ...ORGANIZATION, voicemail_action: "leave_message", voicemail_message: { recording_pk: 3 } }, OWN);
+    fireEvent.click(wayBack()!);
+    for (const name of ["Timing", "Classification model"]) {
+        const summary = screen.getByText(name);
+        expect(summary.closest("[inert]")).toBeNull();
+        for (const isOpen of [true, false, true]) {
+            summary.click();
+            expect(summary.closest("details")!.open).toBe(isOpen);
+        }
+    }
+    const controls = [...screen.getByText("Timing").closest("fieldset")!.querySelectorAll<HTMLElement>("button, input, select, textarea")];
+    expect(controls.length).toBeGreaterThanOrEqual(12);
+    expect(controls.filter((control) => !control.matches(":disabled"))).toEqual([]);
+    const states = () => controls.map((control) => [control.getAttribute("aria-checked"), (control as HTMLInputElement).value]);
+    const before = states();
+    // Unlike a dispatched event, a click() is ignored by a disabled control, as the user's is.
+    act(() => controls.forEach((control) => control.click()));
+    expect(states()).toEqual(before);
+    await pressSave();
+    expect(save.mock.lastCall![0]).toEqual({ set: [], unset: [["voicemail_detection"]] });
 });
 
 it("keeps the workflow's settings: the whole block is back as stored, with nothing to save", async () => {
@@ -128,7 +155,7 @@ it("keeps the workflow's settings: the whole block is back as stored, with nothi
     expect(onScreen()).toEqual(["azure", "house-model", OWN_KEY, "Own text"]);
     expect(screen.getByLabelText("Stored provider").textContent).toBe("azure");
     screen.getByText("Custom");
-    expect([locked(), saveButton().disabled]).toEqual([false, true]);
+    expect([disabled(), saveButton().disabled]).toEqual([false, true]);
     type("Classifier instructions", "Contestador");
     await pressSave();
     expect(save.mock.lastCall![0].unset).toEqual([]);
@@ -138,9 +165,9 @@ it("keeps the workflow's settings: the whole block is back as stored, with nothi
 it("takes edits again once the way back is saved, and stores only what is edited", async () => {
     open({ enabled: true, system_prompt: "House text\n" }, { screening_wait_ms: 5000 });
     fireEvent.click(wayBack()!);
-    expect(locked()).toBe(true);
+    expect(disabled()).toBe(true);
     await pressSave();
-    expect(locked()).toBe(false);
+    expect(disabled()).toBe(false);
     type("Screening wait (seconds)", "9");
     await pressSave();
     expect(stored()).toEqual({ screening_wait_ms: 9000 });
@@ -221,11 +248,11 @@ it("takes no edits while it saves, since the save re-seeds it", async () => {
     save.mockReturnValueOnce(new Promise<void>((resolve) => { land = resolve; }));
     open({ enabled: true });
     type("Classifier instructions", "Contestador");
-    expect(locked()).toBe(false);
+    expect(inert()).toBe(false);
     await pressSave();
-    expect(locked()).toBe(true);
+    expect(inert()).toBe(true);
     await act(async () => { land(); });
-    expect(locked()).toBe(false);
+    expect(inert()).toBe(false);
 });
 
 it("opens a block that names a provider and no key with nothing to save", async () => {
