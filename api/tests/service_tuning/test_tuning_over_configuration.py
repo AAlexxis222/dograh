@@ -10,7 +10,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from fastapi import HTTPException
 from loguru import logger
+from openai import NOT_GIVEN
 
 from api.services.configuration.cascade import (
     resolve_effective_workflow_configurations,
@@ -29,6 +31,7 @@ from api.tests.service_tuning._transport import (
     audio_config,
     capture_elevenlabs_context_init,
     capture_nova_connect,
+    chat_payload,
     user_config_tts,
 )
 
@@ -81,7 +84,133 @@ def test_llm_temperature(provider):
     path = f"llm.{provider}.temperature"
     assert _llm_temperature(provider, 0.3, None) == 0.3
     assert _llm_temperature(provider, 0.3, _resolved(path, 0.7)) == 0.7
-    assert _llm_temperature(provider, 0.3, _resolved(path, 5)) == 2.0
+    # The run's configuration allows up to 2; Bedrock takes up to 1.
+    maximum = 1.0 if provider == "aws_bedrock" else 2.0
+    assert _llm_temperature(provider, 0.3, _resolved(path, 5)) == maximum
+
+
+def _build_tuned(provider: str, model: str, tuning, **kwargs):
+    """The service and the ``service_tuning`` lines its build logged. The
+    document is handed over as stored: a run without a frozen configuration
+    never went through the ranges."""
+    warnings: list[str] = []
+    sink = logger.add(warnings.append, level="WARNING", format="{message}")
+    try:
+        llm = create_llm_service_from_provider(
+            provider,
+            model,
+            "k",
+            temperature=0.3,
+            tuning=tuning,
+            **{**_LLM_ARGS.get(provider, {}), **kwargs},
+        )
+    finally:
+        logger.remove(sink)
+    return llm, [w.strip() for w in warnings if w.startswith("service_tuning:")]
+
+
+def _sent_temperature(provider: str, llm):
+    """The temperature of the provider's request; None when it carries none."""
+    if provider == "aws_bedrock":
+        return llm._build_inference_config().get("temperature")
+    if provider == "google":
+        return llm._build_generation_params().get("temperature")
+    value = chat_payload(llm)["temperature"]
+    return None if value is NOT_GIVEN else value
+
+
+@pytest.mark.parametrize("section", ["own", "_all"])
+@pytest.mark.parametrize(
+    "provider,model,tuned,sent",
+    [
+        ("aws_bedrock", "us.amazon.nova-pro-v1:0", 1.5, 1.0),
+        ("aws_bedrock", "us.amazon.nova-pro-v1:0", -0.5, 0.0),
+        ("aws_bedrock", "us.anthropic.claude-opus-4-8-v1:0", 0.5, None),
+        ("google", "gemini-2.5-flash", 5, 2.0),
+        ("google", "gemini-3.6-flash", 0.5, None),
+        ("groq", "llama-3.3-70b-versatile", 5, 2.0),
+        ("huggingface", "some-model", 5, 2.0),
+        ("minimax", "MiniMax-M2.7", 5, 2.0),
+        ("sarvam", "sarvam-105b", 5, 2.0),
+        ("speaches", "some-model", -1, 0.0),
+        # OpenAI-family wires, models the effort matrix does not list.
+        ("openai", "o3-mini", 0.5, None),
+        ("openai", "some-model", 5, 2.0),
+        ("atlascloud", "anthropic/claude-sonnet-4.5", 1.5, 1.0),
+        ("openrouter", "anthropic/claude-opus-4.7", 0.5, None),
+        ("openrouter", "anthropic/claude-sonnet-4.5", 1.5, 1.0),
+        ("azure", "o3-mini", 0.5, None),
+        ("dograh", "default", -1, 0.0),
+    ],
+)
+def test_a_tuned_temperature_is_held_to_what_the_model_takes(
+    provider, model, tuned, sent, section
+):
+    key = provider if section == "own" else section
+    llm, warnings = _build_tuned(
+        provider, model, {"llm": {key: {"settings": {"temperature": tuned}}}}
+    )
+    assert _sent_temperature(provider, llm) == sent
+    assert len(warnings) == 1
+    assert f"llm.{key}.settings.temperature" in warnings[0] and model in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "provider,model,tuned,kwargs",
+    [
+        ("aws_bedrock", "us.amazon.nova-pro-v1:0", 1, {}),
+        ("aws_bedrock", "us.amazon.nova-pro-v1:0", 0, {}),
+        ("openrouter", "anthropic/claude-sonnet-4.5", 0.7, {}),
+        ("openrouter", "meta-llama/llama-3.3-70b", 2.0, {}),
+        # The server decides the maximum: none is declared for these.
+        ("speaches", "some-model", 5, {}),
+        ("dograh", "default", 5, {}),
+        ("openai", "some-model", 3, {"base_url": "https://llm.example.com/v1"}),
+    ],
+)
+def test_a_tuned_temperature_the_model_takes_is_sent_as_written(
+    provider, model, tuned, kwargs
+):
+    llm, warnings = _build_tuned(
+        provider,
+        model,
+        {"llm": {provider: {"settings": {"temperature": tuned}}}},
+        **kwargs,
+    )
+    assert _sent_temperature(provider, llm) == tuned
+    assert warnings == []
+
+
+def test_vertex_holds_a_tuned_temperature_to_what_the_model_takes():
+    def sent(model, tuned):
+        with patch(
+            "api.services.pipecat.service_factory.DograhGoogleVertexLLMService"
+        ) as cls:
+            _build_tuned(
+                "google_vertex",
+                model,
+                {"llm": {"google_vertex": {"settings": {"temperature": tuned}}}},
+                project_id="demo-project",
+            )
+        return cls.call_args.kwargs["settings"].given_fields().get("temperature")
+
+    assert sent("gemini-2.5-flash", 0.7) == 0.7
+    assert sent("gemini-2.5-flash", 5) == 2.0
+    assert sent("gemini-3.6-flash", 0.5) is None
+
+
+def test_a_listed_openai_model_keeps_the_rule_of_its_effort():
+    def tuned(effort):
+        openai = {
+            "settings": {"temperature": 0.7},
+            "options": {"reasoning": {"effort": effort}},
+        }
+        return _build_tuned("openai", "gpt-5.4", {"llm": {"openai": openai}})
+
+    llm, warnings = tuned("none")
+    assert _sent_temperature("openai", llm) == 0.7 and warnings == []
+    with pytest.raises(HTTPException, match="gpt-5.4 over chat/completions"):
+        tuned("low")
 
 
 def _ultravox_temperature(value, tuning):
