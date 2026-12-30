@@ -4,6 +4,7 @@ import inspect
 import pytest
 from pydantic import ValidationError
 
+from api.schemas.service_tuning import LLMScope
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
 from api.services.configuration import service_tuning_bounds as bounds
 from api.services.pipecat import service_tuning_specs as specs
@@ -408,6 +409,12 @@ def test_fields_raises_on_a_name_that_is_not_a_field():
 
     with pytest.raises(ValueError, match=r"OpenAILLMSettings: not fields: \['typo'\]"):
         specs._fields(OpenAILLMSettings, "typo")
+
+
+def test_every_scope_flag_is_off_until_it_is_set():
+    assert LLMScope().model_dump() == dict.fromkeys(
+        ["inference", "extraction", "voicemail", "filler", "qa"], False
+    )
 
 
 def test_scope_flags_and_forbid_extra():
