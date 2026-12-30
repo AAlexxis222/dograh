@@ -423,12 +423,15 @@ _RESPONSES = {"llm": {"openai": {"options": {"api": "responses"}}}}
         # A reasoning model takes the cap under one name only.
         ("openai", "gpt-5-mini", None, {"max_completion_tokens": 2048}),
         ("openai", "gpt-5.4", None, {"max_completion_tokens": 2048}),
+        ("openai", "o3-mini", None, {"max_completion_tokens": 2048}),
+        ("openrouter", "openai/o4-mini", None, {"max_completion_tokens": 2048}),
         ("openai", "gpt-5.4", _RESPONSES, {"max_output_tokens": 2048}),
         ("openai", "gpt-4.1", _RESPONSES, {"max_output_tokens": 2048}),
         # A tuned cap is the one a call would run with.
         ("openai", "gpt-4.1", _cap(max_tokens=60), {"max_tokens": 60}),
         ("openai", "gpt-4.1", _cap("_all", max_tokens=60), {"max_tokens": 60}),
         ("openai", "gpt-5.4", _cap(max_tokens=60), {"max_completion_tokens": 60}),
+        ("openai", "o3-mini", _cap(max_tokens=60), {"max_completion_tokens": 60}),
         (
             "openai",
             "gpt-4.1",

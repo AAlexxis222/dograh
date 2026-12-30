@@ -5,6 +5,7 @@ its wire equivalent is ``_build_generation_params`` (google/llm.py:364-404),
 the dict handed to ``GenerateContentConfig``.
 """
 
+from secrets import token_hex
 from types import SimpleNamespace
 
 import pytest
@@ -146,6 +147,50 @@ def test_gpt5_max_tokens_is_translated_on_every_openai_compatible_wire(provider,
         )
     )
     assert p["max_completion_tokens"] == 400 and p["max_tokens"] is NOT_GIVEN
+
+
+def _tuned_payload(provider, model, **settings):
+    llm = create_llm_service_from_provider(
+        provider=provider,
+        model=model,
+        api_key=token_hex(8),
+        endpoint="https://example.openai.azure.com",
+        tuning={"llm": {provider: {"settings": settings}}},
+    )
+    return chat_payload(llm)
+
+
+@pytest.mark.parametrize(
+    "provider, model",
+    [
+        ("openai", "o1"),
+        ("openai", "o3-mini"),
+        ("openai", "o4-mini-2025-04-16"),
+        ("atlascloud", "openai/o3"),
+        ("openrouter", "openai/o4-mini"),
+        ("azure", "o3"),
+        ("dograh", "o1-mini"),
+    ],
+)
+def test_an_o_series_model_takes_the_cap_as_max_completion_tokens(provider, model):
+    uncapped = _tuned_payload(provider, model, top_p=0.5, seed=7)
+    assert uncapped["max_completion_tokens"] is NOT_GIVEN
+    # The cap is all that changes in the request.
+    assert _tuned_payload(provider, model, top_p=0.5, seed=7, max_tokens=400) == {
+        **uncapped,
+        "max_completion_tokens": 400,
+    }
+    both = _tuned_payload(provider, model, max_tokens=400, max_completion_tokens=900)
+    assert (both["max_tokens"], both["max_completion_tokens"]) == (NOT_GIVEN, 900)
+
+
+@pytest.mark.parametrize(
+    "model", ["gpt-4o", "gpt-oss-120b", "o2-mini", "o30", "foo3-mini", "grok-3-mini"]
+)
+def test_any_other_unlisted_model_keeps_the_cap_as_max_tokens(model):
+    payload = _tuned_payload("openai", model, max_tokens=400)
+    assert payload["max_tokens"] == 400
+    assert payload["max_completion_tokens"] is NOT_GIVEN
 
 
 # Untuned, the openrouter and azure branches hardcode ``temperature: 0.1`` in
