@@ -1092,6 +1092,7 @@ async def _run_pipeline_impl(
         # Voice calls hand final extraction to the completion worker after hangup.
         defer_final_extraction=True,
     )
+    engine.active_agent.service_tuning = service_tuning
 
     # Create pipeline components
     audio_buffer, context = create_pipeline_components(audio_config)
@@ -1412,7 +1413,6 @@ async def _run_pipeline_impl(
         agent.workflow_id = workflow_id
         agent.definition_id = run_definition.id
         agent.workflow_name = workflow.name
-        agent.service_tuning = service_tuning
         agent.is_child = True
         agent.worker = None
     else:

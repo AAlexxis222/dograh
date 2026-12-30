@@ -768,6 +768,7 @@ async def execute_text_chat_pending_turn(
         # its extraction for the completion worker.
         defer_final_extraction=True,
     )
+    engine.active_agent.service_tuning = run_configs.get("service_tuning")
     engine.active_agent.workflow_id = workflow.id
     engine.active_agent.definition_id = run_definition.id
     engine.active_agent.model_configuration_snapshot = dict(
@@ -1075,6 +1076,7 @@ async def freeze_text_chat_final_extraction(
             call_dispositions=call_dispositions,
             defer_final_extraction=True,
         )
+        engine.active_agent.service_tuning = run_configs.get("service_tuning")
         engine.active_agent.workflow_id = workflow_run.workflow_id
         engine.active_agent.definition_id = run_definition.id
         engine.active_agent.model_configuration_snapshot = dict(

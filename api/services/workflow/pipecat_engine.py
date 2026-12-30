@@ -44,6 +44,7 @@ from api.services.pipecat.audio_playback import play_audio
 from api.services.pipecat.call_monitor_processor import CallMonitorProcessor
 from api.services.pipecat.call_opening import CallOpening
 from api.services.pipecat.greeting import GreetingController
+from api.services.pipecat.service_tuning import tuning_for_final_extraction
 from api.services.pipecat.speech_playback import (
     PlaybackOutcome,
     SpeechPlayback,
@@ -935,6 +936,7 @@ class PipecatEngine:
             "model_configuration_snapshot": deepcopy(
                 agent.model_configuration_snapshot
             ),
+            "service_tuning": tuning_for_final_extraction(agent.service_tuning),
         }
 
     async def _defer_terminal_extraction(
@@ -996,6 +998,7 @@ class PipecatEngine:
                 "model_configuration_snapshot": deepcopy(
                     agent.model_configuration_snapshot
                 ),
+                "service_tuning": tuning_for_final_extraction(agent.service_tuning),
             },
         }
         self._final_extraction_metadata = {

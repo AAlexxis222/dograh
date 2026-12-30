@@ -72,7 +72,7 @@ async def _close_llm(llm: Any) -> None:
                     )
 
 
-async def _create_llm(user_config, correlation_id):
+async def _create_llm(user_config, correlation_id, tuning=None):
     # Vertex constructors refresh credentials synchronously. Keep that network
     # request off the worker loop, including when the extraction deadline expires.
     task = asyncio.create_task(
@@ -81,6 +81,8 @@ async def _create_llm(user_config, correlation_id):
             user_config,
             correlation_id=correlation_id,
             usage_context="variable_extraction",
+            tuning=tuning,
+            role="extraction",
         )
     )
     try:
@@ -183,6 +185,8 @@ async def run_final_extraction(run_id: int, organization_id: int, token: str) ->
             lambda: _create_llm(
                 config,
                 (run.initial_context or {}).get(MPS_CORRELATION_ID_CONTEXT_KEY),
+                # Absent from a request stored before it was frozen.
+                request.get("service_tuning"),
             )
         )
         try:

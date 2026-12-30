@@ -30,6 +30,7 @@ from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.services.settings import LLMSettings
 
 from api.db import db_client
+from api.services.configuration.cascade import load_effective_workflow_configurations
 from api.services.configuration.model_connections import resolve_model_configuration
 from api.services.configuration.run_model_configuration import (
     get_workflow_model_override,
@@ -352,6 +353,12 @@ async def compare_recent_prompts(
     if resolved.effective.is_realtime:
         raise ValueError("Replay currently requires a text LLM configuration")
     replay_config = resolved.effective.model_copy(update={"llm_fallback": None})
+    # The document a run of this definition freezes: a sample answers with it.
+    run_configs = (
+        await load_effective_workflow_configurations(
+            db_client, organization_id=organization_id, definition_id=definition.id
+        )
+    ).effective
     has_recordings = await db_client.has_active_recordings(organization_id)
     functions = {
         node_id: await preview_node_functions(graph.nodes[node_id], organization_id)
@@ -385,7 +392,11 @@ async def compare_recent_prompts(
                         if values:
                             messages.insert(0, CallContextMessage(values))
                 llm = await build_resolving_service_hosts(
-                    create_llm_service, replay_config, spoken_output=False
+                    create_llm_service,
+                    replay_config,
+                    spoken_output=False,
+                    tuning=run_configs.get("service_tuning"),
+                    role="conversation",
                 )
                 await llm._update_settings(
                     LLMSettings(system_instruction=prompt.text, max_tokens=2048)

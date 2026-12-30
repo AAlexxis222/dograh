@@ -9,6 +9,7 @@ apply_update :258-264). Nothing is routed through ``extra``.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any, Literal, TypeVar
 
@@ -105,6 +106,21 @@ def llm_tuning_applies(document: dict | None, role: LLMRole) -> bool:
     if role == "conversation":
         return True
     return bool((document.get("scope") or {}).get(role))
+
+
+def tuning_for_final_extraction(document: dict | None) -> dict[str, Any] | None:
+    """The part of a visit's document the final extraction builds its LLM with.
+
+    It is stored in the run's logs, which are read back unmasked, so it leaves
+    ``ctor`` out: that is where a URL travels, and no LLM build reads it.
+    """
+    llm = {}
+    for provider, tuning in ((document or {}).get("llm") or {}).items():
+        kept = {name: (tuning or {}).get(name) for name in ("settings", "options")}
+        kept = {name: deepcopy(section) for name, section in kept.items() if section}
+        if kept:
+            llm[provider] = kept
+    return {"llm": llm, "scope": dict(document.get("scope") or {})} if llm else None
 
 
 def llm_document_for_role(document: dict | None, role: LLMRole) -> dict | None:
