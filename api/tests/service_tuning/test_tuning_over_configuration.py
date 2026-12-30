@@ -18,8 +18,13 @@ from api.services.configuration.cascade import (
     resolve_effective_workflow_configurations,
 )
 from api.services.configuration.registry import (
+    REGISTRY,
     DeepgramSTTConfiguration,
     DeepgramTTSConfiguration,
+    ServiceType,
+)
+from api.services.configuration.service_tuning_bounds import (
+    SERVICE_TUNING_NUMERIC_BOUNDS,
 )
 from api.services.pipecat.service_factory import (
     create_llm_service_from_provider,
@@ -27,6 +32,7 @@ from api.services.pipecat.service_factory import (
     create_stt_service,
     create_tts_service,
 )
+from api.services.pipecat.service_tuning_specs import SPECS
 from api.tests.service_tuning._transport import (
     audio_config,
     capture_elevenlabs_context_init,
@@ -43,6 +49,70 @@ def _resolved(path: str, value) -> dict:
     return resolve_effective_workflow_configurations(
         organization_defaults=None, definition_configurations=document
     ).effective["service_tuning"]
+
+
+# Where a knob exists twice: the ``service_tuning`` path and the field of the
+# model configuration that sets the same value.
+_CONFIGURED_TWIN = {
+    ("stt", "deepgram", "endpointing"): "endpointing_ms",
+    ("tts", "cartesia", "generation_config", "speed"): "speed",
+    ("tts", "cartesia", "generation_config", "volume"): "volume",
+    ("tts", "deepgram", "speed"): "speed",
+    ("tts", "dograh", "speed"): "speed",
+    ("tts", "google", "speaking_rate"): "speed",
+    ("tts", "inworld", "speaking_rate"): "speed",
+    ("tts", "minimax", "speed"): "speed",
+    ("tts", "minimax", "volume"): "volume",
+    ("tts", "rime", "speedAlpha"): "speed",
+    ("tts", "sarvam", "pace"): "speed",
+    ("tts", "smallest", "speed"): "speed",
+    ("tts", "speaches", "speed"): "speed",
+}
+_DIFFERENT_ON_PURPOSE = {
+    # Tuning takes 0.7-1.2, what the websocket accepts. The configuration keeps
+    # 0.1-2.0: narrowing it would refuse configurations already stored.
+    ("tts", "elevenlabs", "speed"),
+    # The tuned ``rate`` is a string of SSML, which the clamp skips.
+    ("tts", "azure_speech", "speed"),
+}
+
+
+def _limits(field) -> dict[str, float]:
+    return {
+        name: getattr(item, name)
+        for item in field.metadata
+        for name in ("ge", "gt", "le", "lt")
+        if hasattr(item, name)
+    }
+
+
+def test_a_knob_that_is_also_configured_has_the_range_of_its_field():
+    table = {
+        path[1:3] + path[4:]: (minimum, maximum)
+        for path, minimum, maximum in SERVICE_TUNING_NUMERIC_BOUNDS
+    }
+    for path, field_name in _CONFIGURED_TWIN.items():
+        kind, provider = path[:2]
+        field = REGISTRY[ServiceType[kind.upper()]][provider].model_fields[field_name]
+        limits, (minimum, maximum) = _limits(field), table[path]
+        assert maximum == limits["le"], path
+        if "gt" in limits:
+            # The clamp returns its own bound, so an exclusive one is not it.
+            assert limits["gt"] < minimum <= limits["gt"] + 0.01, path
+        else:
+            assert minimum == limits["ge"], path
+
+    # And no field with a range is missing from the list above.
+    ranged = {
+        (kind, provider, name)
+        for kind in ("stt", "tts")
+        for provider, config in REGISTRY[ServiceType[kind.upper()]].items()
+        if (kind, provider) in SPECS
+        for name, field in config.model_fields.items()
+        if _limits(field)
+    }
+    twins = {(*path[:2], name) for path, name in _CONFIGURED_TWIN.items()}
+    assert ranged == twins | _DIFFERENT_ON_PURPOSE
 
 
 _LLM_ARGS = {
@@ -310,6 +380,9 @@ _CARTESIA_CONFIGURED = {"speed": 1.2, "volume": 0.8}
         (_CARTESIA_CONFIGURED, None, None),
         (_CARTESIA_CONFIGURED, {}, _CARTESIA_CONFIGURED),
         ({}, {"speed": 0.9}, {"speed": 0.9}),
+        # Each value inside is held to its own range.
+        ({}, {"speed": 9, "volume": 9}, {"speed": 1.5, "volume": 2.0}),
+        ({}, {"speed": 0.1, "volume": 0.1}, {"speed": 0.6, "volume": 0.5}),
     ],
 )
 def test_cartesia_generation_config(configured, tuned, sent):
@@ -331,6 +404,53 @@ def test_minimax_tts_volume():
 
     assert volume(None) == 0.5
     assert volume(_resolved("tts.minimax.volume", 2.0)) == 2.0
+    # MiniMax takes no volume of zero.
+    assert 0 < volume(_resolved("tts.minimax.volume", 0)) <= 0.01
+    assert 0 < volume(_resolved("tts.minimax.volume", -1)) <= 0.01
+    assert volume(_resolved("tts.minimax.volume", 50)) == 10.0
+
+
+@pytest.mark.parametrize(
+    "provider,service,name,minimum,maximum",
+    [
+        ("dograh", "DograhTTSService", "speed", 0.5, 2.0),
+        ("google", "GoogleTTSService", "speaking_rate", 0.25, 2.0),
+        ("inworld", "InworldTTSService", "speaking_rate", 0.25, 4.0),
+        ("minimax", "MiniMaxTTSService", "speed", 0.5, 2.0),
+        ("rime", "RimeTTSService", "speedAlpha", 0.5, 2.0),
+        ("sarvam", "SarvamTTSService", "pace", 0.5, 2.0),
+        ("smallest", "SmallestTTSService", "speed", 0.5, 2.0),
+        ("speaches", "SpeachesTTSService", "speed", 0.25, 4.0),
+    ],
+)
+def test_a_tuned_tts_speed_reaches_the_service_within_its_range(
+    provider, service, name, minimum, maximum
+):
+    def used(tuned):
+        config = user_config_tts(
+            provider, model="some-model", group_id="g", base_url="https://api.example"
+        )
+        with patch(f"api.services.pipecat.service_factory.{service}") as cls:
+            create_tts_service(
+                config,
+                audio_config(),
+                tuning=_resolved(f"tts.{provider}.{name}", tuned),
+            )
+        return getattr(cls.call_args.kwargs["settings"], name)
+
+    assert used(0) == minimum
+    assert used(50) == maximum
+    for within in (minimum, 1.1, maximum):
+        assert used(within) == within
+
+
+def test_azure_tts_rate_is_a_string_no_range_applies_to():
+    service = create_tts_service(
+        user_config_tts("azure_speech", model="neural", region="westeurope"),
+        audio_config(),
+        tuning=_resolved("tts.azure_speech.rate", "5.0"),
+    )
+    assert service._settings.rate == "5.0"
 
 
 async def test_deepgram_nova_endpointing():
@@ -345,3 +465,6 @@ async def test_deepgram_nova_endpointing():
 
     assert await endpointing(None) == "400"
     assert await endpointing(_resolved("stt.deepgram.endpointing", 250)) == "250"
+    # The value travels as text, so a bound must read as a whole number.
+    assert await endpointing(_resolved("stt.deepgram.endpointing", 1)) == "10"
+    assert await endpointing(_resolved("stt.deepgram.endpointing", 9000)) == "2000"
