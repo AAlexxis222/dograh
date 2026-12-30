@@ -6,7 +6,6 @@ from typing import Any
 
 from loguru import logger
 from pipecat.processors.aggregators.llm_context import LLMContext
-from pipecat.services.openai.base_llm import BaseOpenAILLMService
 from pipecat.utils.run_context import set_current_org_id, set_current_run_id
 
 from api.db import db_client
@@ -25,9 +24,11 @@ from api.services.configuration.run_model_configuration import (
     get_effective_ai_model_configuration_for_run,
 )
 from api.services.managed_model_services import MPS_CORRELATION_ID_CONTEXT_KEY
-from api.services.pipecat.extraction_llm import RETRY_DELAYS, retry_unresolved_host
-from api.services.pipecat.fallback_llm import FallbackLLMProcessor
-from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
+from api.services.pipecat.extraction_llm import (
+    RETRY_DELAYS,
+    close_llm,
+    retry_unresolved_host,
+)
 from api.services.pipecat.service_factory import create_llm_service
 from api.services.pipecat.tracing_config import build_remote_parent_context
 from api.services.pipecat.usage_metrics import InferenceUsage
@@ -49,32 +50,6 @@ FINAL_EXTRACTION_BUDGET_SECONDS = 60.0
 EXTRACTION_ATTEMPT_TIMEOUT_SECONDS = 15.0
 
 
-async def _close_llm(llm: Any) -> None:
-    try:
-        async with asyncio.timeout(5):
-            await llm.cleanup()
-    except Exception as exc:  # noqa: BLE001 - cleanup must not discard extraction results
-        logger.warning(
-            "Final extraction client cleanup failed ({})", type(exc).__name__
-        )
-    finally:
-        # Pipecat's OpenAI-compatible services own an SDK client but their
-        # processor cleanup does not close it. Fallbacks own several services.
-        processors = llm.processors if isinstance(llm, FallbackLLMProcessor) else [llm]
-        for processor in processors:
-            if isinstance(
-                processor, (BaseOpenAILLMService, DograhOpenAIResponsesLLMService)
-            ):
-                try:
-                    async with asyncio.timeout(5):
-                        await processor._client.close()
-                except Exception as exc:  # noqa: BLE001 - attempt each client's cleanup
-                    logger.warning(
-                        "Final extraction HTTP client cleanup failed ({})",
-                        type(exc).__name__,
-                    )
-
-
 async def _create_llm(user_config, correlation_id, tuning=None):
     # Vertex constructors refresh credentials synchronously. Keep that network
     # request off the worker loop, including when the extraction deadline expires.
@@ -94,7 +69,7 @@ async def _create_llm(user_config, correlation_id, tuning=None):
 
         def close_late_client(done):
             if not done.cancelled() and done.exception() is None:
-                asyncio.create_task(_close_llm(done.result()))
+                asyncio.create_task(close_llm(done.result()))
 
         task.add_done_callback(close_late_client)
         raise
@@ -208,7 +183,7 @@ async def run_final_extraction(run_id: int, organization_id: int, token: str) ->
                 organization_id=organization_id,
             )
         finally:
-            await _close_llm(llm)
+            await close_llm(llm)
 
     try:
         async with asyncio.timeout(FINAL_EXTRACTION_BUDGET_SECONDS):

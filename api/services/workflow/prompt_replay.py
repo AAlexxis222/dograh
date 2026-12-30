@@ -36,13 +36,13 @@ from api.services.configuration.run_model_configuration import (
     get_workflow_model_override,
 )
 from api.services.gen_ai.json_parser import parse_llm_json
+from api.services.pipecat.extraction_llm import close_llm
 from api.services.pipecat.pipeline_worker import DograhPipelineWorker
 from api.services.pipecat.service_factory import create_llm_service
 from api.services.pipecat.usage_metrics import gross_prompt_tokens
 from api.services.pipecat.worker_runner import run_pipeline_worker
 from api.services.security.egress_guard import build_resolving_service_hosts
 from api.services.workflow.dto import ReactFlowDTO
-from api.services.workflow.final_extraction import _close_llm
 from api.services.workflow.pipecat_engine_context_composer import (
     compose_system_prompt_for_node,
 )
@@ -441,7 +441,7 @@ async def compare_recent_prompts(
                 }
             finally:
                 if llm is not None:
-                    await _close_llm(llm)
+                    await close_llm(llm)
 
     results = []
     # Keep the two layouts interleaved; two independent samples measure the
@@ -562,7 +562,7 @@ async def compare_recent_prompts(
             }
     finally:
         if judge is not None:
-            await _close_llm(judge)
+            await close_llm(judge)
 
     def agreement(left, right):
         return (

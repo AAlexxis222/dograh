@@ -20,6 +20,7 @@ from api.schemas.workflow_configurations import CallDispositionOption
 from api.services.configuration import model_connections
 from api.services.configuration.registry import OpenRouterLLMConfiguration
 from api.services.pipecat import tracing_config
+from api.services.pipecat.extraction_llm import close_llm
 from api.services.pipecat.service_factory import create_llm_service
 from api.services.pipecat.service_urls import validate_runtime_service_url
 from api.services.security import egress_guard
@@ -894,7 +895,7 @@ async def test_standalone_client_can_be_created_and_closed_off_pipeline(api):
     }
     llm = await service._create_llm(config, None, tuning)
     assert not llm._client.is_closed()
-    await service._close_llm(llm)
+    await close_llm(llm)
     assert llm._client.is_closed()
 
 
@@ -917,6 +918,6 @@ async def test_fallback_cleanup_closes_every_owned_sdk_client(
         monkeypatch.setattr(
             llm, "cleanup", AsyncMock(side_effect=RuntimeError("cleanup failed"))
         )
-    await service._close_llm(llm)
+    await close_llm(llm)
     assert primary._client.is_closed()
     assert fallback._client.is_closed()

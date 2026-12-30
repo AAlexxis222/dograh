@@ -11,8 +11,8 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 
 from api.schemas.prompt_preview import PromptReplayRequest
 from api.schemas.workflow_configurations import PromptVariablesConfiguration
+from api.services.pipecat.extraction_llm import close_llm
 from api.services.pipecat.service_factory import create_llm_service_from_provider
-from api.services.workflow.final_extraction import _close_llm
 from api.services.workflow.pipecat_engine import PipecatEngine
 from api.services.workflow.prompt_preview import prewarm_published_prompts
 from api.services.workflow.prompt_variables import CallContextMessage
@@ -67,7 +67,7 @@ async def test_node_setup_automatically_selects_cache_policy(
         else:
             registry.prewarm.assert_not_called()
     finally:
-        await _close_llm(llm)
+        await close_llm(llm)
 
 
 @pytest.mark.asyncio
