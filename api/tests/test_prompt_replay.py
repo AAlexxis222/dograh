@@ -437,6 +437,11 @@ _RESPONSES = {"llm": {"openai": {"options": {"api": "responses"}}}}
             _cap(max_tokens=60, max_completion_tokens=70),
             {"max_tokens": 60, "max_completion_tokens": 70},
         ),
+        # The factory drops all tuning on Hopper, a cap included.
+        ("hopper", "llama-3.3-70b", None, {"max_tokens": 2048}),
+        ("hopper", "llama-3.3-70b", _cap("_all", max_tokens=60), {"max_tokens": 2048}),
+        # Untuned, it answers with tools at an effort a tuned call is refused at.
+        ("openai", "gpt-6-luna", None, {"max_completion_tokens": 2048}),
         # Neither of these caps the model that is sampled.
         ("openai", "gpt-4.1", _cap("groq", max_tokens=60), {"max_tokens": 2048}),
         ("openai", "gpt-4.1", _cap("_all", max_tokens=None), {"max_tokens": 2048}),
