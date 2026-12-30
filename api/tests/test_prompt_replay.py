@@ -1,11 +1,15 @@
+from copy import deepcopy
 from datetime import UTC, datetime
 from secrets import token_hex
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from pipecat.processors.aggregators.llm_context import LLMContext
 
-from api.services.configuration.registry import OpenAILLMService
+from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
+from api.schemas.workflow_configurations import PromptVariablesConfiguration
+from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
 from api.services.pipecat.realtime_feedback_events import (
     build_bot_text_event,
     build_function_call_end_event,
@@ -13,15 +17,15 @@ from api.services.pipecat.realtime_feedback_events import (
     build_ttfb_metric_event,
     build_user_transcription_event,
 )
-from api.services.pipecat.service_factory import create_llm_service
+from api.services.workflow import prompt_replay
 from api.services.workflow.prompt_replay import (
-    _sample_settings,
     reconstruct_replay_turns,
     replay_sample_metrics,
     run_replay_inference,
 )
 from api.services.workflow.prompt_variables import resolve_call_variables
-from api.tests.service_tuning._transport import chat_payload
+from api.tests.conftest import DEFAULT_WORKFLOW_DEFINITION
+from api.tests.service_tuning._transport import chat_payload, responses_payload
 from api.utils.template_renderer import render_template, template_clock
 from pipecat.tests import MockLLMService
 
@@ -331,25 +335,152 @@ def test_sample_metrics_use_gross_input_and_exclude_failed_requests():
     assert metrics["A2"]["cached_share"] is None
 
 
+async def _replayed(monkeypatch, llm, llm_tuning):
+    """The clients one replayed turn is sampled with, and its result."""
+    run = SimpleNamespace(
+        id=1,
+        created_at=datetime(2026, 11, 8, tzinfo=UTC),
+        initial_context={},
+        logs={
+            "realtime_feedback_events": [
+                build_user_transcription_event(text="Hello", final=True),
+                build_bot_text_event(text="Hi"),
+            ]
+        },
+    )
+    config = EffectiveAIModelConfiguration.model_validate(
+        {"llm": {"api_key": token_hex(8), **llm}}
+    )
+    for owner, name, value in (
+        (prompt_replay.db_client, "get_prompt_replay_runs", [run]),
+        (prompt_replay.db_client, "has_active_recordings", False),
+        (
+            prompt_replay,
+            "resolve_model_configuration",
+            SimpleNamespace(effective=config),
+        ),
+        (
+            prompt_replay,
+            "load_effective_workflow_configurations",
+            SimpleNamespace(effective={"service_tuning": llm_tuning}),
+        ),
+        (prompt_replay, "preview_node_functions", []),
+    ):
+        monkeypatch.setattr(owner, name, AsyncMock(return_value=value))
+    sampled = []
+
+    async def infer(client, _context):
+        sampled.append(client)
+        # No text, so the judge has nothing to compare and sends no request.
+        return {
+            "text": "",
+            "tool_calls": [],
+            "usage": {},
+            "error": None,
+            "ttft_seconds": 0.1,
+        }
+
+    monkeypatch.setattr(prompt_replay, "run_replay_inference", infer)
+    result = await prompt_replay.compare_recent_prompts(
+        organization_id=7,
+        workflow_id=12,
+        definition=SimpleNamespace(
+            id=5, workflow_json=DEFAULT_WORKFLOW_DEFINITION, workflow_configurations={}
+        ),
+        config=PromptVariablesConfiguration(),
+    )
+    return sampled, result
+
+
+def _caps(client):
+    build = (
+        responses_payload
+        if isinstance(client, DograhOpenAIResponsesLLMService)
+        else chat_payload
+    )
+    names = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+    # NOT_GIVEN stays in the parameters and the client leaves it out.
+    return {n: v for n, v in build(client).items() if n in names and type(v) is int}
+
+
+def _cap(provider="openai", **settings):
+    return {"llm": {provider: {"settings": settings}}}
+
+
+_RESPONSES = {"llm": {"openai": {"options": {"api": "responses"}}}}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "tuned,sent",
+    "provider,model,tuning,sent",
     [
-        ({}, {"max_tokens": 2048}),
-        ({"max_tokens": 500}, {"max_tokens": 2048}),
-        # The API refuses a request that carries both caps.
-        ({"max_completion_tokens": 500}, {"max_completion_tokens": 500}),
+        ("openai", "gpt-4.1", None, {"max_tokens": 2048}),
+        ("groq", "llama-3.3-70b-versatile", None, {"max_tokens": 2048}),
+        # A reasoning model takes the cap under one name only.
+        ("openai", "gpt-5-mini", None, {"max_completion_tokens": 2048}),
+        ("openai", "gpt-5.4", None, {"max_completion_tokens": 2048}),
+        ("openai", "gpt-5.4", _RESPONSES, {"max_output_tokens": 2048}),
+        ("openai", "gpt-4.1", _RESPONSES, {"max_output_tokens": 2048}),
+        # A tuned cap is the one a call would run with.
+        ("openai", "gpt-4.1", _cap(max_tokens=60), {"max_tokens": 60}),
+        ("openai", "gpt-4.1", _cap("_all", max_tokens=60), {"max_tokens": 60}),
+        ("openai", "gpt-5.4", _cap(max_tokens=60), {"max_completion_tokens": 60}),
+        (
+            "openai",
+            "gpt-4.1",
+            _cap(max_completion_tokens=60),
+            {"max_completion_tokens": 60},
+        ),
+        (
+            "openai",
+            "gpt-4.1",
+            _cap(max_tokens=60, max_completion_tokens=70),
+            {"max_tokens": 60, "max_completion_tokens": 70},
+        ),
+        # Neither of these caps the model that is sampled.
+        ("openai", "gpt-4.1", _cap("groq", max_tokens=60), {"max_tokens": 2048}),
+        ("openai", "gpt-4.1", _cap("_all", max_tokens=None), {"max_tokens": 2048}),
+        (
+            "openai",
+            "gpt-5.4",
+            _cap(max_completion_tokens=None),
+            {"max_completion_tokens": 2048},
+        ),
     ],
 )
-async def test_replay_sample_carries_one_output_cap(tuned, sent):
-    config = OpenAILLMService(api_key=token_hex(8), model="gpt-4.1")
-    llm = create_llm_service(
-        SimpleNamespace(llm=config),
-        tuning={"llm": {"openai": {"settings": tuned}}},
-        role="conversation",
+async def test_a_sample_is_capped_as_the_model_takes_it(
+    monkeypatch, provider, model, tuning, sent
+):
+    stored = deepcopy(tuning)
+    sampled, _ = await _replayed(
+        monkeypatch, {"provider": provider, "model": model}, tuning
     )
-    await llm._update_settings(_sample_settings(llm, "Hello"))
-    payload = chat_payload(llm)
-    caps = ("max_tokens", "max_completion_tokens")
-    # NOT_GIVEN stays in the parameters and the client leaves it out.
-    assert {n: payload[n] for n in caps if isinstance(payload.get(n), int)} == sent
+    assert [_caps(client) for client in sampled] == [sent] * 4
+    assert tuning == stored
+
+
+@pytest.mark.asyncio
+async def test_a_sample_keeps_the_rest_of_the_tuning_next_to_the_cap(monkeypatch):
+    sampled, _ = await _replayed(
+        monkeypatch,
+        {"provider": "openai", "model": "gpt-4.1"},
+        {
+            "llm": {
+                "_all": {"settings": {"temperature": 0.4}},
+                "openai": {"settings": {"top_p": 0.5}, "options": {"api": "responses"}},
+            }
+        },
+    )
+    payload = responses_payload(sampled[0])
+    assert (payload["temperature"], payload["top_p"]) == (0.4, 0.5)
+    assert payload.get("max_output_tokens") == 2048
+
+
+@pytest.mark.asyncio
+async def test_the_result_says_which_cap_the_samples_ran_with(monkeypatch):
+    _, result = await _replayed(
+        monkeypatch, {"provider": "openai", "model": "gpt-4.1"}, None
+    )
+    (notice,) = [text for text in result["notices"] if "output cap" in text]
+    assert "2,048-token output cap" in notice
+    assert "a cap tuned in the workflow takes its place" in notice
