@@ -282,7 +282,7 @@ async def test_the_first_visit_takes_each_setting_from_the_frozen_document(
 
 
 class _ServicesBuilt(Exception):
-    """Raised by the first database write after the call-scoped services are built."""
+    """Raised once the call-scoped services and the engine are built."""
 
 
 @pytest.mark.asyncio
@@ -299,13 +299,25 @@ class _ServicesBuilt(Exception):
 async def test_realtime_extraction_shares_the_inference_llm_only_when_tuned_alike(
     monkeypatch, scope, roles
 ):
-    """The rule of the cascade path, over the LLM a realtime call has on offer."""
+    """The rule of the cascade path, over the LLM a realtime call has on offer.
+    Its agent keeps the tuning: the end of the call freezes it from there."""
     tuning = {**TUNING, "scope": scope}
     db = run_pipeline_module.db_client
     workflow = SimpleNamespace(id=1, organization_id=5, name="Agent")
     monkeypatch.setattr(db, "get_workflow", AsyncMock(return_value=workflow))
+    monkeypatch.setattr(db, "update_workflow_run", AsyncMock())
+    monkeypatch.setattr(db, "has_active_recordings", AsyncMock(return_value=False))
+    engines = []
+
+    def build_engine(**kwargs):
+        engines.append(PipecatEngine(**kwargs))
+        return engines[-1]
+
+    monkeypatch.setattr(run_pipeline_module, "PipecatEngine", build_engine)
     monkeypatch.setattr(
-        db, "update_workflow_run", AsyncMock(side_effect=_ServicesBuilt)
+        run_pipeline_module,
+        "create_pipeline_components",
+        Mock(side_effect=_ServicesBuilt),
     )
     monkeypatch.setattr(
         "api.services.managed_model_services.ensure_mps_correlation_id",
@@ -335,7 +347,7 @@ async def test_realtime_extraction_shares_the_inference_llm_only_when_tuned_alik
                 definition=SimpleNamespace(id=1, workflow_json=WORKFLOW_DEFINITION),
             ),
             resolved_user_config=SimpleNamespace(
-                is_realtime=True, realtime=model, llm=model
+                is_realtime=True, realtime=model, llm=model, embeddings=None
             ),
             organization_id=5,
             run_configurations={
@@ -347,3 +359,4 @@ async def test_realtime_extraction_shares_the_inference_llm_only_when_tuned_alik
     assert create_realtime.call_args.kwargs["tuning"] == tuning
     assert [c.kwargs["role"] for c in create_llm.call_args_list] == roles
     assert all(c.kwargs["tuning"] == tuning for c in create_llm.call_args_list)
+    assert [engine.active_agent.service_tuning for engine in engines] == [tuning]

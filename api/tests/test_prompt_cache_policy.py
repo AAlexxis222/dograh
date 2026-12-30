@@ -199,7 +199,10 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
         "api.services.pipecat.prompt_cache.get_prompt_cache_registry",
         lambda: SimpleNamespace(tasks={}),
     )
-    services = []
+    tuning = {"llm": {"_all": {"settings": {"temperature": 0.4}}}}
+    load = AsyncMock(return_value=SimpleNamespace(effective={"service_tuning": tuning}))
+    monkeypatch.setattr(prompt_replay, "load_effective_workflow_configurations", load)
+    services, builds = [], []
     if failure_stage == "composition":
         original_compose = prompt_replay.compose_system_prompt_for_node
         failed = False
@@ -216,6 +219,7 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
 
     def create(*args, **kwargs):
         nonlocal construction_failed
+        builds.append((kwargs.get("role"), kwargs.get("tuning")))
         if failure_stage == "construction" and not construction_failed:
             construction_failed = True
             raise ValueError("Invalid sample client")
@@ -252,10 +256,17 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
         organization_id=7,
         workflow_id=12,
         definition=SimpleNamespace(
-            workflow_json=DEFAULT_WORKFLOW_DEFINITION, workflow_configurations={}
+            id=5, workflow_json=DEFAULT_WORKFLOW_DEFINITION, workflow_configurations={}
         ),
         config=PromptVariablesConfiguration(),
     )
+    # The samples answer as the agent does; the judge is not the agent.
+    load.assert_awaited_once_with(
+        prompt_replay.db_client, organization_id=7, definition_id=5
+    )
+    samples = 3 if failure_stage == "composition" else 4
+    judge = [] if failure_stage else [(None, None)]
+    assert builds == [("conversation", tuning)] * samples + judge
     assert result["valid_turns"] == (0 if failure_stage else 1)
     assert result["failed_turns"] == (1 if failure_stage else 0)
     assert sum(service.prewarm_prompt_cache.called for service in services) == 2
