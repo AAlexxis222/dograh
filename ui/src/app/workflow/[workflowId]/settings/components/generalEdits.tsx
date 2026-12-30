@@ -8,6 +8,7 @@ import {
     hasPath,
     isPatchEmpty,
     type LeafPath,
+    withCompanions,
 } from "@/lib/workflowConfigurationLeaves";
 import type { AmbientNoiseConfiguration, WorkflowConfigurationState } from "@/types/workflow-configurations";
 
@@ -123,7 +124,11 @@ export function useAgentName(workflowName: string) {
     };
 }
 
-/** What a save of the general form would send. */
+/**
+ * What a save of the general form would send. An uploaded audio takes its backend
+ * and its file name with it, inherited or not: with its key alone, the file would
+ * be looked up wherever the organization keeps its own.
+ */
 export function generalPatch(
     configuration: WorkflowConfigurationState,
     externalPbxIntegrationsEnabled: boolean,
@@ -133,7 +138,11 @@ export function generalPatch(
     const leaves = (Object.keys(GENERAL_LEAVES) as Array<keyof typeof GENERAL_LEAVES>)
         .filter((key) => externalPbxIntegrationsEnabled || !EXTERNAL_PBX_KEYS.includes(key))
         .map((key) => ({ path: GENERAL_LEAVES[key], value: form[key] }));
-    return buildConfigurationPatch(configuration.effective, configuration.own, leaves, reverted);
+    const patch = buildConfigurationPatch(configuration.effective, configuration.own, leaves, reverted);
+    return withCompanions(patch, configuration.own, GENERAL_LEAVES.ambientStorageKey, [
+        { path: GENERAL_LEAVES.ambientStorageBackend, value: form.ambientStorageBackend },
+        { path: GENERAL_LEAVES.ambientOriginalFilename, value: form.ambientOriginalFilename },
+    ]);
 }
 
 export const hasGeneralEdits = (patch: ConfigurationPatch, editedName: string | undefined): boolean =>
