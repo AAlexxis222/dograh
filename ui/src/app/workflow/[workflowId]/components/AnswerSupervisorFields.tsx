@@ -28,6 +28,12 @@ export function isVoicemailMessageMissing(config: AnswerSupervisorSettings): boo
         !Boolean(message?.text?.trim() || message?.recording_id || message?.recording_pk);
 }
 
+// The server merges a message key by key with the organization's, and a call plays
+// the recording before the text: null, unlike an absent key, takes the place of an
+// inherited recording.
+const writtenMessage = (text: string): AnswerMessage => ({ text, recording_id: null, recording_pk: null });
+const recordedMessage = (pk: string): AnswerMessage => ({ recording_id: null, recording_pk: Number(pk) || null });
+
 function MessageField({ label, value = {}, onChange, recordings }: {
     label: string;
     value?: AnswerMessage;
@@ -43,19 +49,19 @@ function MessageField({ label, value = {}, onChange, recordings }: {
         <select id={`${id}-format`} className={selectClass} value={audio ? "audio" : "text"}
             onChange={e => {
                 setAudio(e.target.value === "audio");
-                if (e.target.value === "text") onChange({ text: value.text || "" });
+                if (e.target.value === "text") onChange(writtenMessage(value.text || ""));
                 else onChange({ text: value.text, recording_id: value.recording_id, recording_pk: value.recording_pk });
             }}>
             <option value="text">Text</option>
             <option value="audio">Recording</option>
         </select>
         {audio ? <RecordingSelect value={selected ? String(selected) : ""} recordings={recordings}
-            onChange={pk => onChange({ recording_pk: pk ? Number(pk) : undefined })} />
+            onChange={pk => onChange(recordedMessage(pk))} />
             : <>
                 <Label htmlFor={id} className="sr-only">{label}</Label>
                 <Textarea id={id} maxLength={5000} rows={3} value={value.text || ""}
                     placeholder={label === "Voicemail message" ? "Hi, this is Alex from Acme. Please call us back at..." : "Alex from Acme, calling about your appointment."}
-                    onChange={e => onChange({ text: e.target.value })} />
+                    onChange={e => onChange(writtenMessage(e.target.value))} />
             </>}
     </fieldset>;
 }

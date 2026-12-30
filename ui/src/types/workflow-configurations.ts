@@ -51,8 +51,8 @@ export const TURN_START_STRATEGY_OPTIONS: Array<{
 
 export interface AnswerMessage {
     text?: string;
-    recording_id?: string;
-    recording_pk?: number;
+    recording_id?: string | null;
+    recording_pk?: number | null;
 }
 
 export interface AnswerSupervisorSettings {
