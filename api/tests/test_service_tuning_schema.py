@@ -424,7 +424,7 @@ def test_scope_flags_and_forbid_extra():
         and cfg.service_tuning.scope.voicemail is False
     )
     with pytest.raises(ValidationError):
-        _validate({"scope": {"qa": True}})
+        _validate({"scope": {"summary": True}})
 
 
 def test_root_null_on_service_tuning_is_unset():

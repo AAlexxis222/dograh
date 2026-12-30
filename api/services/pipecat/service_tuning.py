@@ -20,7 +20,9 @@ from pipecat.services.settings import ServiceSettings
 ALL = "_all"
 # The two names an LLM's completion cap has. A request that carries both is refused.
 OUTPUT_CAPS = ("max_tokens", "max_completion_tokens")
-LLMRole = Literal["conversation", "inference", "extraction", "voicemail", "filler"]
+LLMRole = Literal[
+    "conversation", "inference", "extraction", "voicemail", "filler", "qa"
+]
 _S = TypeVar("_S", bound=ServiceSettings)
 
 

@@ -157,6 +157,8 @@ async def test_workflow_llm_delegates_typed_config_to_central_factory():
         None,
         correlation_id="corr-123",
         usage_context="qa_analysis",
+        tuning=None,
+        role="qa",
     )
     assert factory.call_args.args[0].llm.base_url == "https://api.x.ai/v1"
 
@@ -184,6 +186,8 @@ async def test_workflow_llm_applies_qa_model_override():
         "gpt-5-mini",
         correlation_id=None,
         usage_context="qa_analysis",
+        tuning=None,
+        role="qa",
     )
 
 

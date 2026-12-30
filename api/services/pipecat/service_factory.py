@@ -2606,6 +2606,9 @@ def create_llm_service_with_model_override(
     model_override: str | None,
     correlation_id: str | None = None,
     usage_context: str | None = None,
+    *,
+    tuning: dict | None = None,
+    role: LLMRole | None = None,
 ):
     """Create an LLM service with an optional model override.
 
@@ -2617,6 +2620,8 @@ def create_llm_service_with_model_override(
             user_config,
             correlation_id=correlation_id,
             usage_context=usage_context,
+            tuning=tuning,
+            role=role,
         )
 
     if user_config.llm is None:
@@ -2628,4 +2633,6 @@ def create_llm_service_with_model_override(
         overridden_config,
         correlation_id=correlation_id,
         usage_context=usage_context,
+        tuning=tuning,
+        role=role,
     )

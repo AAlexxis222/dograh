@@ -84,6 +84,8 @@ async def create_qa_llm_service(
             model_override,
             correlation_id=correlation_id,
             usage_context=QA_USAGE_CONTEXT,
+            tuning=workflow_configurations.get("service_tuning"),
+            role="qa",
         )
 
     return await retry_unresolved_host(build_workflow_llm), model
