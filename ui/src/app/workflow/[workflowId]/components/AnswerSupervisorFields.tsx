@@ -22,10 +22,12 @@ export function readAnswerSupervisorSettings(config: AnswerSupervisorSettings): 
         max_screening_rearms, voicemail_action, voicemail_message, screening_message };
 }
 
+/** Whether a call has nothing to play: neither text nor a recording. */
+export const isMessageEmpty = (message: AnswerMessage | undefined): boolean =>
+    !(message?.text?.trim() || message?.recording_id || message?.recording_pk);
+
 export function isVoicemailMessageMissing(config: AnswerSupervisorSettings): boolean {
-    const message = config.voicemail_message;
-    return config.voicemail_action === "leave_message" &&
-        !Boolean(message?.text?.trim() || message?.recording_id || message?.recording_pk);
+    return config.voicemail_action === "leave_message" && isMessageEmpty(config.voicemail_message);
 }
 
 // The server merges a message key by key with the organization's, and a call plays
