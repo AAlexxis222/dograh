@@ -350,7 +350,7 @@ async def _replayed(monkeypatch, llm, llm_tuning):
         },
     )
     config = EffectiveAIModelConfiguration.model_validate(
-        {"llm": {"api_key": token_hex(8), **llm}}
+        {"llm": llm and {"api_key": token_hex(8), **llm}}
     )
     for owner, name, value in (
         (prompt_replay.db_client, "get_prompt_replay_runs", [run]),
@@ -478,6 +478,17 @@ async def test_a_sample_is_capped_as_the_model_takes_it(
     )
     assert [_caps(client) for client in sampled] == [sent] * 4
     assert tuning == stored
+
+
+@pytest.mark.asyncio
+async def test_a_configuration_without_an_llm_is_refused_as_a_realtime_one_is(
+    monkeypatch,
+):
+    with pytest.raises(Exception) as info:
+        await _replayed(monkeypatch, None, None)
+    # The route answers a ValueError with a 422 and anything else with a 500.
+    assert info.type is ValueError
+    assert str(info.value) == "Replay currently requires a text LLM configuration"
 
 
 @pytest.mark.asyncio
