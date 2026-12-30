@@ -226,3 +226,14 @@ it("takes no edits while it saves, since the save re-seeds it", async () => {
     await act(async () => { land(); });
     expect(locked()).toBe(false);
 });
+
+it("opens a block that names a provider and no key with nothing to save", async () => {
+    open({ enabled: true, use_workflow_llm: false }, { use_workflow_llm: false, provider: "azure", model: "house-model" });
+    expect(value("API Key")).toBe("");
+    expect(screen.queryByText(/· unsaved/)).toBeNull();
+    screen.getByText("Custom");
+    expect(saveButton().disabled).toBe(true);
+    type("Classifier instructions", "Contestador");
+    await pressSave();
+    expect(stored()).toEqual({ system_prompt: "Contestador" });
+});
