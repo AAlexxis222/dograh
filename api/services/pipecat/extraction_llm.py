@@ -59,9 +59,7 @@ async def close_llm(llm: Any) -> None:
         async with asyncio.timeout(5):
             await llm.cleanup()
     except Exception as exc:  # noqa: BLE001 - cleanup must not discard extraction results
-        logger.warning(
-            "Final extraction client cleanup failed ({})", type(exc).__name__
-        )
+        logger.warning("LLM client cleanup failed ({})", type(exc).__name__)
     finally:
         # Pipecat's OpenAI-compatible services own an SDK client but their
         # processor cleanup does not close it. Fallbacks own several services.
@@ -74,7 +72,7 @@ async def close_llm(llm: Any) -> None:
                         await client.close()
                 except Exception as exc:  # noqa: BLE001 - attempt each client's cleanup
                     logger.warning(
-                        "Final extraction HTTP client cleanup failed ({})",
+                        "LLM HTTP client cleanup failed ({})",
                         type(exc).__name__,
                     )
 
