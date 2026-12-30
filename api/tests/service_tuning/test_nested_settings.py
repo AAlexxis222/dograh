@@ -216,6 +216,35 @@ def test_a_number_written_as_text_inside_a_nested_object_is_accepted(path, value
     assert specs.validate_service_tuning(tuning) == []
 
 
+@pytest.mark.parametrize("text", ["nan", " NaN ", "-nan", "inf", "-Infinity", "1e999"])
+@pytest.mark.parametrize(
+    "path,nest",
+    [
+        ("tts.cartesia.generation_config.speed", lambda v: {"speed": v}),
+        (
+            "stt.gladia.pre_processing.speech_threshold",
+            lambda v: {"speech_threshold": v},
+        ),
+        (
+            "llm.openrouter.provider.preferred_max_latency",
+            lambda v: {"preferred_max_latency": v},
+        ),
+        (
+            "llm.openrouter.provider.preferred_max_latency.p50",
+            lambda v: {"preferred_max_latency": {"p50": v}},
+        ),
+    ],
+)
+def test_a_text_that_reads_as_no_finite_number_is_refused(path, nest, text):
+    # The provider's model reads it, and the JSON of the request cannot carry it.
+    kind, provider, name, *inside = path.split(".")
+    errors = specs.validate_service_tuning(
+        {kind: {provider: {"settings": {name: nest(text)}}}}
+    )
+    where = ".".join([kind, provider, "settings", name, *inside])
+    assert errors == [f"{where}: must be a finite number"]
+
+
 @pytest.mark.parametrize(
     "value",
     [
