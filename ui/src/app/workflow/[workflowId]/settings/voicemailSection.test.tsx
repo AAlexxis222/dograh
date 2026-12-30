@@ -210,6 +210,22 @@ it.each([
     expect([format().value, value(label)]).toEqual(["text", "Call us"]);
 });
 
+it.each([
+    ["inherited", { text: "House" }, undefined],
+    ["inherited, with an empty reference", { text: "House", recording_id: null }, undefined],
+    ["of its own", {}, { text: "House" }],
+])("has nothing to save once a message %s is typed over and typed back", async (_, inherited, own) => {
+    open({ ...LEAVE_MESSAGE, voicemail_message: { text: "Bye" }, screening_message: inherited }, own && { screening_message: own });
+    type("Screening message", "House!");
+    expect(screen.queryByText("Custom · unsaved")).not.toBeNull();
+    type("Screening message", "House");
+    expect(screen.queryByText(/· unsaved/)).toBeNull();
+    expect(saveButton().disabled).toBe(true);
+    type("Screening wait (seconds)", "9");
+    await pressSave();
+    expect(stored()).toEqual({ screening_wait_ms: 9000 });
+});
+
 it("shows the organization's recorded message after going back from a written one", () => {
     open({ ...LEAVE_MESSAGE, voicemail_message: { recording_pk: 3 } }, { voicemail_message: WRITTEN });
     const format = () => (screen.getAllByLabelText("Message format")[0] as HTMLSelectElement).value;
