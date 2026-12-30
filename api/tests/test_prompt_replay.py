@@ -1,9 +1,11 @@
 from datetime import UTC, datetime
+from secrets import token_hex
 from types import SimpleNamespace
 
 import pytest
 from pipecat.processors.aggregators.llm_context import LLMContext
 
+from api.services.configuration.registry import OpenAILLMService
 from api.services.pipecat.realtime_feedback_events import (
     build_bot_text_event,
     build_function_call_end_event,
@@ -11,12 +13,15 @@ from api.services.pipecat.realtime_feedback_events import (
     build_ttfb_metric_event,
     build_user_transcription_event,
 )
+from api.services.pipecat.service_factory import create_llm_service
 from api.services.workflow.prompt_replay import (
+    _sample_settings,
     reconstruct_replay_turns,
     replay_sample_metrics,
     run_replay_inference,
 )
 from api.services.workflow.prompt_variables import resolve_call_variables
+from api.tests.service_tuning._transport import chat_payload
 from api.utils.template_renderer import render_template, template_clock
 from pipecat.tests import MockLLMService
 
@@ -324,3 +329,27 @@ def test_sample_metrics_use_gross_input_and_exclude_failed_requests():
     assert metrics["A1"]["production_action_agreement"] == 1
     assert metrics["A2"]["failed_requests"] == 1
     assert metrics["A2"]["cached_share"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tuned,sent",
+    [
+        ({}, {"max_tokens": 2048}),
+        ({"max_tokens": 500}, {"max_tokens": 2048}),
+        # The API refuses a request that carries both caps.
+        ({"max_completion_tokens": 500}, {"max_completion_tokens": 500}),
+    ],
+)
+async def test_replay_sample_carries_one_output_cap(tuned, sent):
+    config = OpenAILLMService(api_key=token_hex(8), model="gpt-4.1")
+    llm = create_llm_service(
+        SimpleNamespace(llm=config),
+        tuning={"llm": {"openai": {"settings": tuned}}},
+        role="conversation",
+    )
+    await llm._update_settings(_sample_settings(llm, "Hello"))
+    payload = chat_payload(llm)
+    caps = ("max_tokens", "max_completion_tokens")
+    # NOT_GIVEN stays in the parameters and the client leaves it out.
+    assert {n: payload[n] for n in caps if isinstance(payload.get(n), int)} == sent

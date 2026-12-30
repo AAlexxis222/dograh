@@ -57,6 +57,10 @@ from api.services.workflow.workflow_graph import WorkflowGraph
 from api.utils.template_renderer import render_template, template_clock
 
 
+def _sample_settings(llm, system_instruction: str) -> LLMSettings:
+    return LLMSettings(system_instruction=system_instruction, max_tokens=2048)
+
+
 def _timestamp(value, fallback):
     if not value:
         return fallback
@@ -398,9 +402,7 @@ async def compare_recent_prompts(
                     tuning=run_configs.get("service_tuning"),
                     role="conversation",
                 )
-                await llm._update_settings(
-                    LLMSettings(system_instruction=prompt.text, max_tokens=2048)
-                )
+                await llm._update_settings(_sample_settings(llm, prompt.text))
                 tools = ToolsSchema(standard_tools=functions[node.id])
                 if mode == "call_context" and hasattr(llm, "configure_prompt_cache"):
                     llm.configure_prompt_cache(
