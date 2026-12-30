@@ -15,6 +15,7 @@ from secrets import token_hex
 from unittest.mock import patch
 
 import pytest
+from pipecat.services.openrouter.llm import OpenRouterProviderPreferences
 from pydantic import BaseModel, ValidationError, field_validator
 
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
@@ -276,6 +277,21 @@ def test_every_documented_provider_preference_is_accepted_and_sent(value):
 def test_a_provider_preference_pipecat_cannot_build_is_refused(value):
     tuning = {"llm": {"openrouter": {"settings": {"provider": value}}}}
     assert len(specs.validate_service_tuning(tuning)) == 1
+
+
+def test_the_closed_provider_sets_are_the_ones_pipecat_names():
+    def literals(model, field):
+        return {
+            value
+            for member in typing.get_args(model.model_fields[field].annotation)
+            if typing.get_origin(member) is typing.Literal
+            for value in typing.get_args(member)
+        }
+
+    checked = specs.SPECS[("llm", "openrouter")].settings_models["provider"]
+    for field in ("data_collection", "sort"):
+        named = literals(OpenRouterProviderPreferences, field)
+        assert literals(checked, field) == named and named
 
 
 def test_a_stored_preference_that_no_longer_validates_still_runs():
