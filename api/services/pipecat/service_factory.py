@@ -1833,8 +1833,10 @@ def _require_llm_keys(
     aws_access_key: str | None,
     aws_secret_key: str | None,
     project_id: str | None,
+    endpoint: str | None,
+    base_url: str | None,
 ) -> None:
-    """Refuse a provider that cannot be built without a key and has none."""
+    """Refuse a provider missing a key or an address it cannot be built without."""
     if provider in _LLM_KEY_REQUIRED:
         required = (("api_key", "API key", api_key),)
     elif provider == ServiceProviders.AWS_BEDROCK.value:
@@ -1848,6 +1850,11 @@ def _require_llm_keys(
         # platform. A build without one names no connection: voicemail and QA
         # with a provider of their own would run on the platform's identity.
         required = (("project_id", "project ID", project_id),)
+    # These two have no host of their own.
+    elif provider == ServiceProviders.AZURE.value:
+        required = (("endpoint", "endpoint", endpoint),)
+    elif provider == ServiceProviders.SPEACHES.value:
+        required = (("base_url", "base URL", base_url),)
     else:
         return
     # A configuration carries the enum member, whose f-string is not its value.
@@ -1937,7 +1944,15 @@ def create_llm_service_from_provider(
     config_cls = REGISTRY[ServiceType.LLM].get(provider)
     if config_cls is None:
         raise HTTPException(status_code=400, detail=f"Invalid LLM provider {provider}")
-    _require_llm_keys(provider, api_key, aws_access_key, aws_secret_key, project_id)
+    _require_llm_keys(
+        provider,
+        api_key,
+        aws_access_key,
+        aws_secret_key,
+        project_id,
+        endpoint,
+        base_url,
+    )
     if isinstance(temperature, NotGiven):
         temperature = config_cls.model_fields["temperature"].default
     try:
@@ -2079,7 +2094,6 @@ def create_llm_service_from_provider(
             ),
         )
     elif provider == ServiceProviders.SPEACHES.value:
-        base_url = base_url or "http://localhost:11434/v1"
         target = validate_runtime_service_url(base_url, "base_url")
         return pin_openai_client(
             SpeachesLLMService(

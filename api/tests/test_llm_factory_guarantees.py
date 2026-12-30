@@ -171,7 +171,11 @@ def test_the_platforms_openai_key_never_leaves_for_another_provider(
     monkeypatch.setenv("OPENAI_API_KEY", platform_key)
     try:
         llm = create_llm_service_from_provider(
-            provider, "some-model", None, endpoint="https://example.openai.azure.com"
+            provider,
+            "some-model",
+            None,
+            endpoint="https://example.openai.azure.com",
+            base_url="https://llm.example.com/v1" if provider == "speaches" else None,
         )
     except (HTTPException, ValueError):
         return  # refused for want of a key

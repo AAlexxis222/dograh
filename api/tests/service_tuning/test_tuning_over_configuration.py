@@ -44,6 +44,7 @@ def _resolved(path: str, value) -> dict:
 _LLM_ARGS = {
     "aws_bedrock": {"aws_access_key": "a", "aws_secret_key": "s", "aws_region": None},
     "azure": {"endpoint": "https://example.openai.azure.com"},
+    "speaches": {"base_url": "http://localhost:11434/v1"},
 }
 LLM_PROVIDERS = [
     "atlascloud",

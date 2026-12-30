@@ -157,8 +157,8 @@ EXTERNAL_TURN_USER_STOP_TIMEOUT = 30.0
 def _create_classifier_llm(voicemail_config, *, user_config, correlation_id, tuning):
     """The private LLM of the answer classifier: the provider the voicemail settings name, or the workflow's own.
 
-    A provider of its own that lacks a credential gives way to the workflow's LLM: without a classifier, an
-    unrecognised machine answer leaves the agent silent or ends the call on a person.
+    A provider of its own that lacks a credential or an address gives way to the workflow's LLM: without a
+    classifier, an unrecognised machine answer leaves the agent silent or ends the call on a person.
     """
     refusal = None
     if not voicemail_config.get("use_workflow_llm", True):
@@ -171,7 +171,7 @@ def _create_classifier_llm(voicemail_config, *, user_config, correlation_id, tun
                 tuning=llm_document_for_role(tuning, "voicemail"),
             )
         except HTTPException as exc:
-            # The factory's other refusals carry a plain string.
+            # Some of the factory's refusals carry a plain string.
             refusal = exc.detail if isinstance(exc.detail, dict) else {}
             if refusal.get("code") != "api_key_missing":
                 raise
