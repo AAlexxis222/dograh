@@ -24,6 +24,8 @@ export interface InheritedBadgeProps {
     onRevert?: (path: LeafPath) => void;
     /** Drops the pending revert; given only while there is one. */
     onKeep?: () => void;
+    /** While the section saves: the save re-seeds it, so a way back pressed then would be lost. */
+    disabled?: boolean;
     formatBase?: (value: unknown) => string;
 }
 
@@ -38,7 +40,12 @@ export const formatBaseValue = (value: unknown): string => {
 };
 
 /** The badge with the action it offers beside it. */
-function BadgeWithAction({ badge, onClick, children }: { badge: React.ReactNode; onClick: () => void; children: React.ReactNode }) {
+function BadgeWithAction({ badge, onClick, disabled, children }: {
+    badge: React.ReactNode;
+    onClick: () => void;
+    disabled?: boolean;
+    children: React.ReactNode;
+}) {
     return (
         <span className="flex flex-wrap items-center gap-x-2">
             {badge}
@@ -48,6 +55,7 @@ function BadgeWithAction({ badge, onClick, children }: { badge: React.ReactNode;
                 size="sm"
                 className="h-auto shrink p-0 text-left text-xs font-normal whitespace-normal"
                 onClick={onClick}
+                disabled={disabled}
             >
                 {children}
             </Button>
@@ -72,6 +80,7 @@ export function InheritedBadge({
     patch,
     onRevert,
     onKeep,
+    disabled,
     formatBase = formatBaseValue,
 }: InheritedBadgeProps) {
     if (!onRevert) return null;
@@ -80,7 +89,7 @@ export function InheritedBadge({
     if (!hasPath(applyConfigurationPatch(configuration.own, patch), path)) {
         const badge = <Badge variant="outline" className="font-normal text-muted-foreground">Inherited{unsaved}</Badge>;
         if (!onKeep) return badge;
-        return <BadgeWithAction badge={badge} onClick={onKeep}>Keep this workflow&apos;s settings</BadgeWithAction>;
+        return <BadgeWithAction badge={badge} onClick={onKeep} disabled={disabled}>Keep this workflow&apos;s settings</BadgeWithAction>;
     }
 
     const base = getAtPath(configuration.base, path);
@@ -96,5 +105,5 @@ export function InheritedBadge({
     );
     // Nothing stored yet ⇒ nothing to go back from.
     if (!hasPath(configuration.own, path)) return badge;
-    return <BadgeWithAction badge={badge} onClick={() => onRevert(path)}>Use organization default{baseLabel}</BadgeWithAction>;
+    return <BadgeWithAction badge={badge} onClick={() => onRevert(path)} disabled={disabled}>Use organization default{baseLabel}</BadgeWithAction>;
 }

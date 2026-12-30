@@ -1123,6 +1123,7 @@ function DictionarySection({ configuration, onSave, onRevert }: DictionarySectio
                         configuration={configuration}
                         patch={patch}
                         onRevert={handleRevert}
+                        disabled={isSaving}
                     />
                 }>
                     Dictionary
@@ -1213,6 +1214,7 @@ function VoicemailSection({
                         patch={patch}
                         onRevert={revert}
                         onKeep={pendingRevert ? keepOwn : undefined}
+                        disabled={isSaving}
                         formatBase={formatVoicemailBase}
                     />
                 }>
