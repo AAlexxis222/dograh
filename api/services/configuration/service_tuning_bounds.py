@@ -8,7 +8,9 @@ STT documents its VAD ranges on the field (elevenlabs/stt.py:196-197):
 vad_threshold 0.1-0.9, vad_silence_threshold_secs 0.3-3.0. Ultravox call
 creation takes temperature 0-1 and maxDuration 10-3600 s; the row takes
 max_duration as a number of seconds only, so every value passes this clamp.
-Deepgram TTS speed has the range of the model configuration's own field.
+A knob the model configuration also has takes the range of that field, repeated
+here and compared by test_tuning_over_configuration.py, which names the two
+exceptions (ElevenLabs speed above, and Azure's rate, a string).
 """
 
 from __future__ import annotations
@@ -39,6 +41,21 @@ LLM_PROVIDERS = (
 this module must stay importable without pipecat. Kept in step by
 test_service_tuning_schema.py::test_llm_temperature_bounds_track_every_llm_row."""
 
+_TTS_RANGES: tuple[tuple[str, tuple[str, ...], float, float], ...] = (
+    ("cartesia", ("generation_config", "speed"), 0.6, 1.5),
+    ("cartesia", ("generation_config", "volume"), 0.5, 2.0),
+    ("dograh", ("speed",), 0.5, 2.0),
+    ("google", ("speaking_rate",), 0.25, 2.0),
+    ("inworld", ("speaking_rate",), 0.25, 4.0),
+    ("minimax", ("speed",), 0.5, 2.0),
+    # MiniMax takes no volume of zero, and the clamp returns its own bound.
+    ("minimax", ("volume",), 0.01, 10.0),
+    ("rime", ("speedAlpha",), 0.5, 2.0),
+    ("sarvam", ("pace",), 0.5, 2.0),
+    ("smallest", ("speed",), 0.5, 2.0),
+    ("speaches", ("speed",), 0.25, 4.0),
+)
+
 SERVICE_TUNING_NUMERIC_BOUNDS: tuple[tuple[tuple[str, ...], float, float], ...] = tuple(
     [
         (("service_tuning", "stt", p, "settings", "eot_threshold"), 0.5, 1.0)
@@ -51,6 +68,12 @@ SERVICE_TUNING_NUMERIC_BOUNDS: tuple[tuple[tuple[str, ...], float, float], ...] 
     + [
         (("service_tuning", "stt", p, "settings", "eot_timeout_ms"), 500, 60000)
         for p in _FLUX_PROVIDERS
+    ]
+    # Whole numbers: the clamp returns the bound, and Nova sends it as text.
+    + [(("service_tuning", "stt", "deepgram", "settings", "endpointing"), 10, 2000)]
+    + [
+        (("service_tuning", "tts", provider, "settings", *name), minimum, maximum)
+        for provider, name, minimum, maximum in _TTS_RANGES
     ]
     + [
         (("service_tuning", "tts", "elevenlabs", "settings", "speed"), 0.7, 1.2),
