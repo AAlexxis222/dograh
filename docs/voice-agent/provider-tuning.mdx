@@ -285,6 +285,10 @@ configuration alone. Only `settings`, `options` and `scope` are stored, never `c
 another model, only OpenRouter's `provider` reaches it, because the rest was written for the
 conversation's model. A QA node that names its own provider stays untuned.
 
+Inside that `provider`, `only`, `order` with `allow_fallbacks: false`, `quantizations` and `max_price` are
+chosen for the conversation's model, and they can leave another model, in a QA node or in voicemail
+detection, with no provider to serve it.
+
 `realtime` tuning is separate: it configures the speech-to-speech session itself, and `scope` does
 not reach it.
 
