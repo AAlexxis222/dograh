@@ -880,14 +880,19 @@ async def test_cancelled_worker_leaves_extraction_pending(worker):
 
 
 @pytest.mark.asyncio
-async def test_standalone_client_can_be_created_and_closed_off_pipeline():
+@pytest.mark.parametrize("api", ["chat_completions", "responses"])
+async def test_standalone_client_can_be_created_and_closed_off_pipeline(api):
     from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
     from api.tests.integrations._run_pipeline_helpers import USER_CONFIGURATION
 
     config = EffectiveAIModelConfiguration.model_validate(USER_CONFIGURATION)
     # Client construction and cleanup must work without a running pipeline;
     # no inference request is made with the dummy provider credentials.
-    llm = await service._create_llm(config, None)
+    tuning = {
+        "llm": {"openai": {"options": {"api": api}}},
+        "scope": {"extraction": True},
+    }
+    llm = await service._create_llm(config, None, tuning)
     assert not llm._client.is_closed()
     await service._close_llm(llm)
     assert llm._client.is_closed()
