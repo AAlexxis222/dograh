@@ -706,6 +706,33 @@ def test_a_detector_on_another_provider_takes_its_own_section_and_not_the_common
     assert (sent["seed"], sent["verbosity"]) == (7, "low")
 
 
+@pytest.mark.parametrize(
+    "workflow",
+    [{"provider": "groq", "model": "llama-3.3-70b-versatile"}, None],
+    ids=["another_provider", "no_workflow_llm"],
+)
+def test_a_detector_that_refuses_its_providers_section_is_built_without_it(workflow):
+    def request(llm_tuning):
+        return _classifier_request(
+            workflow,
+            {"provider": "openai", "model": "gpt-5-mini"},
+            llm_tuning,
+            {"voicemail": True},
+        )
+
+    warnings = []
+    sink = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING")
+    try:
+        sent = request({"openai": {"settings": {"temperature": 0.4, "seed": 7}}})
+    finally:
+        logger.remove(sink)
+    assert sent == request({})
+    (warning,) = warnings
+    assert "voicemail LLM openai/gpt-5-mini" in warning
+    assert "temperature is not accepted" in warning
+    assert warning.endswith("left out: settings.seed, settings.temperature")
+
+
 @pytest.mark.parametrize("role", ["conversation", "extraction", "inference"])
 def test_the_tuned_cap_still_reaches_the_other_roles(role):
     llm = create_llm_service(
