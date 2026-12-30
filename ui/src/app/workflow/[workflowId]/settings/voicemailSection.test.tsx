@@ -3,6 +3,7 @@ import type { ComponentProps } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import type { LLMConfigSelector } from "@/components/LLMConfigSelector";
+import { SavedNotReloadedError } from "@/lib/apiError";
 import { createUuid } from "@/lib/uuid";
 import type { ConfigurationPatch } from "@/lib/workflowConfigurationLeaves";
 
@@ -236,4 +237,30 @@ it("opens a block that names a provider and no key with nothing to save", async 
     type("Classifier instructions", "Contestador");
     await pressSave();
     expect(stored()).toEqual({ system_prompt: "Contestador" });
+});
+
+it.each([
+    ["the way back", () => fireEvent.click(wayBack()!)],
+    ["an edit", () => type("Classifier instructions", "Contestador")],
+])("does not offer to keep settings it no longer has once %s was saved and not read back", async (_, change) => {
+    save.mockRejectedValueOnce(new SavedNotReloadedError());
+    open(ORGANIZATION, OWN);
+    change();
+    await pressSave();
+    if (wayBack()) fireEvent.click(wayBack()!);
+    screen.getByText("Inherited · unsaved");
+    expect(keep()).toBeNull();
+    // Saving again reads what is stored, and the form follows it.
+    await pressSave();
+    screen.getByText("Inherited");
+    expect(onScreen()).toEqual(["groq", "llama", ORG_KEY, "Built-in text"]);
+});
+
+it("still offers to keep the workflow's settings after a save that did not land", async () => {
+    save.mockRejectedValueOnce(new Error("offline"));
+    open(ORGANIZATION, OWN);
+    fireEvent.click(wayBack()!);
+    await pressSave();
+    fireEvent.click(keep()!);
+    expect(onScreen()).toEqual(["azure", "house-model", OWN_KEY, "Own text"]);
 });
