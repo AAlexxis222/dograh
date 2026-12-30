@@ -88,6 +88,7 @@ from api.services.pipecat.service_factory import (
     stt_uses_external_turns,
 )
 from api.services.pipecat.service_tuning import (
+    ALL,
     llm_document_for_role,
     tuning_for_another_model,
 )
@@ -159,14 +160,16 @@ EXTERNAL_TURN_USER_STOP_TIMEOUT = 30.0
 def _own_classifier_tuning(tuning, workflow_llm, provider, model):
     """The tuning of a classifier on the provider and model the voicemail settings name.
 
-    The section of the workflow's own provider was written for the workflow's model.
+    The common section, and that of the workflow's own provider, were written for the
+    workflow's model.
     """
-    if (
-        workflow_llm
-        and workflow_llm.provider == provider
-        and workflow_llm.model != model
-    ):
-        tuning = tuning_for_another_model(tuning)
+    if tuning and workflow_llm:
+        if workflow_llm.provider != provider:
+            llm = tuning.get("llm") or {}
+            own = {name: section for name, section in llm.items() if name != ALL}
+            tuning = {**tuning, "llm": own}
+        elif workflow_llm.model != model:
+            tuning = tuning_for_another_model(tuning)
     return llm_document_for_role(tuning, "voicemail")
 
 
