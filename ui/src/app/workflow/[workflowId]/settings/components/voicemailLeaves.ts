@@ -1,10 +1,9 @@
 import {
     buildConfigurationPatch,
     type ConfigurationPatch,
-    hasPath,
     isDeepEqual,
-    leafKey,
     type SparseDocument,
+    withCompanions,
 } from "@/lib/workflowConfigurationLeaves";
 import type { AnswerMessage, VoicemailDetectionConfiguration } from "@/types/workflow-configurations";
 
@@ -69,12 +68,9 @@ export function voicemailPatch(
         .filter(([leaf, value]) => !isDeepEqual(comparable(value), comparable(before[leaf])))
         .map(([leaf, value]) => ({ path: [VOICEMAIL_ROOT, leaf], value }));
     const patch = buildConfigurationPatch({ [VOICEMAIL_ROOT]: before }, own, edited);
-    if (after.api_key && after.api_key !== before.api_key) {
-        for (const leaf of ["provider", "model"]) {
-            const path = [VOICEMAIL_ROOT, leaf];
-            const sent = patch.set.some((item) => leafKey(item.path) === leafKey(path));
-            if (!sent && !hasPath(own, path)) patch.set.push({ path, value: after[leaf] });
-        }
-    }
-    return patch;
+    // A cleared key goes to no provider.
+    if (!after.api_key) return patch;
+    return withCompanions(patch, own, [VOICEMAIL_ROOT, "api_key"], ["provider", "model"].map((leaf) => (
+        { path: [VOICEMAIL_ROOT, leaf], value: after[leaf] }
+    )));
 }

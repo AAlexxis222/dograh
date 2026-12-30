@@ -11,6 +11,7 @@ import {
     isDeepEqual,
     leafKey,
     setAtPath,
+    withCompanions,
 } from "./workflowConfigurationLeaves";
 
 describe("paths", () => {
@@ -128,6 +129,25 @@ describe("buildConfigurationPatch", () => {
             { path: ["max_call_duration"], value: 300 },
         ], new Set());
         expect(patch).toEqual({ set: [{ path: ["max_call_duration"], value: 300 }], unset: [] });
+    });
+});
+
+describe("withCompanions", () => {
+    const companions = [{ path: ["audio", "backend"], value: "s3" }, { path: ["audio", "name"], value: "a.wav" }];
+    const key = { path: ["audio", "key"], value: "k" };
+
+    it("sets the companions of a leaf the patch sets, but not one already sent or stored", () => {
+        const patch = { set: [key], unset: [["volume"]] };
+        expect(withCompanions(patch, {}, key.path, companions)).toEqual({ set: [key, ...companions], unset: [["volume"]] });
+        expect(withCompanions(patch, { audio: { backend: "minio" } }, key.path, companions).set).toEqual([key, companions[1]]);
+        const sent = { set: [key, { path: ["audio", "name"], value: "b.wav" }], unset: [] };
+        expect(withCompanions(sent, {}, key.path, companions).set).toEqual([...sent.set, companions[0]]);
+    });
+
+    it("adds nothing to a patch that does not set the leaf", () => {
+        for (const patch of [{ set: [{ path: ["volume"], value: 1 }], unset: [] }, { set: [], unset: [key.path] }]) {
+            expect(withCompanions(patch, {}, key.path, companions)).toEqual(patch);
+        }
     });
 });
 

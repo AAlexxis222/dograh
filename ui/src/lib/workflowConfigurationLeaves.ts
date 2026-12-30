@@ -128,6 +128,22 @@ export const buildConfigurationPatch = (
     return patch;
 };
 
+/**
+ * The patch with the values one of its leaves only makes sense with: when it
+ * sets `leaf`, each companion is set too, equal to the inherited one or not,
+ * unless the patch already sends it or the workflow already stores it.
+ */
+export const withCompanions = (
+    patch: ConfigurationPatch,
+    own: unknown,
+    leaf: LeafPath,
+    companions: ConfigurationPatch["set"],
+): ConfigurationPatch => {
+    const sets = (path: LeafPath) => patch.set.some((item) => leafKey(item.path) === leafKey(path));
+    if (!sets(leaf)) return patch;
+    return { ...patch, set: [...patch.set, ...companions.filter(({ path }) => !sets(path) && !hasPath(own, path))] };
+};
+
 // Model settings, replaced whole and refused at organization level
 // (PASSTHROUGH_KEYS in cascade.py): nothing under them is ever inherited.
 const NEVER_INHERITED = ["model_configuration_override", "model_configuration_v2_override", "model_overrides"];
