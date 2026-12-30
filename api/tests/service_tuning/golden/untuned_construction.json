@@ -4,6 +4,7 @@
     "kwargs": {
       "api_key": "k",
       "base_url": "https://api.example/v1",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "OpenAILLMSettings",
         "extra": {},
@@ -18,6 +19,7 @@
         "temperature": 0.1,
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -28,9 +30,11 @@
       "aws_access_key": "a",
       "aws_region": "eu-west-1",
       "aws_secret_key": "s",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "AWSBedrockLLMSettings",
         "additional_model_request_fields": "NOT_GIVEN",
+        "effort": "NOT_GIVEN",
         "enable_prompt_caching": "NOT_GIVEN",
         "extra": {},
         "filter_incomplete_user_turns": "NOT_GIVEN",
@@ -45,6 +49,7 @@
         "temperature": "NOT_GIVEN",
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -53,6 +58,7 @@
     "class": "AzureLLMService",
     "kwargs": {
       "api_key": "k",
+      "enable_direct_mode": false,
       "endpoint": "https://x.openai.azure.com",
       "settings": {
         "__class__": "AzureLLMSettings",
@@ -68,6 +74,7 @@
         "temperature": 0.1,
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -76,6 +83,7 @@
     "class": "AzureLLMService",
     "kwargs": {
       "api_key": "k",
+      "enable_direct_mode": false,
       "endpoint": "https://x.openai.azure.com",
       "settings": {
         "__class__": "AzureLLMSettings",
@@ -88,9 +96,10 @@
         "presence_penalty": "NOT_GIVEN",
         "seed": "NOT_GIVEN",
         "system_instruction": "NOT_GIVEN",
-        "temperature": 0.1,
+        "temperature": "NOT_GIVEN",
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -101,6 +110,7 @@
       "api_key": "k",
       "base_url": "https://services.dograh.com/api/v1/llm",
       "correlation_id": "corr-1",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "OpenAILLMSettings",
         "extra": {},
@@ -115,6 +125,7 @@
         "temperature": "NOT_GIVEN",
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       },
       "usage_context": "conversation"
@@ -124,6 +135,7 @@
     "class": "DograhGoogleLLMService",
     "kwargs": {
       "api_key": "k",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "GoogleLLMSettings",
         "extra": {
@@ -143,6 +155,7 @@
         "thinking": "NOT_GIVEN",
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -151,6 +164,7 @@
     "class": "DograhGoogleLLMService",
     "kwargs": {
       "api_key": "k",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "GoogleLLMSettings",
         "extra": {
@@ -170,6 +184,7 @@
         "thinking": "NOT_GIVEN",
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -178,6 +193,7 @@
     "class": "DograhGoogleVertexLLMService",
     "kwargs": {
       "credentials": "c",
+      "enable_direct_mode": false,
       "location": "global",
       "project_id": "p",
       "settings": {
@@ -199,6 +215,7 @@
         "thinking": "NOT_GIVEN",
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -207,6 +224,7 @@
     "class": "GroqLLMService",
     "kwargs": {
       "api_key": "k",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "GroqLLMSettings",
         "extra": {},
@@ -222,6 +240,7 @@
         "temperature": 0.1,
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -232,6 +251,7 @@
       "api_key": "k",
       "base_url": "https://router.huggingface.co/v1",
       "bill_to": "org",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "HuggingFaceLLMSettings",
         "extra": {},
@@ -246,6 +266,7 @@
         "temperature": 0.1,
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -255,6 +276,7 @@
     "kwargs": {
       "api_key": "k",
       "base_url": "https://api.minimax.io/v1",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "MiniMaxLLMSettings",
         "extra": {},
@@ -269,6 +291,7 @@
         "temperature": 1.0,
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -278,6 +301,7 @@
     "kwargs": {
       "api_key": "k",
       "base_url": "https://api.minimax.io/v1",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "MiniMaxLLMSettings",
         "extra": {},
@@ -292,6 +316,7 @@
         "temperature": 0.4,
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -301,6 +326,7 @@
     "kwargs": {
       "api_key": "k",
       "base_url": "https://api.example/v1",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "OpenAILLMSettings",
         "extra": {},
@@ -315,6 +341,7 @@
         "temperature": 0.1,
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -323,6 +350,7 @@
     "class": "OpenAILLMService",
     "kwargs": {
       "api_key": "k",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "OpenAILLMSettings",
         "extra": {},
@@ -337,6 +365,7 @@
         "temperature": 0.1,
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -345,6 +374,7 @@
     "class": "OpenAILLMService",
     "kwargs": {
       "api_key": "k",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "OpenAILLMSettings",
         "extra": {
@@ -362,6 +392,7 @@
         "temperature": "NOT_GIVEN",
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -370,10 +401,11 @@
     "class": "OpenAILLMService",
     "kwargs": {
       "api_key": "k",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "OpenAILLMSettings",
         "extra": {
-          "reasoning_effort": "minimal",
+          "reasoning_effort": "none",
           "verbosity": "low"
         },
         "filter_incomplete_user_turns": "NOT_GIVEN",
@@ -387,6 +419,7 @@
         "temperature": "NOT_GIVEN",
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -395,6 +428,7 @@
     "class": "OpenRouterLLMService",
     "kwargs": {
       "api_key": "k",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "OpenRouterLLMSettings",
         "extra": {},
@@ -404,11 +438,13 @@
         "max_tokens": "NOT_GIVEN",
         "model": "openai/gpt-4.1",
         "presence_penalty": "NOT_GIVEN",
+        "provider": "NOT_GIVEN",
         "seed": "NOT_GIVEN",
         "system_instruction": "NOT_GIVEN",
         "temperature": 0.1,
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -417,6 +453,7 @@
     "class": "OpenRouterLLMService",
     "kwargs": {
       "api_key": "k",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "OpenRouterLLMSettings",
         "extra": {},
@@ -426,11 +463,13 @@
         "max_tokens": "NOT_GIVEN",
         "model": "openai/gpt-5-mini",
         "presence_penalty": "NOT_GIVEN",
+        "provider": "NOT_GIVEN",
         "seed": "NOT_GIVEN",
         "system_instruction": "NOT_GIVEN",
-        "temperature": 0.1,
+        "temperature": "NOT_GIVEN",
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -440,6 +479,7 @@
     "kwargs": {
       "api_key": "k",
       "base_url": "https://api.sarvam.ai/v1",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "SarvamLLMSettings",
         "extra": {},
@@ -455,6 +495,7 @@
         "temperature": 0.5,
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN",
         "wiki_grounding": "NOT_GIVEN"
       }
@@ -465,6 +506,7 @@
     "kwargs": {
       "api_key": "k",
       "base_url": "https://api.example/v1",
+      "enable_direct_mode": false,
       "settings": {
         "__class__": "SpeachesLLMSettings",
         "extra": {},
@@ -479,6 +521,7 @@
         "temperature": "NOT_GIVEN",
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -504,7 +547,10 @@
               "format": null,
               "noise_reduction": null,
               "transcription": {
+                "delay": null,
+                "keywords": null,
                 "language": null,
+                "languages": null,
                 "model": "gpt-realtime-whisper",
                 "prompt": null
               },
@@ -529,12 +575,14 @@
           "tool_choice": null,
           "tools": null,
           "tracing": null,
+          "truncation": null,
           "type": "realtime"
         },
         "system_instruction": "NOT_GIVEN",
         "temperature": "NOT_GIVEN",
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -564,6 +612,7 @@
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
         "turn_coverage": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN",
         "vad": "NOT_GIVEN",
         "voice": "Puck"
@@ -597,6 +646,7 @@
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
         "turn_coverage": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN",
         "vad": "NOT_GIVEN",
         "voice": "Charon"
@@ -651,6 +701,7 @@
         "temperature": "NOT_GIVEN",
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -675,7 +726,10 @@
               "format": null,
               "noise_reduction": null,
               "transcription": {
+                "delay": null,
+                "keywords": null,
                 "language": "es",
+                "languages": null,
                 "model": "gpt-realtime-whisper",
                 "prompt": null
               },
@@ -700,12 +754,14 @@
           "tool_choice": null,
           "tools": null,
           "tracing": null,
+          "truncation": null,
           "type": "realtime"
         },
         "system_instruction": "NOT_GIVEN",
         "temperature": "NOT_GIVEN",
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -739,6 +795,7 @@
         "temperature": "NOT_GIVEN",
         "top_k": "NOT_GIVEN",
         "top_p": "NOT_GIVEN",
+        "use_provider_thinking_default": "NOT_GIVEN",
         "user_turn_completion_config": "NOT_GIVEN"
       }
     }
@@ -755,22 +812,25 @@
         "domain": "NOT_GIVEN",
         "end_of_turn_confidence_threshold": "NOT_GIVEN",
         "extra": {},
+        "filter_profanity": "NOT_GIVEN",
         "format_turns": "NOT_GIVEN",
         "formatted_finals": "NOT_GIVEN",
         "interruption_delay": "NOT_GIVEN",
         "keyterms_prompt": [
           "Marbella"
         ],
-        "language": "en",
+        "language": "NOT_GIVEN",
         "language_code": "NOT_GIVEN",
         "language_codes": "NOT_GIVEN",
         "language_detection": "NOT_GIVEN",
+        "max_speakers": "NOT_GIVEN",
         "max_turn_silence": "NOT_GIVEN",
         "min_turn_silence": "NOT_GIVEN",
         "mode": "NOT_GIVEN",
         "model": "universal-streaming",
         "previous_context_n_turns": "NOT_GIVEN",
         "prompt": "NOT_GIVEN",
+        "speaker_format": "NOT_GIVEN",
         "speaker_labels": "NOT_GIVEN",
         "vad_threshold": "NOT_GIVEN",
         "voice_focus": "NOT_GIVEN",
@@ -790,6 +850,7 @@
         "extra": {},
         "language": "en-US",
         "model": "NOT_GIVEN",
+        "post_processing_option": "NOT_GIVEN",
         "profanity": "NOT_GIVEN",
         "segmentation_silence_timeout_ms": "NOT_GIVEN"
       }
@@ -813,6 +874,8 @@
         "extra": {},
         "keyterm": "NOT_GIVEN",
         "language": "es",
+        "max_silence_duration_secs": "NOT_GIVEN",
+        "min_volume": "NOT_GIVEN",
         "model": "ink-whisper"
       }
     }
@@ -837,7 +900,8 @@
         "model": "flux-general-en",
         "numerals": "NOT_GIVEN",
         "profanity_filter": "NOT_GIVEN",
-        "redact": "NOT_GIVEN"
+        "redact": "NOT_GIVEN",
+        "redact_usage": "NOT_GIVEN"
       },
       "should_interrupt": false,
       "url": "wss://api.deepgram.com/v2/listen"
@@ -865,7 +929,8 @@
         "model": "flux-general-multi",
         "numerals": "NOT_GIVEN",
         "profanity_filter": "NOT_GIVEN",
-        "redact": "NOT_GIVEN"
+        "redact": "NOT_GIVEN",
+        "redact_usage": "NOT_GIVEN"
       },
       "should_interrupt": false,
       "url": "wss://api.deepgram.com/v2/listen"
@@ -890,6 +955,7 @@
         ],
         "keywords": "NOT_GIVEN",
         "language": "multi",
+        "language_hint": "NOT_GIVEN",
         "model": "nova-3-general",
         "numerals": "NOT_GIVEN",
         "profanity_filter": false,
@@ -898,6 +964,7 @@
         "replace": "NOT_GIVEN",
         "search": "NOT_GIVEN",
         "smart_format": "NOT_GIVEN",
+        "speaker_format": "NOT_GIVEN",
         "utterance_end_ms": "NOT_GIVEN",
         "version": "NOT_GIVEN"
       },
@@ -928,7 +995,8 @@
         "model": "flux-general-multi",
         "numerals": "NOT_GIVEN",
         "profanity_filter": "NOT_GIVEN",
-        "redact": "NOT_GIVEN"
+        "redact": "NOT_GIVEN",
+        "redact_usage": "NOT_GIVEN"
       },
       "should_interrupt": false
     }
@@ -968,6 +1036,7 @@
         "min_speech_duration_ms": "NOT_GIVEN",
         "model": "scribe_v2_realtime",
         "no_verbatim": "NOT_GIVEN",
+        "secondary_languages": "NOT_GIVEN",
         "vad_silence_threshold_secs": "NOT_GIVEN",
         "vad_threshold": "NOT_GIVEN"
       },
@@ -1058,6 +1127,7 @@
         "language": "NOT_GIVEN",
         "model": "gpt-4o-transcribe",
         "prompt": "NOT_GIVEN",
+        "speaker_format": "NOT_GIVEN",
         "temperature": "NOT_GIVEN"
       },
       "should_interrupt": false
@@ -1074,6 +1144,7 @@
         "language": "NOT_GIVEN",
         "model": "gpt-4o-transcribe",
         "prompt": "NOT_GIVEN",
+        "speaker_format": "NOT_GIVEN",
         "temperature": "NOT_GIVEN"
       },
       "should_interrupt": false
@@ -1112,17 +1183,23 @@
       "settings": {
         "__class__": "SmallestSTTSettings",
         "diarize": "NOT_GIVEN",
+        "emotion_detection": "NOT_GIVEN",
         "endpointing": "NOT_GIVEN",
+        "eou_timeout_ms": "NOT_GIVEN",
         "extra": {},
         "format": "NOT_GIVEN",
         "full_transcript": "NOT_GIVEN",
+        "gender_detection": "NOT_GIVEN",
+        "itn_normalize": "NOT_GIVEN",
         "keywords": "NOT_GIVEN",
         "language": "en",
         "model": "lightning",
+        "no_format_delay": "NOT_GIVEN",
         "numerals": "NOT_GIVEN",
         "redact_pci": "NOT_GIVEN",
         "redact_pii": "NOT_GIVEN",
         "sentence_timestamps": "NOT_GIVEN",
+        "speaker_format": "NOT_GIVEN",
         "word_timestamps": "NOT_GIVEN"
       }
     }
@@ -1140,6 +1217,7 @@
         "language": "en",
         "model": "whisper-1",
         "prompt": "NOT_GIVEN",
+        "speaker_format": "NOT_GIVEN",
         "temperature": "NOT_GIVEN"
       }
     }
@@ -1159,6 +1237,7 @@
           }
         ],
         "domain": "NOT_GIVEN",
+        "emit_sentences": "NOT_GIVEN",
         "enable_diarization": "NOT_GIVEN",
         "enable_partials": "NOT_GIVEN",
         "extra": {},
@@ -1170,7 +1249,9 @@
         "prefer_current_speaker": "NOT_GIVEN",
         "punctuation_overrides": "NOT_GIVEN",
         "speaker_active_format": "NOT_GIVEN",
+        "speaker_format": "NOT_GIVEN",
         "speaker_sensitivity": "NOT_GIVEN",
+        "transcript_filtering_config": "NOT_GIVEN",
         "turn_detection_mode": "external"
       }
     }
@@ -1198,23 +1279,9 @@
         "volume": "NOT_GIVEN"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
-      ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
       ]
     }
   },
@@ -1223,23 +1290,9 @@
     "kwargs": {
       "api_key": "test-key",
       "model": "mars-flash",
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
-      ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
       ],
       "voice_id": 147320
     }
@@ -1250,31 +1303,19 @@
       "api_key": "test-key",
       "settings": {
         "__class__": "CartesiaTTSSettings",
+        "accent": "NOT_GIVEN",
         "extra": {},
         "generation_config": "NOT_GIVEN",
         "language": "es",
         "model": "sonic-3.6",
+        "normalization": "NOT_GIVEN",
         "pronunciation_dict_id": "NOT_GIVEN",
         "voice": "Name - voice-1"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
-      ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
       ]
     }
   },
@@ -1284,6 +1325,7 @@
       "api_key": "test-key",
       "settings": {
         "__class__": "CartesiaTTSSettings",
+        "accent": "NOT_GIVEN",
         "extra": {},
         "generation_config": {
           "__class__": "GenerationConfig",
@@ -1293,27 +1335,14 @@
         },
         "language": "es",
         "model": "sonic-3.6",
+        "normalization": "NOT_GIVEN",
         "pronunciation_dict_id": "NOT_GIVEN",
         "voice": "Name - voice-1"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
-      ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
       ]
     }
   },
@@ -1327,28 +1356,37 @@
         "extra": {},
         "language": "NOT_GIVEN",
         "model": "NOT_GIVEN",
-        "speed": "NOT_GIVEN",
+        "speed": 1.0,
         "voice": "aura-2-thalia-en"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
+        "recording_router",
+        "recording"
+      ]
+    }
+  },
+  "tts.deepgram/flux": {
+    "class": "DeepgramFluxTTSService",
+    "kwargs": {
+      "api_key": "test-key",
+      "settings": {
+        "__class__": "DeepgramFluxTTSSettings",
+        "expressivity": null,
+        "extra": {},
+        "language": "NOT_GIVEN",
+        "model": "NOT_GIVEN",
+        "normalize_volume": "NOT_GIVEN",
+        "speed": 1.0,
+        "voice": "flux-alexis-en"
+      },
+      "silence_time_s": 1.0,
+      "skip_text_types": [
         "recording_router",
         "recording"
       ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
-      ]
+      "text_aggregation_mode": "sentence",
+      "url": "wss://api.deepgram.com/v2/speak"
     }
   },
   "tts.dograh": {
@@ -1368,23 +1406,9 @@
         "volume": "NOT_GIVEN"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
-      ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
       ]
     }
   },
@@ -1407,23 +1431,32 @@
         "voice": "abc"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
       ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
+      "url": "wss://api.elevenlabs.io"
+    }
+  },
+  "tts.elevenlabs/dialogue": {
+    "class": "ElevenLabsDialogueTTSService",
+    "kwargs": {
+      "api_key": "test-key",
+      "reconnect_on_error": false,
+      "settings": {
+        "__class__": "ElevenLabsDialogueTTSSettings",
+        "apply_text_normalization": "NOT_GIVEN",
+        "clone_strength": "NOT_GIVEN",
+        "extra": {},
+        "language": "NOT_GIVEN",
+        "model": "eleven_v3",
+        "stability": 0.8,
+        "voice": "abc"
+      },
+      "silence_time_s": 1.0,
+      "skip_text_types": [
+        "recording_router",
+        "recording"
       ],
       "url": "wss://api.elevenlabs.io"
     }
@@ -1442,23 +1475,9 @@
         "voice": "en-US-Chirp3-HD-Charon"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
-      ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
       ]
     }
   },
@@ -1469,7 +1488,9 @@
       "settings": {
         "__class__": "InworldTTSSettings",
         "delivery_mode": "BALANCED",
+        "enhance_generation": "NOT_GIVEN",
         "extra": {},
+        "instruction": "NOT_GIVEN",
         "language": "es-ES",
         "model": "inworld-tts-1",
         "speaking_rate": 1.1,
@@ -1477,33 +1498,16 @@
         "voice": "Ashley"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
-      ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
       ]
     }
   },
   "tts.minimax": {
-    "class": "MiniMaxOwnedSessionTTSService",
+    "class": "MiniMaxTTSService",
     "kwargs": {
-      "aiohttp_session": "<mock>",
       "api_key": "test-key",
-      "base_url": "https://api.minimax.io/v1/t2a_v2",
-      "group_id": "grp-1",
       "settings": {
         "__class__": "MiniMaxTTSSettings",
         "emotion": "NOT_GIVEN",
@@ -1513,30 +1517,48 @@
         "latex_read": "NOT_GIVEN",
         "model": "speech-02-hd",
         "pitch": "NOT_GIVEN",
+        "pronunciation_dict": null,
         "speed": 1.1,
         "text_normalization": "NOT_GIVEN",
+        "text_normalization_mode": null,
         "voice": "Wise_Woman",
-        "volume": "NOT_GIVEN"
+        "volume": 1.0
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
       ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
-      ]
+      "url": "wss://api.minimax.io/ws/v1/t2a_v2_bidi"
+    }
+  },
+  "tts.murf": {
+    "class": "MurfTTSService",
+    "kwargs": {
+      "api_key": "test-key",
+      "params": {
+        "__class__": "InputParams",
+        "channel_type": "MONO",
+        "format": "PCM",
+        "max_buffer_delay_in_ms": 0,
+        "min_buffer_size": 2,
+        "model": "falcon-2",
+        "multi_native_locale": "es-ES",
+        "pitch": 0,
+        "pronunciation_dictionary": null,
+        "rate": 0,
+        "sample_rate": 16000,
+        "style": "Conversational",
+        "variation": 1,
+        "voice_id": "Will"
+      },
+      "sample_rate": 16000,
+      "silence_time_s": 1.0,
+      "skip_text_types": [
+        "recording_router",
+        "recording"
+      ],
+      "url": "wss://global.api.murf.ai/v1/speech/stream-input"
     }
   },
   "tts.openai": {
@@ -1554,23 +1576,9 @@
         "voice": "NOT_GIVEN"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
-      ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
       ]
     }
   },
@@ -1598,23 +1606,9 @@
         "voice": "luna"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
-      ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
       ]
     }
   },
@@ -1637,23 +1631,9 @@
         "voice": "anushka"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
-      ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
       ]
     }
   },
@@ -1663,31 +1643,20 @@
       "api_key": "test-key",
       "settings": {
         "__class__": "SmallestTTSSettings",
+        "content_filter": "NOT_GIVEN",
+        "date_format": "NOT_GIVEN",
         "extra": {},
         "language": "es",
         "math_notation": "NOT_GIVEN",
         "model": "lightning_v2",
+        "number_pronunciation_language": "NOT_GIVEN",
         "speed": 1.1,
         "voice": "emily"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
-      ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
       ]
     }
   },
@@ -1706,23 +1675,33 @@
         "voice": "fettah"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
-      ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
+      ]
+    }
+  },
+  "tts.speechify": {
+    "class": "SpeechifyOwnedSessionTTSService",
+    "kwargs": {
+      "aiohttp_session": "<mock>",
+      "api_key": "test-key",
+      "sample_rate": 16000,
+      "settings": {
+        "__class__": "SpeechifyTTSSettings",
+        "extra": {},
+        "language": "es",
+        "loudness_normalization": "NOT_GIVEN",
+        "model": "simba-3.2",
+        "pronunciations": "NOT_GIVEN",
+        "safety_identifier": "NOT_GIVEN",
+        "text_normalization": "NOT_GIVEN",
+        "voice": "beatrice_32"
+      },
+      "silence_time_s": 1.0,
+      "skip_text_types": [
+        "recording_router",
+        "recording"
       ]
     }
   },
@@ -1742,23 +1721,9 @@
         "with_timestamps": "NOT_GIVEN"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
-      ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
       ]
     }
   },
@@ -1778,23 +1743,9 @@
         "with_timestamps": "NOT_GIVEN"
       },
       "silence_time_s": 1.0,
-      "skip_aggregator_types": [
+      "skip_text_types": [
         "recording_router",
         "recording"
-      ],
-      "text_filters": [
-        {
-          "__class__": "XMLFunctionTagFilter",
-          "_compiled_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_default_patterns": [
-            "<function=[^/>]*\\s*/\\s*>",
-            "<function=.*?</function>"
-          ],
-          "_preserve_whitespace": true
-        }
       ]
     }
   }

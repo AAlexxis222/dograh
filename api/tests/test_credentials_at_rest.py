@@ -16,8 +16,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.inspection import inspect
 
 from api.db import models as m
+from api.db.model_connection_client import ModelCatalogConflict, ModelCatalogNotFound
 from api.enums import UserConfigurationKey
-from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.security import credential_box
 from api.services.security.secret_surfaces import SURFACES
 from api.tests._at_rest_seed import CANARY, DOCUMENTS, TOKEN, build_row, new_context
@@ -388,7 +388,7 @@ async def test_core_updates_of_credentials_and_tools_are_encrypted(
 
 
 @pytest.mark.asyncio
-async def test_core_updates_of_workflow_configurations_are_encrypted(
+async def test_core_update_of_a_draft_configuration_is_encrypted(
     master_key, ctx, db_session, async_session
 ):
     org, user = ctx["org"], ctx["user"]
@@ -399,31 +399,16 @@ async def test_core_updates_of_workflow_configurations_are_encrypted(
         workflow.id, workflow_configurations={}
     )
     await db_session.update_definition_configurations(draft.id, CONFIG)
-    published = (await _definitions(async_session, workflow.id))[0][0]
-    await db_session.bulk_update_workflow_model_configurations(
-        organization_id=org.id,
-        workflow_updates=[(workflow.id, CONFIG)],
-        definition_updates=[(published, CONFIG)],
+
+    raw = await _raw(
+        async_session, "workflow_definitions", "workflow_configurations", draft.id
     )
-
-    for table, row_id in (
-        ("workflow_definitions", draft.id),
-        ("workflow_definitions", published),
-        ("workflows", workflow.id),
-    ):
-        raw = await _raw(async_session, table, "workflow_configurations", row_id)
-        assert CANARY not in raw and TOKEN.search(raw), (table, raw)
-
-    # Each token decrypts for its own row: a seal with the wrong id fails here.
+    assert CANARY not in raw and TOKEN.search(raw), raw
+    # The token decrypts for its own row: a seal with the wrong id fails here.
     async_session.expunge_all()
-    for model, row_id in (
-        (m.WorkflowDefinitionModel, draft.id),
-        (m.WorkflowDefinitionModel, published),
-        (m.WorkflowModel, workflow.id),
-    ):
-        assert (
-            await async_session.get(model, row_id)
-        ).workflow_configurations == CONFIG
+    assert (
+        await async_session.get(m.WorkflowDefinitionModel, draft.id)
+    ).workflow_configurations == CONFIG
 
 
 @pytest.mark.asyncio
@@ -478,11 +463,17 @@ async def test_column_selects_return_plaintext(
 async def test_user_configurations_encrypt_only_the_model_configuration(
     master_key, ctx, db_session, async_session
 ):
-    user = ctx["user"]
-    configuration = EffectiveAIModelConfiguration.model_validate(
-        {"llm": {"provider": "openai", "api_key": CANARY, "model": "gpt-4.1"}}
+    # Nothing writes the retired model configuration any more; its stored rows are kept, encrypted.
+    user, retired = ctx["user"], UserConfigurationKey.MODEL_CONFIGURATION.value
+    configuration = {
+        "llm": {"provider": "openai", "api_key": CANARY, "model": "gpt-4.1"}
+    }
+    async_session.add(
+        m.UserConfigurationModel(
+            user_id=user.id, key=retired, configuration=configuration
+        )
     )
-    await db_session.update_user_configuration(user.id, configuration)
+    await async_session.flush()
     await db_session.upsert_user_configuration_value(
         user.id, UserConfigurationKey.ONBOARDING.value, {"step": CANARY}
     )
@@ -502,14 +493,15 @@ async def test_user_configurations_encrypt_only_the_model_configuration(
     )
     assert json.loads(rows["ONBOARDING"]) == {"step": CANARY}
     async_session.expunge_all()
-    assert (await db_session.get_user_configurations(user.id)).llm.api_key == CANARY
+    assert (
+        await db_session.get_user_configuration_value(user.id, retired) == configuration
+    )
 
-    with pytest.raises(ValueError, match="user_configuration_secret_key"):
+    with pytest.raises(ValueError, match="user_configuration_secret_key") as refused:
         await db_session.upsert_user_configuration_value(
-            user.id,
-            UserConfigurationKey.MODEL_CONFIGURATION.value,
-            {"llm": {"api_key": CANARY}},
+            user.id, retired, {"llm": {"api_key": CANARY}}
         )
+    assert "hint=write it through UserConfigurationModel (ORM)" in str(refused.value)
 
 
 @pytest.mark.asyncio
@@ -528,6 +520,191 @@ async def test_org_rows_of_other_keys_are_not_encrypted(
         )
     ).scalar_one()
     assert json.loads(raw) == {"timezone": CANARY}
+
+
+@pytest.mark.asyncio
+async def test_selected_org_values_are_plaintext_whatever_key_is_asked(
+    master_key, ctx, db_session, async_session
+):
+    documents = {
+        row_key: document
+        for (table, _column, row_key), document in DOCUMENTS.items()
+        if table == "organization_configurations"
+    }
+    for row_key, document in documents.items():
+        row = build_row(ctx, "organization_configurations", "value", document, row_key)
+        async_session.add(row)
+        await async_session.flush()
+        raw = await _raw(async_session, "organization_configurations", "value", row.id)
+        assert CANARY not in raw and TOKEN.search(raw), raw
+    documents["ORGANIZATION_PREFERENCES"] = {"timezone": CANARY}
+    await db_session.upsert_configuration(
+        ctx["org"].id, "ORGANIZATION_PREFERENCES", {"timezone": CANARY}
+    )
+    assert (
+        await db_session.get_configuration_values(ctx["org"].id, list(documents))
+        == documents
+    )
+
+
+# --- reads and writes that leave the tokens closed (HANDLED in test_credentials_at_rest_guard.py) -----------------
+
+
+async def _named_configuration(db_session, org_id):
+    connection = await db_session.create_provider_connection(
+        org_id,
+        name="p",
+        provider="openai",
+        credentials={"api_key": CANARY},
+        connection_settings={},
+    )
+    selection = {"provider_connection_uuid": connection.uuid, "settings": {}}
+    return await db_session.create_named_model_configuration(
+        org_id,
+        name="n",
+        configuration={
+            "version": 3,
+            "mode": "pipeline",
+            **{role: selection for role in ("llm", "tts", "stt")},
+        },
+    )
+
+
+def _bound(uuid):
+    """A workflow configuration with every registered secret in it and a reference to a model configuration."""
+    return {
+        **DOCUMENTS[("workflow_definitions", "workflow_configurations", None)],
+        "model_configuration_override": {"model_configuration_uuid": str(uuid)},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holder", ["default", "workflow", "draft", "campaign"])
+async def test_a_reference_beside_encrypted_keys_blocks_archiving(
+    holder, master_key, ctx, db_session, async_session
+):
+    org, workflow = ctx["org"], ctx["workflow"]
+    named = await _named_configuration(db_session, org.id)
+    if holder == "default":
+        await db_session.set_default_named_model_configuration(org.id, named.uuid)
+    elif holder == "workflow":
+        workflow.workflow_configurations = _bound(named.uuid)
+    else:
+        definition = m.WorkflowDefinitionModel(
+            workflow_id=workflow.id,
+            status="draft" if holder == "draft" else "archived",
+            workflow_json={},
+            workflow_configurations=_bound(named.uuid),
+        )
+        async_session.add(definition)
+        await async_session.flush()
+    if holder == "campaign":
+        variant = {"workflow_id": workflow.id, "workflow_definition_id": definition.id}
+        async_session.add(
+            m.CampaignModel(
+                name="c",
+                organization_id=org.id,
+                workflow_id=workflow.id,
+                created_by=ctx["user"].id,
+                source_id="test",
+                state="paused",
+                orchestrator_metadata={
+                    "traffic_split": {"variants": [{**variant, "weight": 100}]}
+                },
+            )
+        )
+    await async_session.flush()
+    if holder != "default":
+        table, row = (
+            ("workflows", workflow)
+            if holder == "workflow"
+            else ("workflow_definitions", definition)
+        )
+        raw = await _raw(async_session, table, "workflow_configurations", row.id)
+        assert CANARY not in raw and TOKEN.search(raw), raw
+    reason = {"default": "default", "campaign": "campaign"}.get(holder, "active")
+    with pytest.raises(ModelCatalogConflict, match=reason):
+        await db_session.archive_named_model_configuration(org.id, named.uuid)
+
+
+@pytest.mark.asyncio
+async def test_activating_a_workflow_checks_the_reference_beside_encrypted_keys(
+    master_key, ctx, db_session, async_session
+):
+    org, workflow = ctx["org"], ctx["workflow"]
+    named = await _named_configuration(db_session, org.id)
+    await db_session.archive_named_model_configuration(org.id, named.uuid)
+    workflow.status = "archived"
+    definition = m.WorkflowDefinitionModel(
+        workflow_id=workflow.id,
+        status="draft",
+        workflow_json={},
+        workflow_configurations=_bound(named.uuid),
+    )
+    async_session.add(definition)
+    await async_session.flush()
+    raw = await _raw(
+        async_session, "workflow_definitions", "workflow_configurations", definition.id
+    )
+    assert CANARY not in raw and TOKEN.search(raw), raw
+
+    with pytest.raises(ModelCatalogNotFound):
+        await db_session.update_workflow_status(workflow.id, "active", org.id)
+    await db_session.restore_named_model_configuration(org.id, named.uuid)
+    active = await db_session.update_workflow_status(workflow.id, "active", org.id)
+    assert active.status == "active"
+
+
+@pytest.mark.asyncio
+async def test_renaming_a_recording_keeps_every_token_byte_for_byte(
+    master_key, ctx, db_session, async_session
+):
+    org, user = ctx["org"], ctx["user"]
+    # The alias is the id of the master key, so every token holds it: only "RECORDING_ID: <alias>" may change.
+    old, new = "k1", "renamed"
+    recording = m.WorkflowRecordingModel(
+        recording_id=old,
+        organization_id=org.id,
+        transcript="Hello",
+        storage_key="hello.wav",
+        storage_backend="s3",
+        created_by=user.id,
+    )
+
+    def graph(document, alias):
+        prompt = {"data": {"prompt": f"Play RECORDING_ID: {alias}"}}
+        return {**document, "nodes": [prompt, *document["nodes"]]}
+
+    rows = {}
+    for table, column in (
+        ("workflows", "workflow_definition"),
+        ("workflow_definitions", "workflow_json"),
+    ):
+        document = DOCUMENTS[(table, column, None)]
+        rows[table, column] = (
+            build_row(ctx, table, column, graph(document, old), None),
+            document,
+        )
+    async_session.add_all([recording, *(row for row, _document in rows.values())])
+    await async_session.flush()
+    before = {
+        place: await _raw(async_session, *place, row.id)
+        for place, (row, _document) in rows.items()
+    }
+
+    assert await db_session.update_recording_id(recording.id, new, org.id)
+
+    for place, (row, document) in rows.items():
+        raw = await _raw(async_session, *place, row.id)
+        tokens = [match.group() for match in TOKEN.finditer(before[place])]
+        assert tokens and all(old in token for token in tokens)
+        assert [match.group() for match in TOKEN.finditer(raw)] == tokens
+        assert CANARY not in raw
+        assert raw == before[place].replace(
+            f"RECORDING_ID: {old}", f"RECORDING_ID: {new}"
+        )
+        loaded = await _reload(async_session, row)
+        assert getattr(loaded, place[1]) == graph(document, new)
 
 
 # --- no key, unreadable tokens, inbound routing -------------------------------------------------------------------

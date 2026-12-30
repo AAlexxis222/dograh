@@ -68,6 +68,8 @@ from api.services.configuration.masking import MaskedSecretUnmatched
 from api.services.organization_workflow_configuration_defaults import (
     OrganizationWorkflowConfigurationRejected,
 )
+from api.services.pipecat.prompt_cache import close_prompt_cache
+from api.services.pipecat.recording_audio_cache import handle_recording_cache_sync
 from api.services.pipecat.tracing_config import (
     handle_langfuse_sync,
     load_all_org_langfuse_credentials,
@@ -104,6 +106,9 @@ async def lifespan(app: FastAPI):
         sync_manager.register(
             WorkerSyncEventType.LANGFUSE_CREDENTIALS, handle_langfuse_sync
         )
+        sync_manager.register(
+            WorkerSyncEventType.RECORDINGS, handle_recording_cache_sync
+        )
         await sync_manager.start()
         set_worker_sync_manager(sync_manager)
 
@@ -126,12 +131,20 @@ async def lifespan(app: FastAPI):
             yield  # Run app
         finally:
             logger.info("Starting graceful shutdown...")
+            from api.services.workflow.text_chat_stream import (
+                finish_streaming_text_chat_turns,
+            )
+
+            await finish_streaming_text_chat_turns()
             await call_event_delivery.shutdown()
             try:
                 await sync_manager.stop()
             finally:
                 try:
-                    await close_speech_cache()
+                    try:
+                        await close_speech_cache()
+                    finally:
+                        await close_prompt_cache()
                 finally:
                     await loop_lag.stop()
                     metrics.stop()
@@ -144,7 +157,7 @@ app = FastAPI(
     openapi_url=f"{API_PREFIX}/openapi.json",
     lifespan=lifespan,
     servers=[
-        {"url": "https://app.dograh.com", "description": "Production"},
+        {"url": "https://api.dograh.com", "description": "Production"},
         {"url": "http://localhost:8000", "description": "Local development"},
     ],
 )
@@ -295,6 +308,7 @@ app.add_middleware(
     allow_credentials=cors_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Workflow-Run-Id"],
 )
 
 

@@ -1,6 +1,6 @@
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -31,7 +31,7 @@ async def process_api():
                 SimpleNamespace(create_document=create_document),
             ),
             patch.object(knowledge_base, "enqueue_document_processing", enqueue),
-            patch.object(knowledge_base, "capture_event", MagicMock()),
+            patch.object(knowledge_base, "capture_tenant_event", AsyncMock()),
         ):
             yield SimpleNamespace(
                 http=http, create_document=create_document, enqueue=enqueue

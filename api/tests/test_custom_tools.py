@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
-from pipecat.adapters.schemas.tools_schema import ToolsSchema
+from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import (
     FunctionCallInProgressFrame,
     FunctionCallResultFrame,
@@ -25,7 +25,6 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     LLMServiceMetadataFrame,
     TTSSpeakFrame,
-    UserTurnInferenceCompletedFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -1703,7 +1702,6 @@ class TestCustomToolManagerIntegration:
                 LLMServiceMetadataFrame,
                 LLMFullResponseStartFrame,
                 FunctionCallsFromLLMInfoFrame,
-                UserTurnInferenceCompletedFrame,
                 FunctionCallsStartedFrame,
                 LLMFullResponseEndFrame,
                 FunctionCallInProgressFrame,
@@ -1824,7 +1822,7 @@ class TestCustomToolManagerUnit:
     async def test_get_tool_schemas_returns_correct_format(self):
         """Test that get_tool_schemas returns FunctionSchema objects."""
         # Create a mock engine
-        from pipecat.adapters.schemas.function_schema import FunctionSchema
+        from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 
         from api.services.workflow.pipecat_engine import PipecatEngine
         from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
@@ -3229,3 +3227,112 @@ class TestUrlPathParameters:
                 data=None,
                 params={"userId": "123"},
             )
+
+
+def _registration_tool(category: str, name: str, **definition) -> MockToolModel:
+    return MockToolModel(
+        tool_uuid=f"{name}-uuid",
+        name=name,
+        description=name,
+        category=category,
+        definition={"schema_version": 1, "type": category, "config": {}, **definition},
+    )
+
+
+@pytest.mark.asyncio
+async def test_register_handlers_registers_each_tool_once_with_its_binding():
+    """One registration per tool; hang-up and transfers are node transitions, and
+    an HTTP tool keeps its deadline and its messages."""
+    from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
+    from api.services.workflow.tool_messages import tool_messages
+
+    start = [{"event": "start", "type": "text", "text": "One moment."}]
+    lookup = _registration_tool(
+        "http_api",
+        "lookup",
+        config={
+            "method": "GET",
+            "url": "https://api.example.com/x",
+            "timeout_ms": 5000,
+        },
+        messages=start,
+    )
+    crm = _registration_tool("mcp", "crm", messages=start)
+    control = ["end_call", "transfer_call", "transfer_agent"]
+    tools = [
+        _registration_tool("calculator", "calculator"),
+        crm,
+        lookup,
+        *(_registration_tool(category, category) for category in control),
+    ]
+
+    engine = Mock()
+    engine._get_organization_id = AsyncMock(return_value=1)
+    agent = Mock()
+    agent.mcp_sessions = {
+        crm.tool_uuid: Mock(
+            available=True,
+            call_timeout_secs=7.0,
+            function_schemas=Mock(return_value=[SimpleNamespace(name="crm_search")]),
+        )
+    }
+    # The "bound handler" handed to the LLM is the binding's keyword arguments.
+    agent.bind_tool = Mock(side_effect=lambda _engine, _handler, **binding: binding)
+    manager = CustomToolManager(engine, agent)
+
+    with patch(
+        "api.services.workflow.pipecat_engine_custom_tools.db_client.get_tools_by_uuids",
+        new=AsyncMock(return_value=tools),
+    ):
+        await manager.register_handlers([tool.tool_uuid for tool in tools])
+
+    calls = agent.llm.register_function.call_args_list
+    assert sorted(c.args[0] for c in calls) == sorted(
+        ["safe_calculator", "crm_search", "lookup", *control]
+    )
+    bindings = {c.args[0]: c.args[1] for c in calls}
+    registrations = {c.args[0]: c.kwargs for c in calls}
+    for name in control:
+        assert registrations[name]["is_node_transition"] is True
+        assert bindings[name]["is_node_transition"] is True
+        assert bindings[name]["messages"] is None
+
+    assert registrations["lookup"] == {"timeout_secs": 5.0, "is_node_transition": False}
+    assert tool_messages(lookup.definition)
+    assert bindings["lookup"] == {
+        "is_node_transition": False,
+        "timeout_secs": 5.0,
+        "messages": tool_messages(lookup.definition),
+    }
+    assert registrations["crm_search"] == {"timeout_secs": 7.0}
+    assert bindings["crm_search"] == {
+        "timeout_secs": 7.0,
+        "messages": tool_messages(crm.definition),
+    }
+
+
+@pytest.mark.asyncio
+async def test_preview_does_not_list_a_tool_the_call_would_not_register():
+    """An invalid deadline drops that tool only from the preview, as from the call."""
+    from api.services.workflow.prompt_preview import preview_node_functions
+
+    broken = _registration_tool(
+        "http_api",
+        "lookup",
+        config={"method": "GET", "url": "https://api.example.com/x", "timeout_ms": 0},
+    )
+    end_call = _registration_tool("end_call", "end_call")
+    node = SimpleNamespace(
+        document_uuids=None,
+        tool_uuids=[broken.tool_uuid, end_call.tool_uuid],
+        mcp_tool_filters=None,
+        out_edges=[],
+    )
+
+    with patch(
+        "api.services.workflow.pipecat_engine_custom_tools.db_client.get_tools_by_uuids",
+        new=AsyncMock(return_value=[broken, end_call]),
+    ):
+        functions = await preview_node_functions(node, 1)
+
+    assert [function.name for function in functions] == ["end_call"]

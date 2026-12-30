@@ -18,6 +18,7 @@ from api.services.call_concurrency import (
 from api.services.call_concurrency.rate_limiter import rate_limiter
 from api.services.campaign.circuit_breaker import circuit_breaker
 from api.services.campaign.errors import (
+    CampaignDispatchPaused,
     CampaignRateLimitTimeout,
     ConcurrentSlotAcquisitionError,
 )
@@ -121,9 +122,10 @@ class CampaignCallDispatcher:
                     ConcurrentSlotAcquisitionError,
                     CampaignRateLimitTimeout,
                     AdmissionBackendUnavailableError,
+                    CampaignDispatchPaused,
                 ):
-                    # Capacity contention, or the slot backend failing between acquire and bind, is
-                    # temporary, not a failed contact.
+                    # Capacity contention, a paused campaign, or the slot backend failing between
+                    # acquire and bind, is temporary, not a failed contact.
                     return
                 except asyncio.CancelledError:
                     raise
@@ -200,6 +202,26 @@ class CampaignCallDispatcher:
                 f"queued_run_ids={queued_run_ids}; error={revert_error}"
             )
 
+    @staticmethod
+    def _signed_answer_url(
+        *,
+        backend_endpoint: str,
+        webhook_endpoint: str,
+        workflow_id: int,
+        workflow_run_id: int,
+        organization_id: int,
+    ) -> str:
+        # Imported here because of the telephony import cycle described at the top of the file.
+        from api.services.telephony import ws_auth
+
+        return ws_auth.build_answer_url(
+            backend_endpoint=backend_endpoint,
+            webhook_endpoint=webhook_endpoint,
+            workflow_id=workflow_id,
+            workflow_run_id=workflow_run_id,
+            organization_id=organization_id,
+        )
+
     async def dispatch_call(
         self,
         queued_run: QueuedRunModel,
@@ -207,12 +229,14 @@ class CampaignCallDispatcher:
         concurrency_slot: CallConcurrencySlot,
     ) -> WorkflowRunModel:
         """Own the acquired slot until a provider accepts (or may have accepted) a call."""
-        from api.services.telephony import ws_auth
-
         workflow_run = None
         attempted = False
         accepted = False
+        initiation_error = None
         try:
+            # Avoid creating workflow history for contacts already paused while
+            # they waited for capacity or a batch setup slot.
+            await self._ensure_campaign_running(campaign.id, campaign.organization_id)
             phone_number = queued_run.context_variables.get("phone_number")
             if not phone_number:
                 raise ValueError(f"No phone number in queued run {queued_run.id}")
@@ -282,28 +306,42 @@ class CampaignCallDispatcher:
                 raise ValueError(quota.error_message or "Quota exceeded")
 
             backend_endpoint, _ = await get_backend_endpoints()
-            webhook_url = ws_auth.build_answer_url(
-                backend_endpoint,
-                provider.WEBHOOK_ENDPOINT,
-                workflow_id,
-                workflow_run.id,
-                campaign.organization_id,
+            webhook_url = self._signed_answer_url(
+                backend_endpoint=backend_endpoint,
+                webhook_endpoint=provider.WEBHOOK_ENDPOINT,
+                workflow_id=workflow_id,
+                workflow_run_id=workflow_run.id,
+                organization_id=campaign.organization_id,
             )
             await self.apply_rate_limit(
                 campaign.organization_id,
                 campaign.rate_limit_per_second,
                 scope_key=f"campaign:{campaign.id}",
+                campaign_id=campaign.id,
             )
-            # No long wait or DB operation between rate admission and dialing.
+            # No DB read or other wait after the final rate admission.
             attempted = True
-            call_result = await provider.initiate_call(
-                to_number=phone_number,
-                webhook_url=webhook_url,
-                workflow_run_id=workflow_run.id,
-                from_number=from_number,
-                workflow_id=workflow_id,
-                organization_id=campaign.organization_id,
-            )
+            try:
+                call_result = await provider.initiate_call(
+                    to_number=phone_number,
+                    webhook_url=webhook_url,
+                    workflow_run_id=workflow_run.id,
+                    from_number=from_number,
+                    workflow_id=workflow_id,
+                    organization_id=campaign.organization_id,
+                )
+            except Exception as exc:
+                initiation_error = exc
+                await self._await_cleanup(
+                    circuit_breaker.pause_on_provider_error(
+                        organization_id=campaign.organization_id,
+                        workflow_run_id=workflow_run.id,
+                        provider=provider.PROVIDER_NAME,
+                        service="telephony",
+                        exception=exc,
+                    )
+                )
+                raise
             accepted = True
             await db_client.update_workflow_run(
                 run_id=workflow_run.id,
@@ -331,8 +369,11 @@ class CampaignCallDispatcher:
                     raise
                 return workflow_run
 
+            # Cancellation while recording a provider rejection must not turn
+            # that known rejection into a possibly live call.
+            cleanup_error = initiation_error or exc
             uncertain = attempted and isinstance(
-                exc,
+                cleanup_error,
                 (
                     asyncio.CancelledError,
                     TimeoutError,
@@ -346,7 +387,7 @@ class CampaignCallDispatcher:
                     campaign,
                     workflow_run,
                     concurrency_slot,
-                    exc,
+                    cleanup_error,
                     uncertain=uncertain,
                     attempted=attempted,
                 )
@@ -413,26 +454,28 @@ class CampaignCallDispatcher:
                         ],
                     },
                 )
-                if isinstance(
-                    error,
-                    (
-                        asyncio.CancelledError,
-                        CampaignRateLimitTimeout,
-                        AdmissionBackendUnavailableError,
-                    ),
-                ):
-                    # This task owns the row and has not contacted the provider.
-                    await db_client.update_queued_run(
-                        queued_run_id=queued_run.id,
-                        state="queued",
-                    )
-                if attempted:
-                    await circuit_breaker.record_and_evaluate(
-                        campaign.id,
-                        is_failure=True,
-                        workflow_run_id=workflow_run.id,
-                        reason="call_initiation_failed",
-                    )
+            if attempted:
+                # Persist a known rejection even if cancellation prevents the
+                # batch's ordinary exception handler from doing so.
+                await db_client.update_queued_run(
+                    queued_run_id=queued_run.id,
+                    state="failed",
+                    processed_at=datetime.now(UTC),
+                )
+            elif isinstance(
+                error,
+                (
+                    asyncio.CancelledError,
+                    CampaignRateLimitTimeout,
+                    AdmissionBackendUnavailableError,
+                    CampaignDispatchPaused,
+                ),
+            ):
+                # This task owns the row and has not contacted the provider.
+                await db_client.update_queued_run(
+                    queued_run_id=queued_run.id,
+                    state="queued",
+                )
         finally:
             # Also release the raw slot if cancellation interrupted mapping it.
             try:
@@ -466,16 +509,37 @@ class CampaignCallDispatcher:
                     f"{recovery['workflow_run_id']}; will retry"
                 )
 
+    @staticmethod
+    async def _ensure_campaign_running(campaign_id: int, organization_id: int) -> None:
+        try:
+            current = await db_client.get_campaign(campaign_id, organization_id)
+        except Exception as exc:
+            logger.error(
+                "Cannot verify campaign {} state for org {} before dialing ({})",
+                campaign_id,
+                organization_id,
+                type(exc).__name__,
+            )
+            raise CampaignDispatchPaused(
+                "Cannot verify campaign state before dialing"
+            ) from exc
+        if current is None or current.state != "running":
+            raise CampaignDispatchPaused("Campaign is no longer running")
+
     async def apply_rate_limit(
         self,
         organization_id: int,
         rate_limit: int,
         *,
         scope_key: str,
+        campaign_id: int,
     ) -> None:
         """Wait on the same campaign bucket used to admit actual dial attempts."""
         deadline = time.monotonic() + self.CAPACITY_WAIT_TIMEOUT
         while True:
+            # Refresh after each wait, then take a token immediately before
+            # dialing. Slow DB reads cannot spend admission in an earlier window.
+            await self._ensure_campaign_running(campaign_id, organization_id)
             if await rate_limiter.acquire_token(
                 organization_id,
                 rate_limit,

@@ -6,6 +6,7 @@
     "api/services/pipecat/pipeline_builder.py",
     "api/services/pipecat/event_handlers.py",
     "api/services/pipecat/service_factory.py",
+    "api/services/pipecat/service_plans.py",
     "api/services/pipecat/openai_llm.py",
     "api/services/pipecat/openai_efforts.py",
     "api/services/pipecat/service_tuning_specs.py",

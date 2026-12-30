@@ -17,6 +17,7 @@ from api.constants import (
     MIN_TEXT_CHAT_INACTIVITY_TIMEOUT_SECONDS,
     TEXT_CHAT_INACTIVITY_TIMEOUT_SECONDS,
 )
+from api.schemas.model_connections import ModelConfigurationOverride
 from api.schemas.service_tuning import ServiceTuning
 from api.schemas.turn_configuration import TurnConfiguration
 from api.services.runtime.durations import (
@@ -152,8 +153,29 @@ class TranscriptConfiguration(BaseModel):
     include_end_timestamps: bool = False
 
 
+class PromptVariablesConfiguration(BaseModel):
+    mode: Literal["inline", "call_context"] = Field(
+        default="inline",
+        description=(
+            "Enable prompt caching optimization with call_context. Dograh manages "
+            "explicit caching automatically for eligible providers and models."
+        ),
+    )
+    call_context_note: str | None = Field(default=None, max_length=10000)
+    include_weekday: bool = True
+
+    @field_validator("call_context_note", mode="before")
+    @classmethod
+    def _blank_note_uses_default(cls, value):
+        return None if isinstance(value, str) and not value.strip() else value
+
+
 class WorkflowConfigurationDefaults(BaseModel):
     model_config = ConfigDict(extra="allow")
+    model_configuration_override: ModelConfigurationOverride | None = None
+    prompt_variables: PromptVariablesConfiguration = Field(
+        default_factory=PromptVariablesConfiguration
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -162,7 +184,11 @@ class WorkflowConfigurationDefaults(BaseModel):
         # keys the user never configured; dropping them lets the field
         # defaults apply instead of failing validation.
         if isinstance(data, dict):
-            return {k: v for k, v in data.items() if v is not None}
+            # The former explicit-cache switch is no longer a workflow policy.
+            # Preserve the layout opt-in; discard the retired field on save.
+            return {
+                k: v for k, v in data.items() if v is not None and k != "prompt_caching"
+            }
         return data
 
     ambient_noise_configuration: AmbientNoiseConfigurationDefaults = Field(
@@ -242,10 +268,6 @@ class WorkflowConfigurationDefaults(BaseModel):
             "the STT's transcription)."
         ),
     )
-    # Owned by the AI-model cascade (ai_model_configuration.py); the workflow
-    # cascade passes them through untouched.
-    model_overrides: dict[str, Any] | None = None
-    model_configuration_v2_override: dict[str, Any] | None = None
     # When true, the workflow's call_dispositions extend the organization
     # catalog (dedupe by code) instead of replacing it.
     call_dispositions_extend_org: bool = False

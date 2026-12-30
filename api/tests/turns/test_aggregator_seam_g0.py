@@ -3,7 +3,6 @@ aggregator pair, and the hybrid user aggregator keeps its behaviour when the
 ``GreetingController`` swaps the start strategies around the greeting (VOZ-G0-07)."""
 
 import ast
-import asyncio
 from pathlib import Path
 
 import pytest
@@ -14,22 +13,22 @@ from pipecat.frames.frames import (
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
 )
+from pipecat.pipeline.pipeline import Pipeline
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMAssistantAggregatorParams,
     LLMContextAggregatorPair,
 )
-from pipecat.tests import run_test
+from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.tests.utils import SleepFrame
-from pipecat.turns.user_start import (
-    MinWordsUserTurnStartStrategy,
-    TranscriptionUserTurnStartStrategy,
-)
+from pipecat.turns.user_start import TranscriptionUserTurnStartStrategy
 from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from api.services.pipecat import run_pipeline
+from api.services.pipecat.greeting import GreetingUserTurnStartStrategy
 from api.services.pipecat.speech_playback import PlaybackOutcome
 from api.services.pipecat.turns.hybrid_user_aggregator import HybridUserAggregator
+from pipecat.tests import run_test
 
 _SETTLE = 0.05
 
@@ -92,21 +91,23 @@ async def test_greeting_swap_keeps_hybrid_behaviour_then_restores_strategies(
     user = _build(llm_context, True, strategies).user()
     greeting_controller.bind(user)
     greeting = playback.create(greeting=True)
+    # The interruption of the turn below ends the greeting when it reaches the output.
+    output = IdentityFilter()
+    playback.bind_output(output)
     seen_during_greeting = {}
 
-    async def _probe_then_finish():
-        await asyncio.sleep(0.4)
-        current = user.user_turn_controller.user_turn_strategies
-        seen_during_greeting["start"] = list(current.start)
-        seen_during_greeting["stop"] = list(current.stop)
-        greeting.finish(PlaybackOutcome.PLAYED)
+    @user.event_handler("on_before_process_frame")
+    async def _probe(_aggregator, _frame):
+        if playback.greeting_pending:
+            current = user.user_turn_controller.user_turn_strategies
+            seen_during_greeting["start"] = list(current.start)
+            seen_during_greeting["stop"] = list(current.stop)
 
-    probe = asyncio.create_task(_probe_then_finish())
-    # While the greeting is pending the start strategy is MinWords(2) and resets the
-    # aggregation on every shorter transcript; the one-word delta of an open turn must
-    # still land in the pending text (the hybrid override), not wipe it.
+    # While the greeting is pending its own start strategy replaces the normal ones. The
+    # promoted text interrupts it, and the one-word delta that follows must land in the same
+    # pending turn while the strategies are restored under it.
     await run_test(
-        user,
+        Pipeline([user, output]),
         frames_to_send=[
             UserStartedSpeakingFrame(),
             SleepFrame(sleep=_SETTLE),
@@ -119,13 +120,13 @@ async def test_greeting_swap_keeps_hybrid_behaviour_then_restores_strategies(
             BotStoppedSpeakingFrame(),
             SleepFrame(sleep=_SETTLE),
             UserStoppedSpeakingFrame(),
-            SleepFrame(sleep=0.6),
+            SleepFrame(sleep=_SETTLE),
         ],
         expected_down_frames=None,
     )
-    await probe
     assert isinstance(user, HybridUserAggregator)
-    assert isinstance(seen_during_greeting["start"][0], MinWordsUserTurnStartStrategy)
+    assert greeting.outcome is PlaybackOutcome.INTERRUPTED
+    assert isinstance(seen_during_greeting["start"][0], GreetingUserTurnStartStrategy)
     assert seen_during_greeting["stop"] == original_stop
     restored = user.user_turn_controller.user_turn_strategies
     assert list(restored.start) == original_start

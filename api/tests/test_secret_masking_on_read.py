@@ -254,36 +254,52 @@ def test_masking_leaves_references_and_redactions_readable():
 # --- VOZ-AC-B6-19: a BYOK credential is not returned in clear by the create/update/GET response -------------------
 
 
-async def test_the_model_configuration_response_never_carries_the_key(monkeypatch):
-    import api.routes.organization as organization_route
-    from api.schemas.ai_model_configuration import OrganizationAIModelConfigurationV2
-    from api.services.configuration.ai_model_configuration import (
-        ResolvedAIModelConfiguration,
-        compile_ai_model_configuration_v2,
+async def test_the_provider_connection_responses_never_carry_the_key(monkeypatch):
+    import api.routes.model_connections as connections_route
+    from api.schemas.model_connections import (
+        ProviderConnectionCreate,
+        ProviderConnectionUpdate,
     )
 
-    configuration = OrganizationAIModelConfigurationV2.model_validate(
-        {"version": 2, "mode": "dograh", "dograh": {"api_key": f"{CANARY}-byok"}}
+    row = SimpleNamespace(
+        uuid="11111111-1111-4111-8111-111111111111",
+        name="Account",
+        provider="openai",
+        credentials={"api_key": f"{CANARY}-byok"},
+        connection_settings={},
+        revision=1,
+        is_active=True,
     )
-    resolved = ResolvedAIModelConfiguration(
-        effective=compile_ai_model_configuration_v2(configuration),
-        source="organization_v2",
-        organization_configuration=configuration,
-    )
+    for method, result in {
+        "create_provider_connection": row,
+        "get_provider_connection": row,
+        "update_provider_connection": row,
+        "restore_provider_connection": row,
+        "list_provider_connections": [row],
+    }.items():
+        monkeypatch.setattr(
+            connections_route.db_client, method, AsyncMock(return_value=result)
+        )
     monkeypatch.setattr(
-        organization_route,
-        "get_resolved_ai_model_configuration",
-        AsyncMock(return_value=resolved),
+        connections_route, "validate_provider_connection_credentials", AsyncMock()
     )
     user = MagicMock(selected_organization_id=1)
 
-    for explicit in (configuration, None):  # the PUT/POST echo and the GET
-        response = await organization_route._model_configuration_v2_response(
-            user=user, configuration=explicit
-        )
-        body = response.model_dump_json()
-        assert CANARY not in body
-        assert "****byok" in body
+    created = await connections_route.create_connection(
+        ProviderConnectionCreate(
+            name=row.name, provider=row.provider, credentials=row.credentials
+        ),
+        user=user,
+    )
+    updated = await connections_route.update_connection(
+        row.uuid, ProviderConnectionUpdate(credentials=row.credentials), user=user
+    )
+    restored = await connections_route.restore_connection(row.uuid, user=user)
+    (listed,) = await connections_route.list_connections(user=user)
+
+    for response in (created, updated, restored, listed):
+        assert CANARY not in response.model_dump_json()
+        assert response.configured_credentials == ["api_key"]
 
 
 # --- the workflow routes, end to end (database) -----------------------------------------------------------------

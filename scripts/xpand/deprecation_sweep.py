@@ -12,9 +12,15 @@ CREDENTIALS_MASTER_KEY): the sweep never reports a clean result for a document i
 --horizon-days >= days until the date (e.g. 14 on or after 2026-10-06 for the 2026-10-20 Cartesia shutdown);
 a shorter horizon reports nothing for that model. Reuses api.services.capabilities.deprecations; nothing is written to the DB.
 
+Models live in the catalog: model_configurations names an account (provider_connections) and settings per service, and a
+workflow definition may patch them. Each such selection is read as the {provider, model} pair of the service that runs.
+What the catalog replaced (_RETIRED_KEYS, MODEL_CONFIGURATION_V2, the per-user MODEL_CONFIGURATION) stays on the rows for
+audit, no run reads it, and it is not swept.
+
 Two passes per table, erring on the side of reporting: a structured walk over {provider, model} pairs (JSON
 strings are decoded), and a raw-text regex built from the registry that catches what the walk cannot
-interpret (e.g. a provider-less model_overrides). Both passes match ids case-sensitively, as status_for does
+interpret (a catalog selection whose provider_connection_uuid is not in provider_connections, or a non-standard
+shape). Both passes match ids case-sensitively, as status_for does
 (fnmatchcase). The regex ignores the provider, so a row prints as
 ``unstructured_hit`` only when it matches somewhere other than the model of a {provider, model} pair (or the match
 cannot be located at all); a match the walk already judged with its provider is not reported twice.
@@ -34,7 +40,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,6 +49,7 @@ if __name__ == "__main__":  # `python scripts/xpand/deprecation_sweep.py` puts s
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from api.services.capabilities.deprecations import blocking_patterns, status_for  # noqa: E402
+from api.services.configuration.registry import ServiceType, get_service_configuration
 from api.services.security.credential_box import CredentialUnreadable
 from api.services.security.credential_documents import unseal_document
 
@@ -51,6 +58,9 @@ UNREADABLE_CODE = "deprecation_sweep_encrypted_unreadable"
 UNSTRUCTURED_CODE = "unstructured_hit"
 _BLOCKING = ("shutdown", "legacy")
 _FAILING = ("shutdown", "unstructured")   # exit 1; legacy alone only prints
+_ROLES = frozenset(service_type.name.lower() for service_type in ServiceType)
+# Inline model settings of a workflow, retired by the catalog.
+_RETIRED_KEYS = frozenset({"model_overrides", "model_configuration_v2_override"})
 
 
 @dataclass(frozen=True)
@@ -78,6 +88,45 @@ def _decode(value: Any) -> Any:
     return value
 
 
+def _service_pair(role: str, provider: str, settings: dict[str, Any]) -> dict[str, Any]:
+    """The settings with the provider id and the model of the service that runs them: an account serves several roles,
+    each under its own id (openai, openai_realtime), and a model left out is the default of the service."""
+    service = get_service_configuration(ServiceType[role.upper()], provider)
+    if service is None:
+        return {**settings, "provider": provider}
+    runs_as = service.model_fields["provider"].default
+    pair = {**settings, "provider": getattr(runs_as, "value", runs_as)}
+    if "model" in service.model_fields:
+        pair.setdefault("model", service.model_fields["model"].get_default(call_default_factory=True))
+    return pair
+
+
+def _with_service_pairs(doc: Any, providers: Mapping[str, str], role: str = "llm") -> Any:
+    """The document with each catalog selection ({provider_connection_uuid, settings}) as its {provider, model} pair.
+    A selection sits under its role, or in a fallback rule, which is always an LLM. One whose account is not in
+    ``providers`` stays as it is, for the text pass."""
+    doc = _decode(doc)
+    if isinstance(doc, list):
+        return [_with_service_pairs(child, providers, role) for child in doc]
+    if not isinstance(doc, dict):
+        return doc
+    provider = providers.get(str(doc.get("provider_connection_uuid")))
+    if provider is not None:
+        return _service_pair(role, provider, doc.get("settings") or {})
+    return {
+        key: _with_service_pairs(child, providers, key if key in _ROLES else role)
+        for key, child in doc.items()
+    }
+
+
+def _as_read(doc: Any, providers: Mapping[str, str]) -> Any:
+    """A stored document as a run reads it: without the retired inline keys, its catalog selections as pairs."""
+    doc = _decode(doc)
+    if isinstance(doc, dict):
+        doc = {key: child for key, child in doc.items() if key not in _RETIRED_KEYS}
+    return _with_service_pairs(doc, providers)
+
+
 def _is_pair(doc: Any) -> bool:
     return isinstance(doc, dict) and isinstance(doc.get("provider"), str) and isinstance(doc.get("model"), str)
 
@@ -85,9 +134,9 @@ def _is_pair(doc: Any) -> bool:
 def _service_refs(doc: Any, path: str = "") -> Iterator[tuple[str, str, str]]:
     """Yield (path, provider, model) for every dict carrying both strings, pairs nested inside a pair included.
 
-    Shape-agnostic on purpose: the same {provider, model} leaf is stored under
-    top-level stt/tts/llm/realtime, under model_overrides, and under the org v2
-    byok.pipeline / byok.realtime sections.
+    Shape-agnostic on purpose: the same {provider, model} leaf sits under the roles of a catalog configuration,
+    under model_configuration_override and in voicemail_detection. A catalog selection whose
+    provider_connection_uuid is not in provider_connections never becomes a pair: the text pass reports it.
     """
     doc = _decode(doc)
     if isinstance(doc, dict):
@@ -138,7 +187,7 @@ def find_deprecated_usage(
 
 
 def build_text_regex(patterns: Iterable[str]) -> str:
-    """Regex (Python re and Postgres ARE, case-sensitive like status_for) matching a quoted JSON string equal to a pattern.
+    """Regex (case-sensitive like status_for) matching a quoted JSON string equal to a pattern.
 
     ``\\*"`` tolerates the backslashes of JSON nested inside JSON strings; ``*`` in a pattern spans any non-quote run.
     """
@@ -153,8 +202,7 @@ def build_text_regex(patterns: Iterable[str]) -> str:
 
 
 def _text_hit(pattern: str, value: Any) -> bool:
-    """The Python twin of the SQL ``CAST(column AS text) ~ :pat`` in _load_rows: the text regex searched in the JSON
-    text of ``value``. Every Python text pass calls it, so a change to the match rule lands here and in that SQL only."""
+    """The text regex searched in the JSON text of ``value``. Every text pass calls it, so the match rule lives here."""
     return re.search(pattern, json.dumps(value)) is not None
 
 
@@ -170,7 +218,8 @@ def with_unstructured(
     extra = [
         Hit(kind, row_id, "<raw-json-text>", "?", "?", "unstructured",
             "a retiring model id appears in the row outside any {provider, model} pair",
-            "open the full row; likely a provider-less model_overrides or a non-standard shape")
+            "open the full row; likely a catalog selection whose provider_connection_uuid is not in "
+            "provider_connections, or a non-standard shape")
         for kind, row_id in sorted(set(text_rows) - seen)
         if (kind, row_id) not in by_row or not _explained_by_pairs(by_row[(kind, row_id)], pattern)
     ]
@@ -191,13 +240,29 @@ class Source:
     where: str = ""
 
 
+# The versions a run can start on: the draft, the published ones, and every version a campaign of the organization pins
+# in its traffic split, by the rule of the catalog backfill (b3c1d9e4f7a2, _LEGACY_ROWS_SQL). The other archived ones
+# are not read.
+_DEFINITIONS_IN_USE = """
+WHERE status IN ('draft', 'published')
+   OR ((SELECT w.organization_id FROM workflows w WHERE w.id = workflow_definitions.workflow_id),
+       to_jsonb(workflow_definitions.id)) IN (
+       SELECT c.organization_id, pins.definition_id
+       FROM campaigns c
+       CROSS JOIN LATERAL jsonb_path_query(
+           c.orchestrator_metadata::jsonb,
+           '$.traffic_split.variants[*].workflow_definition_id'
+       ) AS pins(definition_id))
+"""
+
 _SOURCES = (
     Source("workflow", "workflows", "workflow_configurations", "WHERE released_definition_id IS NOT NULL"),
-    Source("workflow_definition", "workflow_definitions", "workflow_configurations", "WHERE status IN ('draft', 'published')"),
-    Source("workflow_definition_json", "workflow_definitions", "workflow_json", "WHERE status IN ('draft', 'published')"),
+    Source("workflow_definition", "workflow_definitions", "workflow_configurations", _DEFINITIONS_IN_USE),
+    Source("workflow_definition_json", "workflow_definitions", "workflow_json", _DEFINITIONS_IN_USE),
     Source("workflow_template", "workflow_templates", "template_json"),
-    Source("org", "organization_configurations", "value"),
-    Source("user_config", "user_configurations", "configuration"),
+    Source("model_configuration", "model_configurations", "configuration", "WHERE is_active"),
+    Source("org", "organization_configurations", "value", "WHERE key <> 'MODEL_CONFIGURATION_V2'"),
+    Source("user_config", "user_configurations", "configuration", "WHERE key <> 'MODEL_CONFIGURATION'"),
 )
 
 
@@ -211,11 +276,14 @@ async def _load_rows(database_url: str, pattern: str) -> tuple[list[tuple[str, i
     try:
         async with engine.connect() as conn:
             await conn.execute(text("SET TRANSACTION READ ONLY"))
-            for s in _SOURCES:  # identifiers come from the constant above, the pattern is bound
-                sql = text(f"SELECT id, {s.column}, CAST({s.column} AS text) ~ :pat FROM {s.table} {s.where}")
-                for row_id, doc, text_hit in await conn.execute(sql, {"pat": pattern}):
+            accounts = await conn.execute(text("SELECT uuid, provider FROM provider_connections"))
+            providers = {uuid: provider for uuid, provider in accounts}
+            for s in _SOURCES:  # identifiers come from the constant above
+                sql = text(f"SELECT id, {s.column} FROM {s.table} {s.where}")
+                for row_id, stored in await conn.execute(sql):
+                    doc = _as_read(stored, providers)
                     docs.append((s.kind, row_id, doc))
-                    if text_hit:
+                    if _text_hit(pattern, doc):
                         text_rows.append((s.kind, row_id))
     finally:
         await engine.dispose()
@@ -241,7 +309,7 @@ def open_encrypted_rows(
                 f"cannot be opened ({e.reason}) hint=run the sweep with the CREDENTIALS_MASTER_KEY of this database"
             )
             continue
-        if plain is stored:  # no token: the SQL text regex already saw the document as stored
+        if plain is stored:  # no token: _load_rows already ran the text regex on the document
             opened.append((kind, row_id, doc))
             continue
         opened.append((kind, row_id, plain))

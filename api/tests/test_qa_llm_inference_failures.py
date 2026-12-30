@@ -1,5 +1,7 @@
 """QA LLM failures retry when transient and report classified when final."""
 
+import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import loguru
@@ -11,7 +13,9 @@ from api.errors.failure import (
     annotate_failure_metadata,
     failure_already_reported,
 )
+from api.errors.masked_secret import SecretDestinationChanged
 from api.services.workflow.qa.analysis import _run_llm_inference
+from api.tasks import run_integrations
 
 
 class _CapacityError(Exception):
@@ -119,3 +123,29 @@ async def test_failure_severity_follows_the_caller(monkeypatch):
     failures = _failure_records(records)
     assert len(failures) == 1
     assert failures[0]["level"].name == "WARNING"
+
+
+async def test_a_refused_key_destination_is_stored_with_its_code(monkeypatch):
+    """A stored key that would go to another destination (VOZ-N0-42) stops the QA of a finished call by name."""
+    refused = SecretDestinationChanged("provider_connections:main.api_key")
+    monkeypatch.setattr(
+        run_integrations, "run_per_node_qa_analysis", AsyncMock(side_effect=refused)
+    )
+    node = {
+        "id": "qa",
+        "type": "qa",
+        "position": {"x": 0, "y": 0},
+        "data": {"name": "QA"},
+    }
+
+    results = await run_integrations._run_qa_nodes(
+        [node],
+        SimpleNamespace(usage_info={}, gathered_context={}),
+        9,
+        {"nodes": [node], "edges": []},
+        None,
+    )
+
+    stored = json.loads(json.dumps(results))["qa_qa"]
+    assert stored == {"error": str(refused), "code": "masked_secret_unmatched"}
+    assert "provider_connections:main.api_key" in stored["error"]

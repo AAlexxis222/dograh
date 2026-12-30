@@ -48,7 +48,7 @@ TTS_CASES = [
         "speech-02-hd",
         {"volume": 1.2, "pitch": 1, "emotion": "happy", "language_boost": "Spanish"},
         {},
-        "MiniMaxOwnedSessionTTSService",
+        "MiniMaxTTSService",
     ),
     (
         "azure_speech",
@@ -80,11 +80,7 @@ TTS_CASES = [
 
 @pytest.mark.parametrize("provider,model,settings,ctor,cls", TTS_CASES)
 def test_tts_knobs_reach_settings(provider, model, settings, ctor, cls):
-    with (
-        # MiniMax opens its own session before constructing the service.
-        patch("api.services.pipecat.service_factory.aiohttp.ClientSession"),
-        patch(f"api.services.pipecat.service_factory.{cls}") as mock,
-    ):
+    with patch(f"api.services.pipecat.service_factory.{cls}") as mock:
         create_tts_service(
             user_config_tts(
                 provider,
@@ -170,8 +166,8 @@ def test_control_camb_untuned_matches_the_deprecated_kwargs_construction():
     # is the construction this control compares against, so its two
     # DeprecationWarnings are expected here (and recorded, not reported). An
     # ``ignore`` filter would not do: pipecat forces ``simplefilter("always")``
-    # around the warn (ai_service.py:192-194).
-    with pytest.warns(DeprecationWarning, match="parameter is deprecated"):
+    # around the warn (utils/deprecation.py).
+    with pytest.warns(DeprecationWarning, match="is deprecated since"):
         expected = CambTTSService(
             api_key="test-key", voice_id=147320, model="mars-flash"
         )
@@ -208,7 +204,9 @@ def test_all_section_silence_time_is_not_splatted_into_the_provider_ctor():
     }
     with patch("api.services.pipecat.service_factory.CartesiaTTSService") as mock:
         create_tts_service(
-            user_config_tts("cartesia", model="sonic-3.6"), audio_config(), tuning=tuning
+            user_config_tts("cartesia", model="sonic-3.6"),
+            audio_config(),
+            tuning=tuning,
         )
     kwargs = mock.call_args.kwargs
     assert kwargs["silence_time_s"] == 0.4 and kwargs["max_buffer_delay_ms"] == 200
@@ -229,7 +227,9 @@ def test_all_section_silence_time_enables_push_silence_after_stop():
     tuning = {"tts": {"_all": {"ctor": {"silence_time_s": 0.4}}}}
     with patch("api.services.pipecat.service_factory.CartesiaTTSService") as mock:
         create_tts_service(
-            user_config_tts("cartesia", model="sonic-3.6"), audio_config(), tuning=tuning
+            user_config_tts("cartesia", model="sonic-3.6"),
+            audio_config(),
+            tuning=tuning,
         )
     kwargs = mock.call_args.kwargs
     assert kwargs["push_silence_after_stop"] is True and kwargs["silence_time_s"] == 0.4

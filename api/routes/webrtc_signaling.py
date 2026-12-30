@@ -285,6 +285,38 @@ def get_ice_servers(user_id: Optional[str] = None) -> List[RTCIceServer]:
     return servers
 
 
+def _is_site_visitor(call_source: str) -> bool:
+    """Whether the caller is the anonymous visitor of the public voice widget."""
+    return call_source == "public_embed"
+
+
+def _start_refusal_message(quota_result, workflow_run_id, call_source) -> str:
+    """What the caller of a refused start reads. The reason goes to the log and to the owner; a site visitor reads
+    what the embed chat says."""
+    logger.warning(
+        f"Start of workflow run {workflow_run_id} refused "
+        f"({quota_result.error_code}): {quota_result.error_message}"
+    )
+    if _is_site_visitor(call_source):
+        return "The agent is unavailable right now"
+    return quota_result.error_message
+
+
+def _register_feedback_sender(
+    ws: WebSocket, workflow_run_id: int, call_source: str
+) -> None:
+    """Stream the run's live events to its owner. They carry tool arguments, raw tool results and provider error
+    text, so a site visitor gets none of them; the run's log keeps them all."""
+    if _is_site_visitor(call_source):
+        return
+
+    async def ws_sender(message: dict):
+        if ws.application_state == WebSocketState.CONNECTED:
+            await ws.send_json(message)
+
+    register_ws_sender(workflow_run_id, ws_sender)
+
+
 class SignalingManager:
     """Manages WebSocket connections and WebRTC peer connections."""
 
@@ -537,13 +569,14 @@ class SignalingManager:
             actor_user=user,
         )
         if not quota_result.has_quota:
-            # Send error response for quota issues
             await ws.send_json(
                 {
                     "type": "error",
                     "payload": {
                         "error_type": quota_result.error_code,
-                        "message": quota_result.error_message,
+                        "message": _start_refusal_message(
+                            quota_result, workflow_run_id, call_concurrency_source
+                        ),
                     },
                 }
             )
@@ -652,12 +685,7 @@ class SignalingManager:
                 # Store peer connection using client's pc_id
                 self._track_peer_connection(connection_key, pc_id, pc)
 
-                # Register WebSocket sender for real-time feedback
-                async def ws_sender(message: dict):
-                    if ws.application_state == WebSocketState.CONNECTED:
-                        await ws.send_json(message)
-
-                register_ws_sender(workflow_run_id, ws_sender)
+                _register_feedback_sender(ws, workflow_run_id, call_concurrency_source)
 
                 # Setup closed handler
                 @pc.event_handler("closed")

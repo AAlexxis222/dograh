@@ -1,5 +1,6 @@
 """What a save does with the stored secrets of a workflow configuration when it sends
-them back masked or leaves them out. ``model_overrides`` is restored in merge.py."""
+them back masked or leaves them out. The retired model keys (``model_overrides`` and
+``model_configuration_v2_override``) are dropped by the save, never restored."""
 
 from api.errors.masked_secret import MaskedSecretUnmatched, SecretDestinationChanged
 from api.services.configuration.masking import (
@@ -13,16 +14,14 @@ from api.services.configuration.secrets_registry import SECRET_PATHS
 _WHERE = "workflow_configurations"
 
 # Root keys whose registered secrets are not restored by merge_masked_paths:
-# voicemail_detection has its own merge below, model_overrides goes through
-# MODEL_OVERRIDE_FIELDS in merge.py, and model_configuration_v2_override through
-# an explicit masked-value check in ai_model_configuration.py (see the comment
-# above MODEL_OVERRIDE_FIELDS in masking.py for why that one is deliberately
-# not restored here).
-_SECRET_ROOTS_MERGED_ELSEWHERE = frozenset(
+# voicemail_detection has its own merge below, and update_workflow drops the
+# retired model_overrides and model_configuration_v2_override before it calls
+# restore_workflow_secrets.
+_SECRET_ROOTS_NOT_RESTORED_HERE = frozenset(
     {VOICEMAIL_DETECTION_KEY, "model_overrides", "model_configuration_v2_override"}
 )
 _MASK_MERGED_PATHS = tuple(
-    path for path in SECRET_PATHS if path[0] not in _SECRET_ROOTS_MERGED_ELSEWHERE
+    path for path in SECRET_PATHS if path[0] not in _SECRET_ROOTS_NOT_RESTORED_HERE
 )
 
 _VOICEMAIL_KEY_WHERE = f"{_WHERE}:{VOICEMAIL_DETECTION_KEY}.api_key"

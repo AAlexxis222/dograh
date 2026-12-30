@@ -11,7 +11,7 @@ the Dograh engine contract by:
   the existing call keeps its complete audio-native history
 - updating the next stage's system prompt and selected tools without a
   disconnect/reconnect cycle
-- deferring workflow-control tools until any active Ultravox response ends
+- deferring a lone workflow-control tool until playback ends
 - handling Dograh-only frames such as user mute and idle append prompts
 - tagging user transcripts with ``finalized=True`` for downstream parity
 """
@@ -24,7 +24,12 @@ from loguru import logger
 from pydantic import Field
 from websockets.exceptions import ConnectionClosed
 
-from api.services.pipecat.realtime.conversation import RealtimeConversationMixin
+from api.errors.failure import extract_http_status, origins_only
+from api.services.pipecat.realtime.conversation import (
+    RealtimeConversationMixin,
+    opening_request,
+)
+from api.services.pipecat.service_urls import endpoint_host
 from pipecat.frames.frames import (
     Frame,
     LLMMessagesAppendFrame,
@@ -32,8 +37,9 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.aggregators.llm_context import LLMContext, is_given
 from pipecat.processors.frame_processor import FrameDirection
-from pipecat.services.llm_service import LLMService
+from pipecat.services.llm_service import FunctionCallFromLLM, LLMService
 from pipecat.services.ultravox.llm import (
+    _ASYNC_TOOL_STARTED_RESULT,
     OneShotInputParams,
     UltravoxRealtimeLLMService,
     websocket_client,
@@ -55,10 +61,26 @@ class DograhUltravoxOneShotInputParams(OneShotInputParams):
 _ULTRAVOX_MAX_TOOL_TIMEOUT_SECS = 40.0
 
 
+class UltravoxJoinError(ConnectionError):
+    """A call that could not be joined, told without its join URL.
+
+    It takes the place of the websocket library's exception, which can hold the
+    URL in its text, in the exceptions it links to and in the server's response.
+    """
+
+    def __init__(self, error: Exception):
+        super().__init__(f"{type(error).__name__}: {origins_only(str(error))}")
+        self.status_code = extract_http_status(error)
+
+
 class DograhUltravoxRealtimeLLMService(
     RealtimeConversationMixin, UltravoxRealtimeLLMService
 ):
     """Ultravox realtime with Dograh engine integration quirks."""
+
+    @property
+    def opening_input_ready(self) -> bool:
+        return bool(self._socket and self._call_started)
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -71,12 +93,6 @@ class DograhUltravoxRealtimeLLMService(
         # the context aggregator. Unlike Gemini, this ID is part of the wire
         # protocol needed to update the existing call without reconnecting.
         self._pending_node_transition_tool_call_ids: set[str] = set()
-        # A stage result can replace the active prompt and tools immediately.
-        # Hold transition invocations separately so ordinary tools can still
-        # run during speech while workflow control waits for response end.
-        self._deferred_node_transition_tool_invocations: list[
-            tuple[str, str, dict[str, Any]]
-        ] = []
         self._pending_user_text_messages: list[str] = []
 
     async def start(self, frame):
@@ -102,6 +118,7 @@ class DograhUltravoxRealtimeLLMService(
         return changed
 
     async def _disconnect(self):
+        self._reset_workflow_playback_on_disconnect()
         self._disconnecting = True
         await self.stop_all_metrics()
         if self._socket:
@@ -114,7 +131,6 @@ class DograhUltravoxRealtimeLLMService(
         self._call_started = False
         self._started_placeholder_sent = set()
         self._pending_node_transition_tool_call_ids = set()
-        self._deferred_node_transition_tool_invocations = []
         self._disconnecting = False
 
     async def _prepare_user_audio(self, frame):
@@ -139,6 +155,7 @@ class DograhUltravoxRealtimeLLMService(
         """
         await self._connect_call(greeting_text=None, agent_speaks_first=False)
 
+    @opening_request
     async def _handle_context(self, context: LLMContext):
         self._handled_initial_context = True
         self._context = context
@@ -213,36 +230,44 @@ class DograhUltravoxRealtimeLLMService(
     async def _handle_tool_invocation(
         self, tool_name: str, invocation_id: str, parameters: dict[str, Any]
     ):
-        if self._function_is_node_transition(tool_name):
-            self._pending_node_transition_tool_call_ids.add(invocation_id)
-            if self._bot_responding:
-                self._deferred_node_transition_tool_invocations.append(
-                    (tool_name, invocation_id, parameters)
+        await self._workflow_tool_deferral.submit(
+            [
+                FunctionCallFromLLM(
+                    context=self._context,
+                    function_name=tool_name,
+                    tool_call_id=invocation_id,
+                    arguments=parameters,
                 )
-                logger.debug(
-                    f"{self}: deferring workflow-control call {tool_name} "
-                    "until bot turn ends"
+            ],
+            speaking=bool(self._bot_responding) or self._workflow_bot_is_speaking,
+            dispatch=self._dispatch_workflow_tool_calls,
+        )
+
+    async def _dispatch_workflow_tool_calls(self, function_calls):
+        for call in function_calls:
+            if self._function_is_node_transition(call.function_name):
+                self._pending_node_transition_tool_call_ids.add(call.tool_call_id)
+            # Preserve native async-tool placeholders while dispatching the
+            # complete batch with one Pipecat function-call group.
+            if (
+                self._function_is_async(call.function_name)
+                and call.tool_call_id not in self._started_placeholder_sent
+            ):
+                await self._send_tool_result(
+                    call.tool_call_id, _ASYNC_TOOL_STARTED_RESULT
                 )
-                return
-        await super()._handle_tool_invocation(tool_name, invocation_id, parameters)
+                self._started_placeholder_sent.add(call.tool_call_id)
+        await self.run_function_calls(function_calls)
 
     async def _handle_response_end(self):
         """Close the current response before applying queued workflow control."""
+        text_only = self._bot_responding == "text"
         await super()._handle_response_end()
-        await self._run_deferred_node_transition_tool_invocations()
+        if text_only or self._workflow_playback_stopped:
+            await self._run_deferred_node_transition_tool_invocations()
 
     async def _run_deferred_node_transition_tool_invocations(self):
-        if not self._deferred_node_transition_tool_invocations:
-            return
-
-        invocations = self._deferred_node_transition_tool_invocations
-        self._deferred_node_transition_tool_invocations = []
-        logger.debug(
-            f"{self}: executing {len(invocations)} deferred workflow-control "
-            "call(s) after bot turn ended"
-        )
-        for tool_name, invocation_id, parameters in invocations:
-            await super()._handle_tool_invocation(tool_name, invocation_id, parameters)
+        await self._workflow_tool_deferral.release()
 
     async def _send_tool_result(self, tool_call_id: str, result: str):
         is_node_transition = tool_call_id in self._pending_node_transition_tool_call_ids
@@ -311,8 +336,9 @@ class DograhUltravoxRealtimeLLMService(
                 f"system_prompt_sha256={prompt_hash})"
             )
             join_url = await self._start_one_shot_call(params)
-            logger.info(f"Joining Ultravox Realtime call via URL: {join_url}")
-            self._socket = await websocket_client.connect(join_url)
+            # The join URL is the only credential of the call: a log says its host.
+            logger.info(f"Joining Ultravox Realtime call on {endpoint_host(join_url)}")
+            self._socket = await self._join_call(join_url)
             self._receive_task = self.create_task(self._receive_messages())
             self._call_started = False
         except Exception as e:
@@ -325,6 +351,14 @@ class DograhUltravoxRealtimeLLMService(
                 e,
                 force_treat_as_permanent=True,
             )
+
+    async def _join_call(self, join_url: str):
+        try:
+            return await websocket_client.connect(join_url)
+        except Exception as e:
+            failure = UltravoxJoinError(e)
+        # Raised out of the handler, or the original would be its __context__.
+        raise failure
 
     async def _receive_messages(self):
         """Receive messages from the Ultravox Realtime WebSocket.

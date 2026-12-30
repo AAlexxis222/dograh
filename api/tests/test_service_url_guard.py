@@ -18,6 +18,7 @@ import httpx2
 import openai
 import pytest
 import websockets.asyncio.client
+import websockets.asyncio.server
 from fastapi import HTTPException
 from pipecat.services.azure.realtime.llm import AzureRealtimeLLMService
 from pipecat.services.huggingface.llm import HuggingFaceLLMService
@@ -44,6 +45,7 @@ from api.services.gen_ai.embedding.openai_service import OpenAIEmbeddingService
 from api.services.pipecat.audio_config import AudioConfig
 from api.services.pipecat.openai_llm import DograhOpenAIResponsesLLMService
 from api.services.pipecat.pinned_clients import WEBSOCKET_HOST_REFUSAL
+from api.services.pipecat.realtime.azure_realtime import DograhAzureRealtimeLLMService
 from api.services.pipecat.service_factory import (
     create_llm_service_from_provider,
     create_realtime_llm_service,
@@ -217,6 +219,7 @@ async def test_validator_resolves_no_service_host_on_the_event_loop(
         embeddings=None,
         realtime=None,
         is_realtime=False,
+        llm_fallback=None,
     )
     await UserConfigurationValidator().validate(configuration)
     assert threads  # the hosts were checked
@@ -300,6 +303,7 @@ async def test_a_dripping_tenant_server_holds_neither_the_loop_nor_the_save(
             embeddings=None,
             realtime=None,
             is_realtime=False,
+            llm_fallback=None,
         )
         started = time.monotonic()
         async with _LoopWatch() as watch:
@@ -1090,6 +1094,7 @@ async def test_websocket_service_connects_to_the_checked_address(enforced, monke
     [
         ("stt.deepgram/flux-ctor-url", "wss://flux.example.com/v2/listen"),
         ("tts.deepgram/base_url", "wss://api.eu.deepgram.com/v1/speak"),
+        ("tts.deepgram/flux", "wss://api.eu.deepgram.com/v2/speak"),
         ("stt.elevenlabs", "wss://api.elevenlabs.io/v1/speech-to-text/realtime"),
         ("stt.openai/realtime", "wss://stt.example.com/v1/realtime"),
     ],
@@ -1106,6 +1111,20 @@ async def test_websocket_services_connect_to_the_checked_address(
     assert connect.call_args.kwargs.get("host") == PUBLIC_IP  # red today: no host kwarg
     assert connect.call_args.kwargs.get("proxy", "unset") is None
     assert connect.call_args.args == (uri,)
+
+
+async def test_murf_opens_its_socket_on_the_checked_address(enforced, monkeypatch):
+    # Driven through Murf's own connect: the pin only reaches a socket opened by the
+    # inherited connector.
+    connect = AsyncMock(return_value=MagicMock(send=AsyncMock()))
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
+    build, args, kwargs = FACTORY_CASES["tts.murf/default"]
+    murf = await build_resolving_service_hosts(build, *args, **kwargs)
+    await murf._connect_websocket()
+    (uri,) = connect.call_args.args
+    assert uri.startswith("wss://global.api.murf.ai/v1/speech/stream-input?")
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP
+    assert connect.call_args.kwargs.get("proxy", "unset") is None
 
 
 async def test_pinned_websocket_refuses_another_host(enforced, monkeypatch):
@@ -1140,7 +1159,7 @@ async def test_a_pinned_websocket_opens_on_a_checked_host_that_ends_in_a_dot(
 async def test_azure_realtime_connects_to_the_checked_address(enforced, monkeypatch):
     connect = AsyncMock()
     monkeypatch.setattr(
-        "pipecat.services.azure.realtime.llm.websocket_connect", connect
+        "pipecat.services.openai.realtime.llm.websocket_connect", connect
     )
     service = await build_resolving_service_hosts(
         create_realtime_llm_service, REALTIME_CASES["realtime.azure_realtime"], AUDIO
@@ -1156,7 +1175,7 @@ async def test_azure_realtime_connects_to_the_checked_address(enforced, monkeypa
 
 async def _pinned_azure_realtime(monkeypatch, connect):
     monkeypatch.setattr(
-        "pipecat.services.azure.realtime.llm.websocket_connect", connect
+        "pipecat.services.openai.realtime.llm.websocket_connect", connect
     )
     return await build_resolving_service_hosts(
         create_realtime_llm_service, REALTIME_CASES["realtime.azure_realtime"], AUDIO
@@ -1197,15 +1216,67 @@ async def test_a_failed_pinned_azure_connect_is_reported_and_leaves_no_socket(
     service.push_error = AsyncMock()
     await service._connect()
     service.push_error.assert_awaited_once_with(
-        error_msg=f"initialization error: {refused}", exception=refused
+        error_msg=f"Error connecting: {refused}", exception=refused
     )
     assert service._websocket is None
 
 
-# sha256 of pipecat's AzureRealtimeLLMService._connect at the pinned pipecat: the pinned branch of
-# DograhAzureRealtimeLLMService._connect is a copy of that body.
+async def test_the_azure_socket_opens_on_the_checked_address_with_the_endpoints_tls_name(
+    enforced, monkeypatch
+):
+    # The real websockets connect, stopped at the event loop's socket call.
+    opened = []
+
+    async def create_connection(factory, host=None, port=None, **kwargs):
+        opened.append((host, port, kwargs.get("server_hostname")))
+        assert kwargs["ssl"]
+        raise OSError("stopped before the network")
+
+    service = await build_resolving_service_hosts(
+        create_realtime_llm_service, REALTIME_CASES["realtime.azure_realtime"], AUDIO
+    )
+    service.push_error = AsyncMock()
+    monkeypatch.setattr(
+        asyncio.get_running_loop(), "create_connection", create_connection
+    )
+    await service._connect()
+    assert opened == [(PUBLIC_IP, 443, "x.openai.azure.com")]
+
+
+async def test_a_second_dns_answer_cannot_move_the_pinned_azure_socket(monkeypatch):
+    # A real handshake: the local server is the checked address, and DNS now answers another one.
+    seen, lookups = [], []
+
+    def record(connection, request):
+        seen.append((request.headers["Host"], request.path, request.headers["api-key"]))
+
+    def rebound_getaddrinfo(host, port, *a, **k):
+        lookups.append(host)
+        return [(socket.AF_INET, 1, 6, "", ("127.0.0.2", port))]
+
+    async with websockets.asyncio.server.serve(
+        lambda ws: ws.wait_closed(), "127.0.0.1", 0, process_request=record
+    ) as server:
+        port = server.sockets[0].getsockname()[1]
+        service = DograhAzureRealtimeLLMService(
+            api_key=KEY,
+            base_url=f"ws://azure.example.com:{port}/openai/v1/realtime?model=m",
+        ).pinned_to(EgressTarget("azure.example.com", "127.0.0.1"))
+        service.create_task = MagicMock(side_effect=lambda coroutine: coroutine.close())
+        service.push_error = AsyncMock()
+        monkeypatch.setattr("socket.getaddrinfo", rebound_getaddrinfo)
+        await service._connect()
+        if service._websocket:
+            await service._websocket.close()
+    assert lookups == []  # the hostname is not resolved again
+    service.push_error.assert_not_awaited()
+    assert seen == [(f"azure.example.com:{port}", "/openai/v1/realtime?model=m", KEY)]
+
+
+# sha256 of the _connect that pipecat's AzureRealtimeLLMService runs at the pinned pipecat (since 1.16 the one
+# it inherits from OpenAIRealtimeLLMService): _CheckedAddressAzureRealtimeLLMService._connect copies that body.
 _PIPECAT_AZURE_CONNECT_SHA256 = (
-    "6fd9337cf8e488d06a18384323e90856cc1faab001e5f2a422d692405af5b5c5"
+    "f633d18e988462f9a6d6137dfb0f2a8c9d5ebe4fe6ba2141918b38600216f09e"
 )
 
 
@@ -1280,23 +1351,33 @@ async def _assert_session_pinned(session, host):
         await session.close()
 
 
-async def test_minimax_tts_session_is_pinned(enforced):
+_MINIMAX_SOCKET = "wss://api.minimax.io/ws/v1/t2a_v2_bidi"
+
+
+async def test_minimax_tts_session_is_pinned(enforced, monkeypatch):
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
     build, args, kwargs = FACTORY_CASES["tts.minimax/default"]
     service = await build_resolving_service_hosts(build, *args, **kwargs)
-    await _assert_session_pinned(service._session, "api.minimax.io")
+    await service._websocket_connect(_MINIMAX_SOCKET)
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP
+    assert connect.call_args.kwargs.get("proxy", "unset") is None
+    with pytest.raises(egress_guard.ToolUrlBlocked):
+        await service._websocket_connect("wss://other.example.com/x")
+    assert connect.await_count == 1
 
 
 async def test_minimax_tts_session_is_todays_plain_session_with_the_guard_off(
     monkeypatch,
 ):
     monkeypatch.delenv("URL_GUARD_ENFORCE", raising=False)
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
     build, args, kwargs = FACTORY_CASES["tts.minimax/default"]
     service = build(*args, **kwargs)
-    try:
-        # no redirect refusal: nothing changes with the guard off
-        assert service._session._middlewares == ()
-    finally:
-        await service._session.close()
+    await service._websocket_connect(_MINIMAX_SOCKET)
+    # no forced host or proxy: nothing changes with the guard off
+    assert not {"host", "proxy"} & connect.call_args.kwargs.keys()
 
 
 async def test_huggingface_stt_session_is_pinned(enforced):
@@ -1333,15 +1414,17 @@ async def test_huggingface_stt_session_resolves_a_checked_host_that_ends_in_a_do
 
 
 async def test_minimax_tts_session_resolves_a_checked_host_that_ends_in_a_dot(
-    enforced,
+    enforced, monkeypatch
 ):
     # review r1 f6c5369effc4
+    connect = AsyncMock()
+    monkeypatch.setattr("pipecat.services.websocket_service.websocket_connect", connect)
     build, args, kwargs = _case_with_base_url(
         "tts.minimax/default", "https://api.minimax.io./v1"
     )
     service = await build_resolving_service_hosts(build, *args, **kwargs)
-    # red before the fix: OSError from the resolver
-    await _assert_session_pinned(service._session, "api.minimax.io.")
+    await service._websocket_connect("wss://api.minimax.io./ws/v1/t2a_v2_bidi")
+    assert connect.call_args.kwargs.get("host") == PUBLIC_IP
 
 
 @pytest.mark.parametrize(

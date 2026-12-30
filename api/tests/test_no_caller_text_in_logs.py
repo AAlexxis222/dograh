@@ -36,6 +36,7 @@ from api.services.workflow.pipecat_engine_variable_extractor import (
     VariableExtractionManager,
 )
 from api.services.workflow.tools import knowledge_base, transfer_resolver
+from api.tasks import workflow_completion
 
 API_DIR = Path(__file__).resolve().parents[1]
 _LEVELS = {
@@ -358,9 +359,13 @@ async def test_failed_disposition_code_write_logs_its_length_not_the_end_call_re
         client = WorkflowClient()
     client.async_session = MagicMock(return_value=session)
 
-    text = await _logged_by(
-        client.add_call_disposition_code(7, END_CALL_REASON), level="TRACE"
-    )
+    async def failing_write():
+        # The error goes on to the caller, whose own log line is checked at the call end and in the worker
+        # (test_failed_disposition_code_write_at_call_end..., test_a_failed_completion_step...).
+        with pytest.raises(OperationalError):
+            await client.add_call_disposition_code(7, END_CALL_REASON)
+
+    text = await _logged_by(failing_write(), level="TRACE")
 
     # red today: "Failed to add disposition code 'caller Ada Lovelace (ada@example.com) asked to cancel' to workflow 7: ..."
     _assert_disposition_length_without_its_text(text)
@@ -515,6 +520,9 @@ async def _pipeline_finished(
     engine = SimpleNamespace(
         record_call_tags=lambda tags: None,
         get_gathered_context=AsyncMock(return_value=gathered_context),
+        finish_tool_calls=AsyncMock(),
+        final_extraction_metadata=lambda: {},
+        final_extraction_logs=lambda: {},
         cleanup=AsyncMock(),
     )
     register_event_handlers(
@@ -568,7 +576,7 @@ BRACED_ERROR = 'upstream answered {"error": "unauthorized"}'
 @pytest.mark.parametrize(
     ("site", "logged"),
     [
-        ("circuit_breaker", "Error recording circuit breaker failure"),
+        ("circuit_breaker", "Error recording circuit breaker outcome"),
         ("integration", "Error finalizing integration runtime session 'tuner'"),
         ("feedback_events", "Error saving realtime feedback logs"),
         ("artifacts_upload", "Error uploading call artifacts"),
@@ -611,7 +619,7 @@ async def test_failed_logs_write_at_call_end_logs_the_error_type_not_the_transcr
     stubs = _stub_call_end(monkeypatch)
 
     def fail_the_logs_write(**kwargs):
-        if "logs" in kwargs:
+        if "realtime_feedback_events" in (kwargs.get("logs") or {}):
             raise OperationalError(
                 "UPDATE workflow_runs SET logs=$1::JSON WHERE workflow_runs.id = $2::INTEGER",
                 (
@@ -631,5 +639,69 @@ async def test_failed_logs_write_at_call_end_logs_the_error_type_not_the_transcr
     # red today: KeyError('"realtime_feedback_events"') escapes; without exc_info, {e} logs the transcript
     assert "Ada Lovelace" not in text and "ada@example.com" not in text, text
     assert "Error saving workflow run logs: OperationalError" in text, text
+    # The completion was its own write, before this one: the lost transcript does not lose it.
+    first_write = stubs.update_workflow_run.await_args_list[0].kwargs
+    assert first_write["is_completed"] is True
+    assert "realtime_feedback_events" not in first_write["logs"]
     stubs.upload_workflow_run_artifacts.assert_awaited_once()  # the call end goes on
     stubs.enqueue_job.assert_awaited_once()
+
+
+@pytest.mark.parametrize("site", ["circuit_breaker", "integration", "artifacts_upload"])
+async def test_an_error_at_call_end_never_logs_the_error_that_caused_it(
+    monkeypatch, site
+):
+    """A traceback prints the whole chain, and a failed write further down quotes its parameters."""
+    stubs = _stub_call_end(monkeypatch)
+    error = RuntimeError("could not finish")
+    error.__cause__ = ValueError(f"parameters: {END_CALL_REASON}")
+    gathered_context, sessions = {}, None
+    if site == "circuit_breaker":
+        gathered_context = {"call_status": EndTaskReason.PIPELINE_ERROR.value}
+        stubs.record_and_evaluate.side_effect = error
+    elif site == "integration":
+        sessions = [
+            SimpleNamespace(name="tuner", on_call_finished=AsyncMock(side_effect=error))
+        ]
+    else:
+        stubs.upload_workflow_run_artifacts.side_effect = error
+
+    text = await _logged_by(
+        _pipeline_finished(gathered_context, integration_sessions=sessions),
+        level="TRACE",
+    )
+
+    assert "could not finish" in text, text
+    assert "Ada Lovelace" not in text and "ada@example.com" not in text, text
+    stubs.enqueue_job.assert_awaited_once()
+
+
+async def test_a_failed_completion_step_logs_the_error_type_not_its_text(monkeypatch):
+    """The worker repeats the disposition write of the call end; its error quotes the same code."""
+    db = workflow_completion.db_client
+    run = SimpleNamespace(
+        workflow_id=7,
+        extra={},
+        gathered_context={"mapped_call_disposition": END_CALL_REASON},
+    )
+    monkeypatch.setattr(
+        db, "get_workflow_run_with_context", AsyncMock(return_value=(run, 5))
+    )
+    monkeypatch.setattr(
+        db,
+        "add_call_disposition_code",
+        AsyncMock(side_effect=RuntimeError(f"failed storing '{END_CALL_REASON}'")),
+    )
+    for step in (
+        "run_integrations_post_workflow_run",
+        "report_completed_workflow_run_platform_usage",
+        "sync_external_pbx_call_record",
+    ):
+        monkeypatch.setattr(workflow_completion, step, AsyncMock())
+
+    text = await _logged_by(
+        workflow_completion.process_workflow_completion(None, 88), level="TRACE"
+    )
+
+    assert "Error in completion step disposition for run 88: RuntimeError" in text, text
+    assert "Ada Lovelace" not in text and "ada@example.com" not in text, text

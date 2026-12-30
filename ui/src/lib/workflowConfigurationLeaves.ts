@@ -62,6 +62,16 @@ export const deleteAtPath = (doc: SparseDocument, path: LeafPath): SparseDocumen
     return { ...doc, [head]: nextChild };
 };
 
+/**
+ * Remount key for one settings section: it changes only when the server values
+ * that section reads change (its effective values and whether each leaf is its
+ * own), so a save in one section never re-seeds another section's unsaved edits.
+ * The section's own save does re-seed it, so its fields are inert meanwhile: an
+ * edit typed then would be lost.
+ */
+export const sectionKey = (configuration: { effective: unknown; own: unknown }, paths: readonly LeafPath[]): string =>
+    JSON.stringify(paths.map((path) => [getAtPath(configuration.effective, path), hasPath(configuration.own, path)]));
+
 export const collectLeafPaths = (doc: unknown, prefix: LeafPath = []): LeafPath[] => {
     if (!isRecord(doc)) return prefix.length ? [prefix] : [];
     return Object.entries(doc).flatMap(([key, value]) =>
@@ -103,7 +113,7 @@ export const buildConfigurationPatch = (
     effective: unknown,
     own: unknown,
     leaves: Array<{ path: LeafPath; value: unknown }>,
-    reverted: ReadonlySet<string>,
+    reverted: ReadonlySet<string> = new Set(),
 ): ConfigurationPatch => {
     const patch: ConfigurationPatch = { set: [], unset: [] };
     for (const { path, value } of leaves) {
@@ -118,6 +128,10 @@ export const buildConfigurationPatch = (
     return patch;
 };
 
+// Model settings, replaced whole and refused at organization level
+// (PASSTHROUGH_KEYS in cascade.py): nothing under them is ever inherited.
+const NEVER_INHERITED = ["model_configuration_override", "model_configuration_v2_override", "model_overrides"];
+
 /**
  * For the version diff: a leaf stored on one side and absent on the other was
  * inherited there, not deleted. Write a placeholder so the diff says so.
@@ -131,7 +145,7 @@ export const annotateInheritedLeaves = (
     const rightDoc: SparseDocument = isRecord(right) ? right : {};
     const fill = (target: SparseDocument, source: SparseDocument): SparseDocument =>
         collectLeafPaths(source).reduce((doc, path) => {
-            if (hasPath(doc, path)) return doc;
+            if (hasPath(doc, path) || NEVER_INHERITED.includes(path[0])) return doc;
             // Shape conflict: an ancestor already holds a leaf here; leave it.
             const conflict = path.slice(0, -1).some((_, index) => {
                 const ancestor = getAtPath(doc, path.slice(0, index + 1));

@@ -111,7 +111,9 @@ def test_control_untuned_tts_pushes_no_silence_and_keeps_todays_silence_time():
     from unittest.mock import patch
 
     with patch("api.services.pipecat.service_factory.CartesiaTTSService") as mock:
-        create_tts_service(user_config_tts("cartesia", model="sonic-3.6"), audio_config())
+        create_tts_service(
+            user_config_tts("cartesia", model="sonic-3.6"), audio_config()
+        )
     kwargs = mock.call_args.kwargs
     assert kwargs["push_silence_after_stop"] is False
     assert kwargs["silence_time_s"] == 1.0
@@ -124,8 +126,10 @@ def test_control_untuned_tts_pushes_no_silence_and_keeps_todays_silence_time():
 # the base commit (a throwaway ``git worktree`` of it, the capture module
 # loaded by path so both trees ran the same code; the worktree was removed
 # afterwards). First ``ac8ed47d``; re-taken at upstream ``6c6cc6cb`` (pipecat
-# 1.12) in VOZ-G0-09, where the only differences from this branch are the
-# declared ones below. Every provider the factory builds, one case per
+# 1.12) in VOZ-G0-09, and at upstream ``5aa68b9e`` (Dograh v1.53.0, pipecat 1.16)
+# in VOZ-SYNC-33 (from a ``git archive`` of it), where the only differences from
+# this branch are the declared ones below. Every provider the factory builds
+# (Soniox STT, OpenAI Live and Nova Sonic have no case yet), one case per
 # model- or language-dependent branch, with ``tuning=None``. The kwargs each
 # service class receives today must be the golden's, except for the changes
 # this branch declares — listed below, and checked to be *exactly* the diff,
@@ -140,21 +144,20 @@ _GOLDEN = json.loads(
 DECLARED_DELTAS: dict[str, set[str]] = {
     # B6: OpenAI TTS now passes the registry voice.
     "tts.openai": {"kwargs.settings.voice"},
-    # C1: Cartesia ink-2 now receives a settings object.
+    # C1: Cartesia ink-2 now receives a settings object (upstream passes none, so
+    # the configured language never reached it).
     "stt.cartesia/ink-2": {"kwargs.settings"},
     # B12: the configured xAI speed reaches the service (1.0 is still omitted).
     "tts.xai/speed": {"kwargs.settings.speed"},
     # The segmented OpenAI STT sends the configured language (none: unchanged).
     "stt.openai/segments-language": {"kwargs.settings.language"},
-    # gpt-5-chat is not a reasoning model: temperature, no extras.
+    # gpt-5-chat is not a reasoning model: temperature, no extras (upstream sends
+    # it reasoning effort and verbosity).
     "llm.openai/gpt-5-chat": {
         "kwargs.settings.temperature",
         "kwargs.settings.extra.reasoning_effort",
         "kwargs.settings.extra.verbosity",
     },
-    # Untuned gpt-5 reasoning on openrouter/azure: no default temperature.
-    "llm.openrouter/gpt-5": {"kwargs.settings.temperature"},
-    "llm.azure/gpt-5": {"kwargs.settings.temperature"},
     # #10: Camb built through settings= instead of the deprecated kwargs; the
     # effective values are pinned by test_tts_long_tail.py's Camb control.
     "tts.camb": {"kwargs.voice_id", "kwargs.model", "kwargs.settings"},
@@ -166,7 +169,9 @@ DECLARED_DELTAS: dict[str, set[str]] = {
     "stt.deepgram/nova": {"kwargs.base_url", "kwargs.mip_opt_out"},
     "stt.dograh/flux": {"kwargs.mip_opt_out"},
     "tts.deepgram": {"kwargs.base_url", "kwargs.mip_opt_out"},
+    "tts.deepgram/flux": {"kwargs.url", "kwargs.mip_opt_out"},
     # VOZ-N0-42: an unset Azure Speech region is the registry default, the one the destination rule compares with.
+    # The fork's default is westeurope (EU residency); upstream's is eastus.
     "stt.azure_speech": {"kwargs.region"},
     "tts.azure_speech": {"kwargs.region"},
 }

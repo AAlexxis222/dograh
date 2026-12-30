@@ -10,6 +10,8 @@ re-derived. The provider-turn tables (``_PROVIDER_TURN_FIELDS`` /
 ``_PROVIDER_TURN_KNOBS``) are written by hand too and are the names a bump
 orphans first, so they are held to the same rule.
 
+The other direction, a name pipecat adds, is test_settings_allow_lists.py's.
+
 Rows with no Settings class behind them (the ``realtime`` rows, ``tts._all``)
 are not covered here: realtime is held in step with the factory by
 test_realtime.py, and ``tts._all`` allows no setting.
@@ -29,9 +31,7 @@ _ROWS = {key: spec for key, spec in SPECS.items() if spec.settings_classes()}
 
 
 def _declared_fields(spec) -> set[str]:
-    return {
-        f.name for cls in spec.settings_classes() for f in dataclasses.fields(cls)
-    }
+    return {f.name for cls in spec.settings_classes() for f in dataclasses.fields(cls)}
 
 
 def _named_by_hand(spec) -> set[str]:
@@ -49,7 +49,7 @@ def _named_by_hand(spec) -> set[str]:
 def test_every_spec_field_exists_in_pipecat_settings(key, spec):
     classes = [cls.__name__ for cls in spec.settings_classes()]
     missing = _named_by_hand(spec) - _declared_fields(spec)
-    assert not missing, f"{key}: not in {classes} (pipecat 1.12): {sorted(missing)}"
+    assert not missing, f"{key}: not in {classes} (pipecat 1.16): {sorted(missing)}"
 
 
 _TURN_SETTINGS = sorted(
@@ -70,7 +70,7 @@ def test_every_provider_turn_setting_exists_in_pipecat_settings(kind, provider, 
     spec = SPECS[(kind, provider)]
     assert name in _declared_fields(spec), (
         f"{kind}.{provider}: turn table names {name!r}, not in "
-        f"{[c.__name__ for c in spec.settings_classes()]} (pipecat 1.12)"
+        f"{[c.__name__ for c in spec.settings_classes()]} (pipecat 1.16)"
     )
 
 

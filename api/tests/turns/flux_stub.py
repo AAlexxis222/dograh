@@ -1,4 +1,4 @@
-"""STT stub reproducing Deepgram Flux's frame-emission CALL PATTERN in Pipecat 1.12
+"""STT stub reproducing Deepgram Flux's frame-emission CALL PATTERN in Pipecat 1.16
 (``pipecat/src/pipecat/services/deepgram/flux/stt_base.py``), not a pre-ordered frame list.
 Metadata frame identical to Flux: ttfs 0.0 + External strategies."""
 
@@ -34,8 +34,8 @@ class FluxStub(STTService):
     def service_metadata_frame(self) -> STTMetadataFrame:
         frame = (
             super().service_metadata_frame()
-        )  # ttfs_p99_latency == 0.0 (stt_service.py:554-561)
-        frame.user_turn_strategies = ExternalUserTurnStrategies()  # stt_base.py:308-320
+        )  # ttfs_p99_latency == 0.0 (stt_service.py:766-773)
+        frame.user_turn_strategies = ExternalUserTurnStrategies()  # stt_base.py:312-331
         return frame
 
     async def start(self, frame: StartFrame):
@@ -51,25 +51,25 @@ class FluxStub(STTService):
         self.emitted.append((t, kind, text))
 
     async def _push_partial(self, text: str) -> None:
-        # stt_base.py:970-975 (``_push_partial_transcript``): blank text pushes nothing.
+        # stt_base.py:1035-1040 (``_push_partial_transcript``): blank text pushes nothing.
         if text:
             await self.push_frame(
                 InterimTranscriptionFrame(text, "", time_now_iso8601())
             )
 
     async def emit_start_of_turn(self, text: str = "") -> None:
-        # stt_base.py:801-820 — a proposal (broadcast) plus the first words, if any.
+        # stt_base.py:829-850 — a proposal (broadcast) plus the first words, if any.
         self._log("StartOfTurn", text)
         await self.broadcast_frame(ProposedUserStartedSpeakingFrame)
         await self._push_partial(text)
 
     async def emit_update(self, text: str) -> None:
-        # stt_base.py:948-968 — every Update is an interim, repeats included.
+        # stt_base.py:1003-1033 — every Update is an interim, repeats included.
         self._log("Update", text)
         await self._push_partial(text)
 
     async def emit_turn_resumed(self) -> None:
-        self._log("TurnResumed")  # stt_base.py:822-834 — nothing reaches the pipeline
+        self._log("TurnResumed")  # stt_base.py:852-866 — nothing reaches the pipeline
 
     async def emit_end_of_turn(
         self,
@@ -78,10 +78,10 @@ class FluxStub(STTService):
         yield_between_final_and_stop: bool = False,
         suppress_transcript: bool = False,
     ) -> None:
-        # stt_base.py:867-922 — final (unless min_confidence drops it), then the stop
-        # proposal: a ControlFrame, so it stays BEHIND the final (frames.py:1393-1405).
+        # stt_base.py:897-953 — final (unless min_confidence drops it), then the stop
+        # proposal: a ControlFrame, so it stays BEHIND the final (frames.py:1718-1744).
         # True mimics the ``await self._handle_transcription(...)`` that sits between the two
-        # (:920), with one loop yield.
+        # (:951), with one loop yield.
         self._log("EndOfTurn", text)
         if not suppress_transcript:
             await self.push_frame(
@@ -89,4 +89,12 @@ class FluxStub(STTService):
             )
         if yield_between_final_and_stop:
             await asyncio.sleep(0)
+        await self.broadcast_frame(ProposedUserStoppedSpeakingFrame)
+
+    async def emit_cut_short(self, text: str = "") -> None:
+        # stt_base.py:979-1001 (``_end_turn_cut_short``): the socket closed before EndOfTurn.
+        # The turn so far goes out UNFINALIZED (nothing if there was no text), then the stop.
+        self._log("CutShort", text)
+        if text:
+            await self.push_frame(TranscriptionFrame(text, "", time_now_iso8601()))
         await self.broadcast_frame(ProposedUserStoppedSpeakingFrame)

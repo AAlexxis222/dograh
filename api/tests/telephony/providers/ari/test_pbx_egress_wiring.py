@@ -14,6 +14,7 @@ from api.services.security.egress_guard import (
     QUERY_OR_FRAGMENT_REFUSAL as QUERY_OR_FRAGMENT,
     EgressBlocked,
     EgressTarget,
+    reset_service_resolutions,
 )
 from api.services.telephony import ari_manager
 from api.services.telephony.providers import ari as ari_package
@@ -213,3 +214,39 @@ async def test_ari_websocket_connects_to_the_checked_address(enforced, pbx_dns, 
         await conn._connect_and_listen()
     assert captured["target"] == EgressTarget("pbx.internal", "10.20.0.5")
     assert captured["uri"].startswith("ws://pbx.internal:8088/ari/events?") and captured["ping_interval"] == 30
+
+
+VICI = "https://vici.example.com/vicidial/non_agent_api.php"
+LEAD = {"type": "vicidial", "callerid": "M1", "lead_id": "42"}
+
+
+def _non_agent_adapter(url):
+    return vicidial.VicidialAdapter({"non_agent_api": {"url": url, "username": "u", "password": "p"}})
+
+
+def _unresolved(*_args, **_kwargs):
+    raise socket.gaierror
+
+
+@pytest.mark.parametrize("guard", ["true", "false"])
+async def test_a_vicidial_host_that_does_not_resolve_is_tried_again(guard, monkeypatch):
+    """The completion job checkpoints a write that is not retryable: the lead keeps its status and stays callable."""
+    monkeypatch.setenv("URL_GUARD_ENFORCE", guard)
+    monkeypatch.setattr("socket.getaddrinfo", _unresolved)
+    reset_service_resolutions()
+    adapter = _non_agent_adapter(VICI)
+
+    written = await adapter.update_fields(LEAD, {"status": "DNC"})
+    looked_up = await adapter.apply_do_not_call(LEAD, "DNC")  # fails reading the lead's number
+    suppressed = await adapter.apply_do_not_call({**LEAD, "lead": {"phone_number": "+34600000000"}}, "DNC")
+
+    assert [(r.ok, r.retryable) for r in (written, looked_up, suppressed)] == [(False, True)] * 3
+
+
+async def test_a_vicidial_host_refused_by_policy_is_final(enforced, pbx_dns):
+    """10.20.0.5 is not in the operator's allowlist, and 169.254.169.254 can never be: no retry opens either."""
+    for url in (VICI, IMDS + "/vicidial/non_agent_api.php"):
+        adapter = _non_agent_adapter(url)
+        written = await adapter.update_fields(LEAD, {"status": "DNC"})
+        suppressed = await adapter.apply_do_not_call(LEAD, "DNC")
+        assert [(r.ok, r.retryable) for r in (written, suppressed)] == [(False, False)] * 2

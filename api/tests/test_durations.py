@@ -221,6 +221,20 @@ def test_committed_files_carry_the_rendered_default_values():
     )
 
 
+def test_web_chart_guard_takes_the_sigterm_headroom_from_its_required_value():
+    """A literal headroom would still render, silently ignoring web.sigtermHeadroomSeconds."""
+    template = (ROOT / "deploy/helm/dograh/templates/web-deployment.yaml").read_text(
+        encoding="utf-8"
+    )
+    assert re.search(
+        r'\$headroom := int \(required "[^"]+" \.Values\.web\.sigtermHeadroomSeconds\)',
+        template,
+    )
+    assert re.findall(r"\$drainBudget := add (.+?) }}", template) == [
+        "(int .Values.web.preStopSleepSeconds) (int .Values.web.drainMaxWaitSeconds) $headroom"
+    ]
+
+
 def test_no_ttl_literals_left_in_call_concurrency():
     src = "\n".join(
         p.read_text(encoding="utf-8")

@@ -193,6 +193,9 @@ services:
       ENABLE_TELEMETRY: "${ENABLE_TELEMETRY:-true}"
       POSTHOG_API_KEY: "phc_ItizB1dP6yv7ZYobbcqrpxTdbomDA8hJFSEmAMdYvIr"
       POSTHOG_HOST: "https://us.i.posthog.com"
+
+      # Dograh's chat agent builder (/workflow/builder). Off unless set to "true".
+      ENABLE_WORKFLOW_BUILDER: "${ENABLE_WORKFLOW_BUILDER:-false}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -237,6 +240,9 @@ services:
       ENABLE_TELEMETRY: "${ENABLE_TELEMETRY:-true}"
       POSTHOG_KEY: "phc_ItizB1dP6yv7ZYobbcqrpxTdbomDA8hJFSEmAMdYvIr"
       POSTHOG_HOST: "https://us.posthog.com"
+
+      # Dograh's chat agent builder (/workflow/builder). Off unless set to "true".
+      ENABLE_WORKFLOW_BUILDER: "${ENABLE_WORKFLOW_BUILDER:-false}"
     depends_on:
       api:
         condition: service_healthy

@@ -130,7 +130,7 @@ const compareEntityIds = (left: unknown, right: unknown): number => {
     return String(left.id ?? "").localeCompare(String(right.id ?? ""));
 };
 
-const normalizeNode = (value: unknown): unknown => {
+export const normalizeNode = (value: unknown): unknown => {
     if (!isRecord(value)) return value;
     const node = omitFields(value, NODE_VISUAL_FIELDS);
     if (isRecord(node.data)) {
@@ -139,7 +139,7 @@ const normalizeNode = (value: unknown): unknown => {
     return node;
 };
 
-const normalizeEdge = (value: unknown): unknown => {
+export const normalizeEdge = (value: unknown): unknown => {
     if (!isRecord(value)) return value;
     const edge = omitFields(value, EDGE_VISUAL_FIELDS);
     if (isRecord(edge.data)) {

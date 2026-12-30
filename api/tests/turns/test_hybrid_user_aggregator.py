@@ -25,7 +25,11 @@ from pipecat.turns.user_start import (
 from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
-from api.services.pipecat.turns.frames import TranscriptionReplaceFrame
+from api.services.pipecat.turns.frames import (
+    HeldTranscriptionFrame,
+    PromotedTranscriptionFrame,
+    TranscriptionReplaceFrame,
+)
 from api.services.pipecat.turns.hybrid_user_aggregator import (
     HybridUserAggregator,
     build_context_aggregators,
@@ -84,6 +88,16 @@ def test_hybrid_returns_hybrid_user_and_paired_assistant():
     assert aggs.assistant()._paired_user_aggregator is aggs.user()
 
 
+def _promoted(text, stt_turn=2):
+    return PromotedTranscriptionFrame(
+        text, "u1", "t", finalized=False, stt_turn=stt_turn
+    )
+
+
+def _replace(text):
+    return TranscriptionReplaceFrame(text, "u1", "t", stt_turn=2)
+
+
 @pytest.mark.asyncio
 async def test_replace_frame_substitutes_pending_aggregation():
     context, aggs = _build(True)
@@ -92,9 +106,9 @@ async def test_replace_frame_substitutes_pending_aggregation():
         user,
         frames_to_send=[
             UserStartedSpeakingFrame(),
-            TranscriptionFrame("quiero reservar para el", "u1", "t", finalized=False),
+            _promoted("quiero reservar para el"),
             SleepFrame(sleep=_SETTLE),
-            TranscriptionReplaceFrame("Quiero cancelar para el sábado.", "u1", "t"),
+            _replace("Quiero cancelar para el sábado."),
             SleepFrame(sleep=_SETTLE),
             UserStoppedSpeakingFrame(),
             SleepFrame(sleep=_SETTLE),
@@ -114,9 +128,9 @@ async def test_blank_replace_keeps_the_pending_aggregation():
         aggs.user(),
         frames_to_send=[
             UserStartedSpeakingFrame(),
-            TranscriptionFrame("quiero reservar para el", "u1", "t", finalized=False),
+            _promoted("quiero reservar para el"),
             SleepFrame(sleep=_SETTLE),
-            TranscriptionReplaceFrame("   ", "u1", "t"),
+            _replace("   "),
             SleepFrame(sleep=_SETTLE),
             UserStoppedSpeakingFrame(),
             SleepFrame(sleep=_SETTLE),
@@ -136,11 +150,11 @@ async def test_replace_while_muted_keeps_the_pending_aggregation():
         aggs.user(),
         frames_to_send=[
             UserStartedSpeakingFrame(),
-            TranscriptionFrame("quiero reservar para el", "u1", "t", finalized=False),
+            _promoted("quiero reservar para el"),
             SleepFrame(sleep=_SETTLE),
             BotStartedSpeakingFrame(),
             SleepFrame(sleep=_SETTLE),
-            TranscriptionReplaceFrame("Quiero cancelar para el sábado.", "u1", "t"),
+            _replace("Quiero cancelar para el sábado."),
             SleepFrame(sleep=_SETTLE),
             BotStoppedSpeakingFrame(),
             SleepFrame(sleep=_SETTLE),
@@ -151,6 +165,45 @@ async def test_replace_while_muted_keeps_the_pending_aggregation():
     )
     user_messages = [m for m in context.get_messages() if m["role"] == "user"]
     assert [m["content"] for m in user_messages] == ["quiero reservar para el"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("before", "message"),
+    [
+        pytest.param([_promoted("quiero una")], "", id="nothing_before"),
+        pytest.param(
+            [_promoted("quiero"), _promoted("una meza")], "", id="promoted_twice"
+        ),
+        pytest.param(
+            [_promoted("quero una meza"), _replace("quiero una meza")],
+            "",
+            id="already_replaced_once",
+        ),
+        pytest.param(
+            [
+                HeldTranscriptionFrame("hola", "u1", "t", stt_turn=1),
+                TranscriptionFrame("buenas tardes", "u1", "t", finalized=True),
+                _promoted("quiero una meza"),
+            ],
+            "hola buenas tardes ",
+            id="after_earlier_turns",
+        ),
+        pytest.param(
+            [_promoted("hola", stt_turn=1)], "hola ", id="its_own_text_never_arrived"
+        ),
+    ],
+)
+async def test_replace_takes_away_only_the_text_of_its_own_stt_turn(before, message):
+    context, aggs = _build(True)
+    frames = [UserStartedSpeakingFrame()]
+    for frame in (*before, _replace("quiero una mesa")):
+        frames += [frame, SleepFrame(sleep=_SETTLE)]
+    frames += [UserStoppedSpeakingFrame(), SleepFrame(sleep=_SETTLE)]
+    await run_test(aggs.user(), frames_to_send=frames, expected_down_frames=None)
+    assert [m["content"] for m in context.get_messages() if m["role"] == "user"] == [
+        f"{message}quiero una mesa"
+    ]
 
 
 def _min_words_frames(tail):

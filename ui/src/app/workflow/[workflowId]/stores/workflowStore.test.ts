@@ -148,4 +148,16 @@ describe('workflow history', () => {
     expect(useWorkflowStore.getState().history).toHaveLength(1);
     expect(useWorkflowStore.getState().isDirty).toBe(false);
   });
+
+  it('keeps a saved rename when a canvas edit is undone and redone', () => {
+    const store = useWorkflowStore.getState();
+    store.applySavedName(1, 'New');
+    expect(useWorkflowStore.getState().isDirty).toBe(false);
+    store.addNode(createNode('a'));
+    store.undo();
+    expect(nodeIds()).toEqual([]);
+    expect(useWorkflowStore.getState().workflowName).toBe('New');
+    store.redo();
+    expect(useWorkflowStore.getState().workflowName).toBe('New');
+  });
 });

@@ -119,6 +119,7 @@ config:
   forceTurnRelay: false
   turnHost: ""  # public hostname/IP of coturn (the LoadBalancer address)
   fastapiWorkers: 1  # informational only; web tier scales by pod, not in-pod workers
+  enableWorkflowBuilder: false  # set true to serve Dograh's chat agent builder (/workflow/builder)
   enableSignup: true   # set false to 403 the /api/v1/auth/signup endpoint (invite-only lockdown)
   # Reject media WebSocket connections whose capability token is missing or
   # invalid (close 4401). No effect until secrets.telephonyWsTokenSecret is set —
@@ -215,7 +216,8 @@ web:
   # headroom for the initial delay + SIGTERM handling) or the kubelet SIGKILLs
   # mid-drain. Rendered: the ceiling plus the drain margin.
   drainMaxWaitSeconds: 1260
-  # Seconds kept after the drain window for SIGTERM handling / uvicorn shutdown.
+  # Seconds kept after the drain window for text-chat finalization, SIGTERM
+  # handling and uvicorn shutdown.
   # Only the render guard in templates/web-deployment.yaml reads it.
   sigtermHeadroomSeconds: 60
 

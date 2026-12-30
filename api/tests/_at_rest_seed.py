@@ -48,6 +48,9 @@ def build_row(ctx, table, column, document, row_key):
         "telephony_configurations": lambda: m.TelephonyConfigurationModel(
             organization_id=org, name="t", provider="twilio", credentials=document
         ),
+        "provider_connections": lambda: m.ProviderConnectionModel(
+            organization_id=org, name="p", provider="openai", credentials=document
+        ),
         "external_credentials": lambda: m.ExternalCredentialModel(
             organization_id=org, name="c", created_by=user, credential_data=document
         ),

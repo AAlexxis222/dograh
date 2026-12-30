@@ -63,16 +63,16 @@ HANDLED: dict[tuple[str, str], str] = {
     ): "seals workflow_configurations with the definition id",
     (
         "api/db/workflow_client.py",
-        "bulk_update_workflow_model_configurations",
-    ): "seals each document with its workflow or definition id",
-    (
-        "api/db/workflow_client.py",
         "get_definition_configurations_with_owner",
     ): "unseals the selected document with the definition id",
     (
         "api/db/workflow_client.py",
         "list_draft_definitions_for_backfill",
     ): "unseals each selected document with its definition id",
+    (
+        "api/db/workflow_client.py",
+        "update_workflow_status",
+    ): "reads only model_configuration_override (catalog uuids), which no registered path reaches",
     (
         "api/db/workflow_run_client.py",
         "get_workflow_run_config_without_credentials",
@@ -81,6 +81,15 @@ HANDLED: dict[tuple[str, str], str] = {
         "api/db/user_client.py",
         "upsert_user_configuration_value",
     ): "refuses a registered row key (MODEL_CONFIGURATION goes through the ORM)",
+    (
+        "api/db/model_connection_client.py",
+        "_archive_catalog",
+    ): "compares catalog uuids: the default pointer (not a registered row key) and the references of the workflow "
+    "documents, in model_configuration_override, which no registered path reaches",
+    (
+        "api/db/organization_configuration_client.py",
+        "get_configuration_values",
+    ): "unseals each selected value with its row id",
     (
         "api/db/organization_configuration_client.py",
         "claim_configuration_lease",
@@ -95,7 +104,7 @@ HANDLED: dict[tuple[str, str], str] = {
     ): "bootstrap lease rows (key ORGANIZATION_BOOTSTRAP), never a registered row key",
     (
         "api/db/workflow_recording_client.py",
-        "replace_recording_id_in_workflows",
+        "_replace_recording_id_in_workflows",
     ): "REPLACE of 'RECORDING_ID: <id>' in the graph text: a token never holds ': ', and row and path stay",
     (
         "scripts/xpand/deprecation_sweep.py",

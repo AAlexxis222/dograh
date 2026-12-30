@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useWorkflow, useWorkflowOptional } from "@/app/workflow/[workflowId]/contexts/WorkflowContext";
 import { useWorkflowStore } from "@/app/workflow/[workflowId]/stores/workflowStore";
 import { StaticTextWarning, TextOrAudioInput } from "@/components/flow/TextOrAudioInput";
+import { useDialogForm } from "@/components/flow/useDialogForm";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -26,22 +27,18 @@ interface EdgeDetailsDialogProps {
 const EdgeDetailsDialog = ({ open, onOpenChange, data, onSave }: EdgeDetailsDialogProps) => {
     const readOnly = useWorkflowOptional()?.readOnly ?? false;
     const { recordings } = useWorkflow();
-    const [condition, setCondition] = useState(data?.condition ?? '');
-    const [label, setLabel] = useState(data?.label ?? '');
-    const [transitionSpeech, setTransitionSpeech] = useState(data?.transition_speech ?? '');
-    const [transitionSpeechType, setTransitionSpeechType] = useState<'text' | 'audio'>(data?.transition_speech_type ?? 'text');
-    const [transitionSpeechRecordingId, setTransitionSpeechRecordingId] = useState(data?.transition_speech_recording_id ?? '');
+    const seed = useCallback(() => ({
+        condition: data?.condition ?? '',
+        label: data?.label ?? '',
+        transitionSpeech: data?.transition_speech ?? '',
+        transitionSpeechType: data?.transition_speech_type ?? 'text',
+        transitionSpeechRecordingId: data?.transition_speech_recording_id ?? '',
+    }), [data]);
+    const [form, setForm] = useState(seed);
+    const { condition, label, transitionSpeech, transitionSpeechType, transitionSpeechRecordingId } = form;
+    const change = (edited: Partial<typeof form>) => setForm((current) => ({ ...current, ...edited }));
 
-    // Update form state when data changes (e.g., from undo/redo)
-    useEffect(() => {
-        if (open) {
-            setCondition(data?.condition ?? '');
-            setLabel(data?.label ?? '');
-            setTransitionSpeech(data?.transition_speech ?? '');
-            setTransitionSpeechType(data?.transition_speech_type ?? 'text');
-            setTransitionSpeechRecordingId(data?.transition_speech_recording_id ?? '');
-        }
-    }, [data, open]);
+    useDialogForm(open, seed, setForm);
 
     const handleSave = useCallback(() => {
         onSave({
@@ -92,7 +89,7 @@ const EdgeDetailsDialog = ({ open, onOpenChange, data, onSave }: EdgeDetailsDial
                             type="text"
                             value={label}
                             maxLength={64}
-                            onChange={(e) => setLabel(e.target.value)}
+                            onChange={(e) => change({ label: e.target.value })}
                         />
                         <div className="text-xs text-muted-foreground">
                             {label.length}/64 characters
@@ -105,7 +102,7 @@ const EdgeDetailsDialog = ({ open, onOpenChange, data, onSave }: EdgeDetailsDial
                         </Label>
                         <Textarea
                             value={condition}
-                            onChange={(e) => setCondition(e.target.value)}
+                            onChange={(e) => change({ condition: e.target.value })}
                         />
                     </div>
                     <div className="grid gap-2">
@@ -116,9 +113,9 @@ const EdgeDetailsDialog = ({ open, onOpenChange, data, onSave }: EdgeDetailsDial
                         </Label>
                         <TextOrAudioInput
                             type={transitionSpeechType}
-                            onTypeChange={setTransitionSpeechType}
+                            onTypeChange={(type) => change({ transitionSpeechType: type })}
                             recordingId={transitionSpeechRecordingId}
-                            onRecordingIdChange={setTransitionSpeechRecordingId}
+                            onRecordingIdChange={(recordingId) => change({ transitionSpeechRecordingId: recordingId })}
                             recordings={recordings ?? []}
                         >
                             <>
@@ -126,7 +123,7 @@ const EdgeDetailsDialog = ({ open, onOpenChange, data, onSave }: EdgeDetailsDial
                                 <Textarea
                                     value={transitionSpeech}
                                     placeholder="e.g. Let me transfer you to our billing department..."
-                                    onChange={(e) => setTransitionSpeech(e.target.value)}
+                                    onChange={(e) => change({ transitionSpeech: e.target.value })}
                                 />
                             </>
                         </TextOrAudioInput>

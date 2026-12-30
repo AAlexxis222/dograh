@@ -38,6 +38,7 @@ from api.services.workflow.pipecat_engine_custom_tools import CustomToolManager
 from api.services.workflow.pipecat_engine_variable_extractor import (
     VariableExtractionManager,
 )
+from api.services.workflow.tool_messages import tool_messages
 from api.services.workflow.workflow_graph import WorkflowGraph
 from api.tests.pipecat_test_utils import run_engine_test_pipeline
 from pipecat.tests import MockLLMService, MockTTSService
@@ -310,15 +311,46 @@ async def _run_transition_with_audio(engine: PipecatEngine) -> FunctionCallParam
     return params
 
 
-def _http_tool_with_audio() -> SimpleNamespace:
-    return SimpleNamespace(
+async def _run_http_tool_with_audio(engine: PipecatEngine) -> FunctionCallParams:
+    """Run an HTTP tool that announces itself with recording 42, bound as in a call.
+
+    The request answers only once the announcement is over, so a failed
+    preparation is seen while the tool still runs and not after it was stopped.
+    """
+    tool = SimpleNamespace(
+        name="Lookup order",
         definition={
-            "config": {
-                "customMessageType": "audio",
-                "customMessageRecordingId": "42",
-            }
-        }
+            "messages": [{"event": "start", "type": "audio", "recording_id": 42}]
+        },
     )
+    params = _function_call_params(engine, "lookup_order")
+    manager = CustomToolManager(engine)
+    agent = engine.active_agent
+    handler = agent.bind_tool(
+        engine,
+        manager._create_http_tool_handler(tool, "lookup_order"),
+        messages=tool_messages(tool.definition),
+    )
+
+    async def answer_after_the_announcement(**_kwargs):
+        execution = agent._tool_execution_owner.get(params.tool_call_id)
+        await asyncio.wait_for(execution.messages.task, 1)
+        assert engine.speech_playback.mutes_user is False
+        assert await _user_is_muted(engine) is False
+        return {"status": "ok"}
+
+    with (
+        patch(
+            "api.services.workflow.pipecat_engine_custom_tools.execute_http_tool",
+            side_effect=answer_after_the_announcement,
+        ),
+        patch.object(
+            manager, "get_organization_id", new_callable=AsyncMock, return_value=1
+        ),
+    ):
+        await handler(params)
+
+    return params
 
 
 class TestQueuedSpeechMuteOwnership:
@@ -364,67 +396,44 @@ class TestQueuedSpeechMuteOwnership:
         params.result_callback.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_http_tool_audio_fetch_failure_releases_mute(
-        self, simple_workflow: WorkflowGraph
+    @pytest.mark.parametrize(
+        ("fetch", "muted_while_queueing"),
+        [
+            ({"return_value": None}, []),
+            ({"side_effect": RuntimeError("recording service down")}, []),
+            (
+                {
+                    "return_value": SimpleNamespace(
+                        audio=b"\x00\x00", transcript="hello"
+                    )
+                },
+                [True],
+            ),
+        ],
+        ids=["fetch_failure", "fetch_exception", "queue_failure"],
+    )
+    async def test_tool_announcement_that_never_plays_releases_mute(
+        self, simple_workflow: WorkflowGraph, fetch, muted_while_queueing
     ):
+        """An HTTP tool announces itself through ``ToolMessageSession``, which asks for the mute."""
         llm = MockLLMService(mock_steps=[], chunk_delay=0.001)
         engine, _transport, _task, _strategy, _agg = await _build_engine_and_pipeline(
             simple_workflow, llm
         )
-        engine.set_fetch_recording_audio(AsyncMock(return_value=None))
+        fetch_recording = AsyncMock(**fetch)
+        engine.set_fetch_recording_audio(fetch_recording)
+        muted = []
 
-        manager = CustomToolManager(engine)
-        handler = manager._create_http_tool_handler(
-            _http_tool_with_audio(), "lookup_order"
-        )
-        params = _function_call_params(engine, "lookup_order")
+        async def broken_transport(_frame):
+            muted.append(engine.speech_playback.mutes_user)
+            raise RuntimeError("transport gone")
 
-        with (
-            patch(
-                "api.services.workflow.pipecat_engine_custom_tools.execute_http_tool",
-                new_callable=AsyncMock,
-                return_value={"status": "ok"},
-            ),
-            patch.object(
-                manager, "get_organization_id", new_callable=AsyncMock, return_value=1
-            ),
-        ):
-            await handler(params)
+        engine.set_transport_output(SimpleNamespace(queue_frame=broken_transport))
 
-        assert engine.speech_playback.mutes_user is False
-        assert await _user_is_muted(engine) is False
-        params.result_callback.assert_awaited_once_with({"status": "ok"})
+        params = await _run_http_tool_with_audio(engine)
 
-    @pytest.mark.asyncio
-    async def test_http_tool_audio_fetch_exception_releases_mute(
-        self, simple_workflow: WorkflowGraph
-    ):
-        llm = MockLLMService(mock_steps=[], chunk_delay=0.001)
-        engine, _transport, _task, _strategy, _agg = await _build_engine_and_pipeline(
-            simple_workflow, llm
-        )
-        engine.set_fetch_recording_audio(
-            AsyncMock(side_effect=RuntimeError("recording service down"))
-        )
-
-        manager = CustomToolManager(engine)
-        handler = manager._create_http_tool_handler(
-            _http_tool_with_audio(), "lookup_order"
-        )
-        params = _function_call_params(engine, "lookup_order")
-
-        with (
-            patch(
-                "api.services.workflow.pipecat_engine_custom_tools.execute_http_tool",
-                new_callable=AsyncMock,
-                return_value={"status": "ok"},
-            ),
-            patch.object(
-                manager, "get_organization_id", new_callable=AsyncMock, return_value=1
-            ),
-        ):
-            await handler(params)
-
+        fetch_recording.assert_awaited_once_with(recording_pk=42)
+        assert muted == muted_while_queueing
         assert engine.speech_playback.mutes_user is False
         assert await _user_is_muted(engine) is False
         params.result_callback.assert_awaited_once_with({"status": "ok"})

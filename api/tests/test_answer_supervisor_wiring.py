@@ -1,16 +1,23 @@
 import asyncio
+import secrets
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from fastapi import HTTPException
+from loguru import logger
 from pipecat.turns.user_mute import (
     FunctionCallUserMuteStrategy,
-    MuteUntilFirstBotCompleteUserMuteStrategy,
 )
 
+from api.errors.knob_refusal import KnobRefusal
+from api.services.configuration.registry import REGISTRY, ServiceType
+from api.services.pipecat import run_pipeline
 from api.services.pipecat.event_handlers import register_event_handlers
+from api.services.pipecat.pre_call_fetch import PreCallFetchResult
 from api.services.pipecat.run_pipeline import _create_user_mute_strategies
 from api.services.pipecat.termination_funnel_processor import TerminationFunnelProcessor
+from api.services.security.egress_guard import ServiceHostUnresolved
 from api.services.workflow import answer_classification_service
 from api.services.workflow.pipecat_engine import PipecatEngine
 
@@ -20,11 +27,11 @@ from api.services.workflow.pipecat_engine import PipecatEngine
     [
         (False, False, FunctionCallUserMuteStrategy),
         (False, True, FunctionCallUserMuteStrategy),
-        (True, False, MuteUntilFirstBotCompleteUserMuteStrategy),
+        (True, False, FunctionCallUserMuteStrategy),
         (True, True, FunctionCallUserMuteStrategy),
     ],
 )
-def test_initial_user_mute_depends_on_realtime_and_answer_handling(
+def test_initial_user_mute_never_discards_opening_caller_input(
     realtime, enabled, expected
 ):
     engine = SimpleNamespace(should_mute_user=AsyncMock(), _is_realtime=realtime)
@@ -64,29 +71,34 @@ async def test_readiness_arms_before_fetch_and_opens_only_after_permission(monke
     transport.output = Mock(return_value=SimpleNamespace(queue_frame=AsyncMock()))
     fetched, permission = asyncio.Event(), asyncio.Event()
     supervisor = SimpleNamespace(arm=Mock())
-    engine = SimpleNamespace(
-        active_agent=SimpleNamespace(workflow=SimpleNamespace(start_node_id="start")),
-        _call_context_vars={},
-        set_node=AsyncMock(),
-        queue_node_opening=AsyncMock(),
-        handle_answer_supervision=AsyncMock(side_effect=permission.wait),
-        call_monitor=Mock(),
-        # Readiness now also waits for the agent this call starts on.
-        start_initial_agent=AsyncMock(return_value=True),
-        is_call_disposed=Mock(return_value=False),
-    )
+    engine = PipecatEngine(workflow=None, call_context_vars={})
+    engine.active_agent.workflow = SimpleNamespace(start_node_id="start", nodes={})
+    engine._audio_config = SimpleNamespace(transport_out_sample_rate=16000)
+    engine.set_node = AsyncMock()
+    engine.queue_node_opening = AsyncMock()
+    engine.handle_answer_supervision = AsyncMock(side_effect=permission.wait)
+    engine.call_monitor = Mock()
+    engine.start_initial_agent = AsyncMock(return_value=True)
+    engine.finalize_initial_agent = AsyncMock()
+    engine.record_context = Mock()
     monkeypatch.setattr(
         "api.services.pipecat.event_handlers._capture_call_event", AsyncMock()
+    )
+    monkeypatch.setattr(
+        "api.services.pipecat.event_handlers.db_client.update_workflow_run",
+        AsyncMock(),
     )
 
     async def fetch():
         await fetched.wait()
-        return {}
+        return PreCallFetchResult()
 
     async def ring(*, stop_event, **kwargs):
         await stop_event.wait()
 
-    monkeypatch.setattr("api.services.pipecat.event_handlers.play_audio_loop", ring)
+    monkeypatch.setattr(
+        "api.services.pipecat.audio_playback.play_hold_audio_loop", ring
+    )
     fetch_task = asyncio.create_task(fetch())
     register_event_handlers(
         task=task,
@@ -122,6 +134,7 @@ async def test_readiness_arms_before_fetch_and_opens_only_after_permission(monke
                 if connected.done():
                     await connected
                 await asyncio.sleep(0)
+        assert await engine.wait_for_generation_ready()
         engine.set_node.assert_awaited_once_with("start")
         engine.queue_node_opening.assert_not_awaited()
         engine.call_monitor.activate.assert_not_called()
@@ -141,7 +154,7 @@ async def test_readiness_arms_before_fetch_and_opens_only_after_permission(monke
 async def test_no_supervisor_activates_monitor_before_the_opening(monkeypatch):
     task, transport = EventSource(), EventSource()
     engine = PipecatEngine(workflow=None, call_context_vars={})
-    engine.active_agent.workflow = SimpleNamespace(start_node_id="start")
+    engine.active_agent.workflow = SimpleNamespace(start_node_id="start", nodes={})
     engine.start_initial_agent = AsyncMock(return_value=True)
     engine.set_node = AsyncMock()
 
@@ -153,6 +166,10 @@ async def test_no_supervisor_activates_monitor_before_the_opening(monkeypatch):
     engine.queue_node_opening = AsyncMock(side_effect=opening)
     monkeypatch.setattr(
         "api.services.pipecat.event_handlers._capture_call_event", AsyncMock()
+    )
+    monkeypatch.setattr(
+        "api.services.pipecat.event_handlers.db_client.update_workflow_run",
+        AsyncMock(),
     )
     register_event_handlers(
         task=task,
@@ -200,7 +217,7 @@ async def test_initial_response_respects_call_disposal(
 ):
     task, transport = EventSource(), EventSource()
     engine = PipecatEngine(workflow=None, call_context_vars={})
-    engine.active_agent.workflow = SimpleNamespace(start_node_id="start")
+    engine.active_agent.workflow = SimpleNamespace(start_node_id="start", nodes={})
     engine._call_disposed = hangup_phase == "before"
     engine.queue_node_opening = AsyncMock()
     engine.end_call_with_reason = AsyncMock()
@@ -221,9 +238,13 @@ async def test_initial_response_respects_call_disposal(
     engine.start_initial_agent = AsyncMock(side_effect=start)
     engine.set_node = AsyncMock(side_effect=set_node)
     logger = Mock()
-    monkeypatch.setattr("api.services.pipecat.event_handlers.logger", logger)
+    monkeypatch.setattr("api.services.workflow.pipecat_engine.logger", logger)
     monkeypatch.setattr(
         "api.services.pipecat.event_handlers._capture_call_event", AsyncMock()
+    )
+    monkeypatch.setattr(
+        "api.services.pipecat.event_handlers.db_client.update_workflow_run",
+        AsyncMock(),
     )
     register_event_handlers(
         task=task,
@@ -272,10 +293,10 @@ async def test_initial_response_respects_call_disposal(
         assert engine.call_monitor.active
     if not disposed and not started:
         engine.end_call_with_reason.assert_awaited_once_with("pipeline_error")
-        logger.error.assert_called_once()
+        logger.exception.assert_called_once()
     else:
         engine.end_call_with_reason.assert_not_awaited()
-        logger.error.assert_not_called()
+        logger.exception.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -401,15 +422,129 @@ def test_unsupported_or_disabled_calls_do_not_create_a_classifier(
     monkeypatch.setattr(
         "api.services.pipecat.run_pipeline.create_llm_service_from_provider", factory
     )
-    assert (
-        _create_answer_supervisor(
-            {"enabled": enabled},
-            is_realtime=realtime,
-            start_node=None,
-            context=LLMContext(),
-            user_config=None,
-            correlation_id=None,
-        )
-        is None
+    supervisor = _create_answer_supervisor(
+        {"enabled": enabled},
+        is_realtime=realtime,
+        start_node=None,
+        context=LLMContext(),
+        user_config=None,
+        correlation_id=None,
     )
+    if realtime:
+        assert supervisor is None
+    else:
+        assert not supervisor.config.enabled
+        assert supervisor.llm_gate().closed
     factory.assert_not_called()
+
+
+@pytest.fixture
+def pipeline_warnings():
+    records = []
+    sink = logger.add(
+        lambda message: records.append(message.record["message"]),
+        level="WARNING",
+        filter=run_pipeline.__name__,
+    )
+    yield records
+    logger.remove(sink)
+
+
+def _supervisor_with_own_provider(provider, api_key, user_config):
+    from pipecat.processors.aggregators.llm_context import LLMContext
+
+    return run_pipeline._create_answer_supervisor(
+        {
+            "enabled": True,
+            "use_workflow_llm": False,
+            "provider": provider,
+            "model": "some-model",
+            "api_key": api_key,
+        },
+        is_realtime=False,
+        start_node=None,
+        context=LLMContext(),
+        user_config=user_config,
+        correlation_id="test-run",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider, api_key, missing",
+    [
+        ("openai", "", "api_key"),
+        ("google", "", "api_key"),
+        # Neither can be built from the one key the voicemail section has.
+        ("aws_bedrock", secrets.token_hex(8), "aws_access_key"),
+        ("google_vertex", secrets.token_hex(8), "project_id"),
+    ],
+    ids=["openai", "google", "aws_bedrock", "google_vertex"],
+)
+async def test_an_own_provider_without_its_credential_leaves_the_workflows_llm_classifying(
+    monkeypatch, pipeline_warnings, provider, api_key, missing
+):
+    # The platform's own credentials are there, and stay unused.
+    for name in (
+        *("OPENAI_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY"),
+        *("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"),
+    ):
+        monkeypatch.setenv(name, secrets.token_hex(16))
+    llm = SimpleNamespace(run_inference=AsyncMock(return_value="SCREENER"))
+    # The first build meets a host that is not resolved yet and is run again.
+    workflow_factory = Mock(side_effect=[ServiceHostUnresolved("llm.test", 443), llm])
+    monkeypatch.setattr(run_pipeline, "create_llm_service", workflow_factory)
+    user_config = object()
+
+    with pytest.raises(ServiceHostUnresolved):
+        _supervisor_with_own_provider(provider, api_key, user_config)
+    supervisor = _supervisor_with_own_provider(provider, api_key, user_config)
+    try:
+        workflow_factory.assert_called_with(
+            user_config,
+            correlation_id="test-run",
+            usage_context="voicemail_detection",
+            tuning=None,
+            role="voicemail",
+        )
+        await supervisor._classify_turn("An ambiguous machine answer", 0)
+        llm.run_inference.assert_awaited_once()
+    finally:
+        await supervisor.close()
+    (warning,) = pipeline_warnings
+    assert f"llm.{provider}.{missing}" in warning
+
+
+def test_a_workflow_llm_without_a_key_is_still_refused_by_name(pipeline_warnings):
+    user_config = SimpleNamespace(llm=REGISTRY[ServiceType.LLM]["openai"](api_key=""))
+    with pytest.raises(HTTPException) as info:
+        _supervisor_with_own_provider("google", "", user_config)
+    assert info.value.detail["code"] == "api_key_missing"
+    assert info.value.detail["where"] == "llm.openai.api_key"
+    assert pipeline_warnings == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        HTTPException(status_code=400, detail="Invalid LLM provider"),
+        HTTPException(
+            status_code=400,
+            detail=KnobRefusal(
+                code="knob_unsupported", where="llm.openai", reason="r", hint="h"
+            ).as_detail(),
+        ),
+        ServiceHostUnresolved("llm.test", 443),
+    ],
+    ids=["plain-refusal", "other-code", "unresolved-host"],
+)
+def test_any_other_failure_of_an_own_provider_still_stops_the_build(monkeypatch, error):
+    monkeypatch.setattr(
+        run_pipeline, "create_llm_service_from_provider", Mock(side_effect=error)
+    )
+    workflow_factory = Mock()
+    monkeypatch.setattr(run_pipeline, "create_llm_service", workflow_factory)
+    with pytest.raises(type(error)) as info:
+        _supervisor_with_own_provider("openai", secrets.token_hex(8), None)
+    assert info.value is error
+    workflow_factory.assert_not_called()

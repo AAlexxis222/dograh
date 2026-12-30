@@ -1,16 +1,12 @@
 import uuid
 from datetime import datetime, timezone
 
-from loguru import logger
-from pydantic import ValidationError
 from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.future import select
 
 from api.db.base_client import BaseDBClient
 from api.db.models import UserConfigurationModel, UserModel
-from api.enums import UserConfigurationKey
-from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.security.credential_documents import secret_row_keys
 
 
@@ -93,7 +89,7 @@ class UserClient(BaseDBClient):
             raise ValueError(
                 f"code=user_configuration_secret_key where=user_configurations.{key} "
                 "reason=this Core upsert cannot encrypt a document that holds secrets "
-                "hint=write it with update_user_configuration (ORM)"
+                "hint=write it through UserConfigurationModel (ORM)"
             )
         async with self.async_session() as session:
             stmt = insert(UserConfigurationModel.__table__).values(
@@ -112,69 +108,6 @@ class UserClient(BaseDBClient):
                 await session.rollback()
                 raise e
             return result.scalar_one()
-
-    async def get_user_configurations(
-        self, user_id: int
-    ) -> EffectiveAIModelConfiguration:
-        async with self.async_session() as session:
-            configuration_obj = await self._get_user_configuration_row(
-                session, user_id, UserConfigurationKey.MODEL_CONFIGURATION.value
-            )
-            if not configuration_obj:
-                return EffectiveAIModelConfiguration()
-
-            try:
-                return EffectiveAIModelConfiguration.model_validate(
-                    {
-                        **configuration_obj.configuration,
-                        "last_validated_at": configuration_obj.last_validated_at,
-                    }
-                )
-            except ValidationError as e:
-                # If configuration contains an unsupported provider,
-                # return a default configuration without failing
-                logger.warning(
-                    f"Failed to validate user configuration for user {user_id}: {e}. "
-                    "Returning default configuration."
-                )
-                return EffectiveAIModelConfiguration()
-
-    async def update_user_configuration(
-        self, user_id: int, configuration: EffectiveAIModelConfiguration
-    ) -> EffectiveAIModelConfiguration:
-        """Through the ORM, so the secret leaves are encrypted at rest with the row id."""
-        value = configuration.model_dump()
-        async with self.async_session() as session:
-            row = await self._get_user_configuration_row(
-                session, user_id, UserConfigurationKey.MODEL_CONFIGURATION.value
-            )
-            if row is None:
-                row = UserConfigurationModel(
-                    user_id=user_id, key=UserConfigurationKey.MODEL_CONFIGURATION.value
-                )
-                session.add(row)
-            row.configuration = value
-            try:
-                await session.commit()
-            except Exception:
-                await session.rollback()
-                raise
-        return EffectiveAIModelConfiguration.model_validate(value)
-
-    async def update_user_configuration_last_validated_at(self, user_id: int) -> None:
-        async with self.async_session() as session:
-            configuration_obj = await self._get_user_configuration_row(
-                session, user_id, UserConfigurationKey.MODEL_CONFIGURATION.value
-            )
-            if not configuration_obj:
-                raise ValueError(f"User configuration with ID {user_id} not found")
-            configuration_obj.last_validated_at = datetime.now()
-            try:
-                await session.commit()
-            except Exception as e:
-                await session.rollback()
-                raise e
-            await session.refresh(configuration_obj)
 
     async def update_user_selected_organization(
         self, user_id: int, organization_id: int

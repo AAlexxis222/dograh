@@ -13,7 +13,10 @@ import pytest
 from loguru import logger
 
 from api.app import app
-from api.services.pipecat.pre_call_fetch import execute_pre_call_fetch
+from api.services.pipecat.pre_call_fetch import (
+    PreCallFetchResult,
+    execute_pre_call_fetch_result,
+)
 from api.services.security.credential_origin import (
     CredentialOriginRefused,
     auth_header_for,
@@ -254,7 +257,7 @@ def test_the_host_names_in_use_are_kept(host):
 
 
 async def _pre_call_fetch(url):
-    return await execute_pre_call_fetch(
+    return await execute_pre_call_fetch_result(
         url=url,
         credential_uuid="cred",
         call_context_vars={},
@@ -274,7 +277,7 @@ async def test_pre_call_fetch_sends_nothing_to_another_origin(monkeypatch, wire)
     module = "api.services.pipecat.pre_call_fetch"
     _db(monkeypatch, module)
     failures = _failures(monkeypatch, module)
-    assert await _pre_call_fetch(f"{OTHER}/ctx") == {}
+    assert await _pre_call_fetch(f"{OTHER}/ctx") == PreCallFetchResult()
     assert wire.requests == []
     (failure,) = failures
     assert failure.code == "pre-call-fetch-credential-refused"
@@ -285,7 +288,7 @@ async def test_pre_call_fetch_sends_nothing_without_its_credential(monkeypatch, 
     module = "api.services.pipecat.pre_call_fetch"
     _db(monkeypatch, module, _unusable(*_NO_AUTH_HEADER[1]))
     failures = _failures(monkeypatch, module)
-    assert await _pre_call_fetch(f"{ALLOWED}/ctx") == {}
+    assert await _pre_call_fetch(f"{ALLOWED}/ctx") == PreCallFetchResult()
     assert wire.requests == []
     (failure,) = failures
     assert failure.code == "pre-call-fetch-credential-refused"

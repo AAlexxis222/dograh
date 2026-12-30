@@ -65,6 +65,8 @@ spec:
               value: {{ .Values.config.posthogApiKey | quote }}
             - name: POSTHOG_HOST
               value: {{ .Values.config.posthogHost | quote }}
+            - name: ENABLE_WORKFLOW_BUILDER
+              value: {{ .Values.config.enableWorkflowBuilder | quote }}
           livenessProbe:
             {{- toYaml .Values.ui.livenessProbe | nindent 12 }}
           readinessProbe:

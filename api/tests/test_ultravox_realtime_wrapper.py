@@ -1,16 +1,30 @@
 import json
+import secrets
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, call, patch
 
 import pytest
-from pipecat.adapters.schemas.function_schema import FunctionSchema
-from pipecat.adapters.schemas.tools_schema import ToolsSchema
-from pipecat.frames.frames import LLMMessagesAppendFrame, TTSSpeakFrame
+from loguru import logger
+from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
+from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+from pipecat.frames.frames import (
+    BotStoppedSpeakingFrame,
+    LLMMessagesAppendFrame,
+    TTSSpeakFrame,
+)
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection
-from websockets.exceptions import ConnectionClosedError
+from websockets.datastructures import Headers
+from websockets.exceptions import (
+    ConnectionClosedError,
+    InvalidStatus,
+    InvalidURI,
+    SecurityError,
+)
 from websockets.frames import Close
+from websockets.http11 import Response
 
+from api.errors.failure import describe_exception, extract_http_status
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import UltravoxRealtimeLLMConfiguration
 from api.services.pipecat.realtime.ultravox_realtime import (
@@ -102,6 +116,74 @@ async def test_initial_context_connects_without_replay():
     service._connect_call.assert_awaited_once()
     assert service._connect_call.await_args.kwargs["greeting_text"] is None
     assert service._connect_call.await_args.kwargs["agent_speaks_first"] is True
+
+
+def _refused_url(join_url):
+    return InvalidURI(join_url, "refused")
+
+
+def _refused_handshake(join_url):
+    # Web servers commonly name the path they refuse in the body.
+    body = f"Cannot GET {join_url.removeprefix('wss://voice.ultravox.test')}"
+    return InvalidStatus(Response(403, "Forbidden", Headers(), body.encode()))
+
+
+def _refused_redirect(join_url):
+    error = SecurityError(f"cannot follow redirect to non-secure URI {join_url}")
+    error.__cause__ = _refused_handshake(join_url)
+    return error
+
+
+def _everything_an_exception_can_tell(exc):
+    """The text, attributes and server response of ``exc`` and of each exception it links to."""
+    pending, told = [exc], []
+    while pending:
+        link = pending.pop()
+        if link is not None:
+            told += [describe_exception(link), repr(link), repr(vars(link))]
+            pending += [link.__cause__, link.__context__]
+    return "\n".join(told)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refusal", "status"),
+    [
+        (None, None),
+        (_refused_url, None),
+        (_refused_handshake, 403),
+        (_refused_redirect, None),
+    ],
+)
+async def test_the_join_url_of_a_call_is_never_reported(refusal, status):
+    # The URL is the only credential of the call: whoever has it can join.
+    path = secrets.token_hex(16)
+    join_url = f"wss://voice.ultravox.test/calls/{path}"
+    service = _make_service()
+    service._start_one_shot_call = AsyncMock(return_value=join_url)
+    service.create_task = lambda task: task.close()
+    connect = AsyncMock(side_effect=refusal(join_url) if refusal else None)
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="TRACE", format="{message}")
+    try:
+        with patch(
+            "api.services.pipecat.realtime.ultravox_realtime.websocket_client.connect",
+            connect,
+        ):
+            await service._connect_call(greeting_text=None, agent_speaks_first=True)
+    finally:
+        logger.remove(sink)
+
+    connect.assert_awaited_once_with(join_url)
+    assert any("voice.ultravox.test" in line for line in lines)
+    assert not [line for line in lines if path in line]
+    errors = [call.args for call in service.push_error.await_args_list]
+    assert len(errors) == (refusal is not None)
+    for message, exception in errors:
+        assert path not in message
+        assert path not in _everything_an_exception_can_tell(exception)
+        # What classifies the failure stays.
+        assert extract_http_status(exception) == status
 
 
 @pytest.mark.asyncio
@@ -222,22 +304,20 @@ async def test_node_transition_invocation_waits_for_response_end():
     )
 
     service.run_function_calls.assert_not_awaited()
-    assert service._deferred_node_transition_tool_invocations == [
-        (
-            "transition_to_next_node",
-            "call-transition",
-            {"reason": "pricing"},
-        )
+    assert [call.function_name for call in service._workflow_tool_deferral.pending] == [
+        "transition_to_next_node"
     ]
 
     await service._handle_response_end()
+    service.run_function_calls.assert_not_awaited()
+    await service.process_frame(BotStoppedSpeakingFrame(), FrameDirection.UPSTREAM)
 
     service.run_function_calls.assert_awaited_once()
     function_call = service.run_function_calls.await_args.args[0][0]
     assert function_call.function_name == "transition_to_next_node"
     assert function_call.tool_call_id == "call-transition"
     assert function_call.arguments == {"reason": "pricing"}
-    assert service._deferred_node_transition_tool_invocations == []
+    assert service._workflow_tool_deferral.pending == []
     assert service._bot_responding is None
 
 
@@ -250,7 +330,7 @@ async def test_ordinary_tool_invocation_runs_while_response_is_active():
     await service._handle_tool_invocation("lookup_price", "call-lookup", {})
 
     service.run_function_calls.assert_awaited_once()
-    assert service._deferred_node_transition_tool_invocations == []
+    assert service._workflow_tool_deferral.pending == []
 
 
 def test_ultravox_requires_transition_context_aggregation():

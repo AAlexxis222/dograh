@@ -17,7 +17,7 @@ import pytest
 from pydantic import BaseModel, ValidationError, field_validator
 
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
-from api.services.pipecat import service_factory
+from api.services.pipecat import service_plans
 from api.services.pipecat import service_tuning_specs as specs
 from api.services.pipecat.service_factory import create_tts_service
 from api.tests.service_tuning._transport import audio_config, user_config_tts
@@ -168,7 +168,7 @@ def _object_valued_settings():
     type contains a provider object, read off the Settings dataclasses.
 
     The realtime rows have no dataclass: their object knobs are the ones the
-    factory coerces with a model (``_GEMINI_REALTIME_COERCIONS``), taken from
+    factory coerces with a model (``GEMINI_REALTIME_COERCIONS``), taken from
     the factory rather than restated here.
     """
     found = set()
@@ -179,7 +179,7 @@ def _object_valued_settings():
                 if f.name in spec.settings_allowed and _model_leaves(f.type, namespace):
                     found.add((kind, provider, f.name))
         if kind == "realtime":
-            for name in service_factory._GEMINI_REALTIME_COERCIONS:
+            for name in service_plans.GEMINI_REALTIME_COERCIONS:
                 if name in spec.settings_allowed:
                     found.add((kind, provider, name))
     return found

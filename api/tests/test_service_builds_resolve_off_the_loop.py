@@ -93,6 +93,10 @@ FACTORY_CASES = {
     "tts.openai/base_url": _tts_build(
         _tts("openai", "gpt-4o-mini-tts", voice="alloy", base_url="https://tts.example.com/v1")
     ),
+    "tts.deepgram/flux": _tts_build(
+        _tts("deepgram", "flux", voice="flux-alexis-en", base_url=_DG_EU)
+    ),
+    "tts.murf/default": _tts_build(_tts("murf", "falcon-2", voice="Will")),
     "tts.elevenlabs": _tts_build(TTS_CASES["tts.elevenlabs"]),
     "tts.speaches": _tts_build(TTS_CASES["tts.speaches"]),
     "tts.minimax/default": _tts_build(TTS_CASES["tts.minimax"]),
@@ -195,12 +199,8 @@ async def test_a_real_service_is_built_with_its_cold_hosts_resolved_off_the_loop
     assert cold_hosts, "the build checked no URL"
     assert threading.get_ident() not in {thread for *_, thread in spies.lookups}
     assert attempts == 1 + len(cold_hosts)
-    # A re-run does not open a second session: every check comes before the session (MiniMax opens one).
-    assert (
-        len(spies.sessions) == 1
-        if case == "tts.minimax/default"
-        else len(spies.sessions) <= 1
-    )
+    # A re-run does not open a second session: every check comes before the session.
+    assert len(spies.sessions) <= 1
     assert spies.failures == []
 
 

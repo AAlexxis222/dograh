@@ -11,7 +11,10 @@ import httpx2
 import pytest
 from loguru import logger
 
-from api.services.pipecat.pre_call_fetch import execute_pre_call_fetch
+from api.services.pipecat.pre_call_fetch import (
+    PreCallFetchResult,
+    execute_pre_call_fetch_result,
+)
 from api.services.security.egress_guard import (
     EgressTarget,
     ToolUrlBlocked,
@@ -890,7 +893,7 @@ async def _pre_call_fetch(monkeypatch, url):
         "api.services.pipecat.pre_call_fetch.log_failure",
         lambda failure, **_context: failures.append(failure),
     )
-    result = await execute_pre_call_fetch(
+    result = await execute_pre_call_fetch_result(
         url=url,
         credential_uuid=None,
         call_context_vars={},
@@ -909,7 +912,8 @@ async def test_pre_call_fetch_to_an_internal_target_never_leaves_the_platform(
     wire.patch(monkeypatch)
     result, failures = await _pre_call_fetch(monkeypatch, IMDS)
     assert wire.requests == []  # red today: the POST reaches 169.254.169.254
-    assert result == {}  # the call goes on without the fetched context
+    # the call goes on without the fetched context
+    assert result == PreCallFetchResult(outcome="unavailable")
     (failure,) = failures
     assert (
         failure.error_owner == "user" and "tool_url_blocked" in failure.internal_message
@@ -922,7 +926,8 @@ async def test_pre_call_fetch_to_a_public_host_is_pinned_to_the_validated_ip(
     wire = Wire(lambda request: httpx.Response(200, json={"initial_context": {"a": 1}}))
     wire.patch(monkeypatch)
     result, failures = await _pre_call_fetch(monkeypatch, "https://crm.example.com/ctx")
-    assert result == {"a": 1} and failures == []
+    assert result == PreCallFetchResult({"a": 1}, outcome="completed")
+    assert failures == []
     (request,) = wire.requests
     assert request.url.host == PUBLIC_IP
     assert request.headers["host"] == "crm.example.com"
@@ -938,7 +943,7 @@ async def test_pre_call_fetch_flag_off_saas_mode_refuses_private_hosts_like_its_
     wire.patch(monkeypatch)
     result, failures = await _pre_call_fetch(monkeypatch, IMDS)
     assert wire.requests == []  # red today: the POST reaches 169.254.169.254
-    assert result == {}
+    assert result == PreCallFetchResult(outcome="unavailable")
     (failure,) = failures
     assert failure.error_owner == "user"
     assert "must resolve to a public IP address" in failure.internal_message
@@ -950,7 +955,7 @@ async def test_pre_call_fetch_flag_off_sends_the_request_as_today(monkeypatch):
     wire = Wire()
     wire.patch(monkeypatch)
     result, failures = await _pre_call_fetch(monkeypatch, IMDS)
-    assert result == {} and failures == []
+    assert result == PreCallFetchResult(outcome="completed") and failures == []
     (request,) = wire.requests
     assert str(request.url) == IMDS
     # The client today's code built: timeout 10, redirects off (httpx's default), no pinned transport.

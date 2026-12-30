@@ -141,6 +141,13 @@ describe("annotateInheritedLeaves", () => {
         expect(right).toEqual({ max_call_duration: "(inherited)", ambient_noise_configuration: { volume: 0.7, enabled: true } });
     });
 
+    it("calls no model setting inherited: that key is replaced whole and has no organization layer", () => {
+        const preset = { model_configuration_override: { model_configuration_uuid: "Support" } };
+        const custom = { model_configuration_override: { mode: "pipeline", llm: { settings: { model: "model-a" } } } };
+        expect(annotateInheritedLeaves(preset, custom)).toEqual({ left: preset, right: custom });
+        expect(annotateInheritedLeaves({}, custom)).toEqual({ left: {}, right: custom });
+    });
+
     it("never overwrites an existing value on a shape conflict and copes with null sides", () => {
         const { left, right } = annotateInheritedLeaves({ dictionary: "x" }, { dictionary: { nested: 1 } });
         expect(left).toEqual({ dictionary: "x" });

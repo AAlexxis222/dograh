@@ -80,19 +80,39 @@ def test_gpt5_reasoning_and_verbosity_options_replace_the_extras():
     assert p["reasoning_effort"] == "low" and p["verbosity"] == "medium"
 
 
-def test_gpt5_with_an_explicit_temperature_fails_the_run_start_by_name():
-    # gpt-5 reasoning models reject ``temperature`` over chat/completions and
-    # ``build_chat_completion_params`` sends it verbatim (openai/base_llm.py
+@pytest.mark.parametrize(
+    "model, options",
+    [("gpt-5-mini", {}), ("gpt-5.1", {"reasoning": {"effort": "low"}})],
+)
+def test_gpt5_with_an_explicit_temperature_fails_the_run_start_by_name(model, options):
+    # A gpt-5 model that reasons rejects ``temperature`` over chat/completions
+    # and ``build_chat_completion_params`` sends it verbatim (openai/base_llm.py
     # :356-358). Dropping it with a warning would start the run and silently
     # run it differently from what the document says (§1.2), so the knob
     # fails the run start with the model in the message.
     with pytest.raises(HTTPException) as info:
-        _llm("gpt-5.1", {"llm": {"_all": {"settings": {"temperature": 0.3}}}})
+        _llm(
+            model,
+            {
+                "llm": {
+                    "_all": {"settings": {"temperature": 0.3}},
+                    "openai": {"options": options},
+                }
+            },
+        )
     assert info.value.status_code == 400
     assert info.value.detail == (
-        "llm temperature is not accepted by gpt-5.1 over chat/completions; "
+        f"llm temperature is not accepted by {model} over chat/completions; "
         "remove llm.*.settings.temperature or choose another model"
     )
+
+
+def test_gpt5_point_release_takes_a_temperature_with_its_default_effort():
+    # gpt-5.1 to 5.6 default to effort "none" here, the one that takes it.
+    p = chat_payload(
+        _llm("gpt-5.1", {"llm": {"_all": {"settings": {"temperature": 0.3}}}})
+    )
+    assert p["reasoning_effort"] == "none" and p["temperature"] == 0.3
 
 
 def test_gpt5_translates_the_completion_cap():
@@ -106,7 +126,7 @@ def test_gpt5_translates_the_completion_cap():
     )
     assert p["max_tokens"] is NOT_GIVEN and p["max_completion_tokens"] == 400
     assert p["top_p"] == 0.8
-    assert p["reasoning_effort"] == "minimal" and p["verbosity"] == "low"
+    assert p["reasoning_effort"] == "none" and p["verbosity"] == "low"
 
 
 def test_gpt5_chat_takes_temperature_and_no_reasoning_extras():

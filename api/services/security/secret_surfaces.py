@@ -146,6 +146,8 @@ SURFACES: tuple[SecretSurface, ...] = (
         OrganizationConfigurationKey.CALL_EVENTS.value,
     ),
     SecretSurface("telephony_configurations", "credentials"),
+    # The model catalog's connections. model_configurations holds none: its schema refuses a credential.
+    SecretSurface("provider_connections", "credentials"),
     SecretSurface("external_credentials", "credential_data"),
     # Only the legacy per-user model configuration holds secrets; ONBOARDING is UI state.
     SecretSurface(

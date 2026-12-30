@@ -366,6 +366,14 @@ def test_org_masking_reads_the_registry_leaf_names():
     ]
 
 
+def test_the_catalog_and_the_registry_name_the_same_credential_fields():
+    # A connection stores CREDENTIAL_FIELDS; responses mask SECRET_LEAF_NAMES: a field in one alone is served in clear.
+    from api.schemas.model_connections import CREDENTIAL_FIELDS
+    from api.services.security.secret_surfaces import SECRET_LEAF_NAMES
+
+    assert set(SECRET_LEAF_NAMES) == CREDENTIAL_FIELDS
+
+
 WORKFLOW_GRAPH_COLUMNS = {
     ("workflow_definitions", "workflow_json"),
     ("workflows", "workflow_definition"),
