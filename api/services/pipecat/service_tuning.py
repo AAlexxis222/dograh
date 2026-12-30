@@ -31,7 +31,7 @@ class TuningPlan:
 EMPTY_PLAN = TuningPlan({}, {}, {})
 
 
-def _section(document: dict | None, kind: str, provider: str) -> dict[str, Any]:
+def tuning_section(document: dict | None, kind: str, provider: str) -> dict[str, Any]:
     return ((document or {}).get(kind) or {}).get(provider) or {}
 
 
@@ -43,7 +43,8 @@ def tuning_for(document: dict | None, kind: str, provider: str) -> TuningPlan:
     "unknown provider" at the PUT, so the merge below is a no-op for them
     until a row gives them a meaning.
     """
-    common, own = _section(document, kind, ALL), _section(document, kind, provider)
+    common = tuning_section(document, kind, ALL)
+    own = tuning_section(document, kind, provider)
     if not common and not own:
         return EMPTY_PLAN
     return TuningPlan(

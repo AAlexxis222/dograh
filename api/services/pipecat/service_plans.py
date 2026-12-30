@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from google.genai.types import ProactivityConfig, ThinkingConfig
+from loguru import logger
 
 from api.services.configuration.options import DEEPGRAM_DEFAULT_ENDPOINTING_MS
 from api.services.configuration.registry import (
@@ -21,12 +22,16 @@ from api.services.configuration.registry import (
     ServiceProviders,
     deepgram_tts_takes_speed,
 )
+from api.services.configuration.temperature import nearest_temperature
+from api.services.pipecat.openai_efforts import is_listed
+from api.services.pipecat.openai_llm import OPENAI_CHAT_WIRES
 from api.services.pipecat.service_tuning import (
     ALL,
     EMPTY_PLAN,
     TuningPlan,
     coerce_settings,
     tuning_for,
+    tuning_section,
     warn_dropped,
 )
 from api.services.pipecat.service_tuning_specs import (
@@ -64,6 +69,10 @@ def _as_language(code: Language | str) -> Language:
 
 
 _DEEPGRAM_MULTI_MODEL = "flux-general-multi"
+_OPENAI_FAMILY = OPENAI_CHAT_WIRES | {
+    ServiceProviders.OPENAI.value,
+    ServiceProviders.ATLASCLOUD.value,
+}
 
 
 def _flux_settings(plan, provider: str, model: str) -> dict:
@@ -369,6 +378,41 @@ def deepgram_tts_plan(plan, model: str | None, voice: str):
     return replace(
         plan, settings={k: v for k, v in plan.settings.items() if k != "speed"}
     )
+
+
+def llm_temperature_plan(
+    plan: TuningPlan,
+    tuning: dict | None,
+    provider: str,
+    model: str,
+    base_url: str | None,
+) -> TuningPlan:
+    """An LLM plan whose temperature is one the model takes.
+
+    The configured temperature is held to the same policy, but refused; a tuned
+    one is moved to the nearest value, or dropped, with one warning. On the wires
+    that carry OpenAI's models the effort matrix rules on the models it lists.
+    """
+    value = plan.settings.get("temperature")
+    if value is None or (provider in _OPENAI_FAMILY and is_listed(model)):
+        return plan
+    taken = nearest_temperature(provider, model, value, base_url=base_url)
+    if taken == value:
+        return plan
+    own = tuning_section(tuning, "llm", provider).get("settings") or {}
+    path = f"llm.{ServiceProviders(provider).value if 'temperature' in own else ALL}"
+    settings = {k: v for k, v in plan.settings.items() if k != "temperature"}
+    if taken is None:
+        warn_dropped(
+            "settings", path, model, ["temperature"], "the model takes no temperature"
+        )
+    else:
+        settings["temperature"] = taken
+        logger.warning(
+            f"service_tuning: {path}.settings.temperature {value} clamped to "
+            f"{taken} for model {model}"
+        )
+    return replace(plan, settings=settings)
 
 
 def warn_dropped_flux_tts(plan) -> None:

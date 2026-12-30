@@ -177,6 +177,11 @@ def row_for(model: str) -> EffortRow:
     return _UNLISTED
 
 
+def is_listed(model: str) -> bool:
+    """Whether the matrix, and not the provider's policy, rules on ``model``."""
+    return row_for(model) is not _UNLISTED
+
+
 def reasons(model: str) -> bool:
     return bool(row_for(model).allowed)
 

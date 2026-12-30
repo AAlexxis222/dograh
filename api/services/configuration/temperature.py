@@ -185,6 +185,37 @@ def temperature_field(provider: str, default: float | None):
     )
 
 
+def _policy_for(provider: str, model: str, base_url: str | None) -> dict:
+    """The provider's policy with the model's own rule laid over it."""
+    policy = TEMPERATURE_POLICIES[provider]
+    custom_endpoint = policy.get("custom_endpoint")
+    hostname = urlsplit(base_url).hostname if custom_endpoint and base_url else None
+    if custom_endpoint and hostname and hostname != custom_endpoint["default_hostname"]:
+        policy = {**policy, "maximum": None}
+    for rule in policy.get("model_constraints", []):
+        if re.search(rule["pattern"], model):
+            return {**policy, **rule}
+    return policy
+
+
+def nearest_temperature(
+    provider: str, model: str, value: float, *, base_url: str | None = None
+) -> float | None:
+    """The closest temperature the model takes, None when it takes none.
+
+    For a value that must not end a run: it never raises, and a stored value
+    that is not a number is left as it is.
+    """
+    policy = _policy_for(provider, model, base_url)
+    if policy.get("supported") is False:
+        return None
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return value
+    maximum = policy.get("maximum")
+    floored = max(0.0, value)
+    return floored if maximum is None else min(floored, maximum)
+
+
 def resolve_temperature(
     provider: str,
     model: str,
@@ -193,15 +224,7 @@ def resolve_temperature(
     base_url: str | None = None,
 ) -> float | None:
     """Apply model restrictions, including after model_copy-based overrides."""
-    policy = TEMPERATURE_POLICIES[provider]
-    custom_endpoint = policy.get("custom_endpoint")
-    hostname = urlsplit(base_url).hostname if custom_endpoint and base_url else None
-    if custom_endpoint and hostname and hostname != custom_endpoint["default_hostname"]:
-        policy = {**policy, "maximum": None}
-    for rule in policy.get("model_constraints", []):
-        if re.search(rule["pattern"], model):
-            policy = {**policy, **rule}
-            break
+    policy = _policy_for(provider, model, base_url)
     if policy.get("supported") is False or value is None:
         return None
     maximum = policy.get("maximum")

@@ -88,6 +88,7 @@ from api.services.pipecat.service_plans import (
     deepgram_tts_plan,
     dialogue_plan,
     elevenlabs_tts_ctor,
+    llm_temperature_plan,
     nova_ctor_allowed,
     realtime_plan,
     stt_plan,
@@ -1971,6 +1972,7 @@ def create_llm_service_from_provider(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    plan = llm_temperature_plan(plan, tuning, provider, model, base_url)
     # None means omit the parameter, not send JSON null. This matters for
     # reasoning models and for providers with their own sampling defaults.
     sampling_settings = {} if temperature is None else {"temperature": temperature}
