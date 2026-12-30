@@ -27,9 +27,7 @@ O_SERIES_PATTERN = r"o[134](?:-|$)"
 # agents nobody touched sound.
 # https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.4
 OPENAI_REASONING_RULE = {
-    "pattern": (
-        rf"(^|/)(gpt-5(?!-chat)|gpt-6-astra|gpt-6\.1-sol|{O_SERIES_PATTERN})"
-    ),
+    "pattern": rf"(^|/)(gpt-5(?!-chat)|gpt-6-astra|gpt-6\.1-sol|{O_SERIES_PATTERN})",
     "supported": False,
 }
 # Azure and OpenRouter are sent no reasoning effort, so the models below run at
