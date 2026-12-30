@@ -1,7 +1,7 @@
 "use client";
 
 import { format } from "date-fns";
-import { BookA, Brain, CalendarIcon, Clipboard, Download, ExternalLink, FileDown, Fingerprint, Loader2, Pause, PhoneOff, Play, Plus, Rocket, Settings, Trash2Icon, Upload, Variable, X } from "lucide-react";
+import { BookA, Brain, CalendarIcon, Clipboard, Download, ExternalLink, FileDown, Fingerprint, Pause, PhoneOff, Play, Plus, Rocket, Settings, Trash2Icon, Variable, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -31,7 +31,6 @@ import logger from "@/lib/logger";
 import { cn } from "@/lib/utils";
 import {
     type ConfigurationPatch,
-    hasPath,
     isPatchEmpty,
     leafKey,
     type LeafPath,
@@ -53,6 +52,7 @@ import {
 import { AnswerSupervisorFields, isVoicemailMessageMissing } from "../components/AnswerSupervisorFields";
 import { EmbedDialog } from "../components/EmbedDialog";
 import type { useWorkflowState } from "../hooks/useWorkflowState";
+import { AmbientAudioUpload } from "./components/AmbientAudioUpload";
 import { CardTitleWithBadge, LabelWithBadge, SwitchWithBadge } from "./components/BadgedControls";
 import {
     CallDispositionEditor,
@@ -61,8 +61,8 @@ import {
     normalizeCallDispositions,
     validateCallDispositionRows,
 } from "./components/CallDispositionEditor";
-import { EmptyNameError, formatCallDispositionsBase, GENERAL_LEAVES, generalPatch, hasGeneralEdits, isUserTurnStopTimeoutValid, UnsavedChangesHint, useAgentName, UserTurnStopTimeoutField } from "./components/generalEdits";
-import { InheritedBadge } from "./components/InheritedBadge";
+import { audioName, EmptyNameError, formatCallDispositionsBase, GENERAL_LEAVES, generalPatch, hasGeneralEdits, isUserTurnStopTimeoutValid, UnsavedChangesHint, useAgentName, UserTurnStopTimeoutField } from "./components/generalEdits";
+import { formatBaseValue, InheritedBadge } from "./components/InheritedBadge";
 import { PromptCachingSection } from "./components/PromptCachingSection";
 import { useGeneralRevert } from "./components/useGeneralRevert";
 import { useVoicemailForm, VOICEMAIL_PATH } from "./components/useVoicemailForm";
@@ -302,7 +302,7 @@ function GeneralSection({
     const [externalPbxLeadHeaders, setExternalPbxLeadHeaders] = useState<string[]>(
         effective.external_pbx_lead_headers,
     );
-    const { reverted, edit, badge, unrevertAmbientAudio } = useGeneralRevert(configuration, {
+    const { reverted, edit, badge, revertAudio, isAudioReverted, beginAudioUpload } = useGeneralRevert(configuration, {
         setAmbientNoiseConfig, setMaxCallDuration, setMaxUserIdleTimeout, setUserTurnStopTimeout,
         setSmartTurnStopSecs, setTurnStartStrategy, setTurnStartMinWords, setTurnStopStrategy,
         setContextCompactionEnabled, setTtsCacheEnabled, setCallDispositionRows, setIncludeTranscriptEndTimestamps,
@@ -366,6 +366,7 @@ function GeneralSection({
             return;
         }
 
+        const showUploadedAudio = beginAudioUpload();
         setIsUploadingAudio(true);
         setAudioUploadError(null);
 
@@ -397,36 +398,17 @@ function GeneralSection({
             }
 
             // 3. Update config with storage reference
-            unrevertAmbientAudio();
-            setAmbientNoiseConfig((prev) => ({
-                ...prev,
+            showUploadedAudio({
                 storage_key: data.storage_key,
                 storage_backend: data.storage_backend,
                 original_filename: file.name,
-            }));
+            });
         } catch (err) {
             setAudioUploadError(err instanceof Error ? err.message : "Upload failed");
         } finally {
             setIsUploadingAudio(false);
             if (ambientFileInputRef.current) ambientFileInputRef.current.value = "";
         }
-    };
-
-    // Removing an audio the workflow does not store cannot unset anything: the
-    // organization's audio keeps playing, so the control shows it again instead
-    // of an empty state that contradicts what the agent does.
-    const handleRemoveCustomAudio = () => {
-        unrevertAmbientAudio();
-        const baseAmbient = hasPath(configuration.own, GENERAL_LEAVES.ambientStorageKey)
-            ? undefined
-            : base.ambient_noise_configuration;
-        setAmbientNoiseConfig((prev) => ({
-            enabled: prev.enabled,
-            volume: prev.volume,
-            storage_key: baseAmbient?.storage_key,
-            storage_backend: baseAmbient?.storage_backend,
-            original_filename: baseAmbient?.original_filename,
-        }));
     };
 
     const handleSave = async () => {
@@ -513,15 +495,15 @@ function GeneralSection({
 
                             {/* Custom Audio File */}
                             <div className="space-y-2">
-                                <LabelWithBadge badge={badge("ambientStorageKey")}>Custom Audio File</LabelWithBadge>
+                                <LabelWithBadge badge={badge("ambientStorageKey", () => formatBaseValue(audioName(base.ambient_noise_configuration)))}>Custom Audio File</LabelWithBadge>
                                 <p className="text-xs text-muted-foreground">
                                     Upload your own audio file or use the default office ambience.
                                 </p>
 
-                                {ambientNoiseConfig.storage_key ? (
+                                {ambientNoiseConfig.storage_key && (
                                     <div className="flex items-center gap-2 rounded-md border p-2 bg-muted/10">
                                         <code className="text-xs bg-muted px-1.5 py-0.5 rounded font-mono truncate flex-1">
-                                            {ambientNoiseConfig.original_filename || "Custom audio"}
+                                            {audioName(ambientNoiseConfig)}
                                         </code>
                                         <Button
                                             type="button"
@@ -551,39 +533,16 @@ function GeneralSection({
                                             size="sm"
                                             variant="ghost"
                                             className="h-6 w-6 p-0 shrink-0"
-                                            onClick={handleRemoveCustomAudio}
+                                            onClick={revertAudio}
                                         >
                                             <X className="w-3.5 h-3.5" />
                                         </Button>
                                     </div>
-                                ) : (
-                                    <div>
-                                        <input
-                                            ref={ambientFileInputRef}
-                                            type="file"
-                                            accept="audio/*"
-                                            onChange={(e) => {
-                                                const file = e.target.files?.[0];
-                                                if (file) handleAmbientFileUpload(file);
-                                            }}
-                                            className="hidden"
-                                        />
-                                        <Button
-                                            type="button"
-                                            variant="outline"
-                                            size="sm"
-                                            className="text-sm font-normal"
-                                            onClick={() => ambientFileInputRef.current?.click()}
-                                            disabled={isUploadingAudio}
-                                        >
-                                            {isUploadingAudio ? (
-                                                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                                            ) : (
-                                                <Upload className="w-4 h-4 mr-2" />
-                                            )}
-                                            {isUploadingAudio ? "Uploading..." : "Upload audio file (max 10MB)"}
-                                        </Button>
-                                    </div>
+                                )}
+
+                                {/* Also beside the organization's audio while the way back is pending: another file can still take its place. */}
+                                {(!ambientNoiseConfig.storage_key || isAudioReverted) && (
+                                    <AmbientAudioUpload inputRef={ambientFileInputRef} isUploading={isUploadingAudio} onFile={handleAmbientFileUpload} />
                                 )}
 
                                 {audioUploadError && (

@@ -9,7 +9,7 @@ import {
     isPatchEmpty,
     type LeafPath,
 } from "@/lib/workflowConfigurationLeaves";
-import type { WorkflowConfigurationState } from "@/types/workflow-configurations";
+import type { AmbientNoiseConfiguration, WorkflowConfigurationState } from "@/types/workflow-configurations";
 
 import { LabelWithBadge } from "./BadgedControls";
 
@@ -40,6 +40,9 @@ export const GENERAL_LEAVES = {
 // label is unreadable, so the badge says how many would be inherited.
 export const formatCallDispositionsBase = (value: unknown): string =>
     Array.isArray(value) ? `${value.length} option${value.length === 1 ? "" : "s"}` : String(value);
+
+/** The custom audio as the user knows it: its storage key says nothing to them. */
+export const audioName = (audio: AmbientNoiseConfiguration): string => audio.original_filename || "Custom audio";
 
 // Empty means "inherit"; any value present must satisfy the schema's gt=0.
 export const isUserTurnStopTimeoutValid = (value: number | undefined) => value === undefined || value > 0;

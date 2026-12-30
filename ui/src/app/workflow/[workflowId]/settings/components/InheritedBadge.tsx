@@ -23,7 +23,7 @@ export interface InheritedBadgeProps {
 // link off the row, so the label carries a readable head of it.
 const MAX_BASE_LABEL_LENGTH = 40;
 
-const defaultFormatBase = (value: unknown): string => {
+export const formatBaseValue = (value: unknown): string => {
     if (typeof value === "object" && value !== null) return JSON.stringify(value);
     const text = String(value);
     return text.length > MAX_BASE_LABEL_LENGTH ? `${text.slice(0, MAX_BASE_LABEL_LENGTH)}…` : text;
@@ -59,7 +59,7 @@ export function InheritedBadge({
     reverted,
     onRevert,
     onKeep,
-    formatBase = defaultFormatBase,
+    formatBase = formatBaseValue,
 }: InheritedBadgeProps) {
     if (!onRevert) return null;
 

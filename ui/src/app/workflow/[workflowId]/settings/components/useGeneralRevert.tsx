@@ -1,6 +1,6 @@
-import { type Dispatch, type SetStateAction, useState } from "react";
+import { type Dispatch, type SetStateAction, useRef, useState } from "react";
 
-import { leafKey, type LeafPath } from "@/lib/workflowConfigurationLeaves";
+import { hasPath, leafKey, type LeafPath } from "@/lib/workflowConfigurationLeaves";
 import {
     type AmbientNoiseConfiguration,
     coerceTurnStartStrategy,
@@ -89,12 +89,21 @@ function useRevertedLeaves() {
 /** The way back to the organization value for the General form. */
 export function useGeneralRevert(configuration: WorkflowConfigurationState, setters: GeneralSetters) {
     const { reverted, revert, unrevert } = useRevertedLeaves();
+    // How many times the audio went back: an upload begun before the last one is dropped.
+    const audioReverts = useRef(0);
 
     // Shows the organization value of a leaf and marks it for `unset` on save.
     const revertLeaf = (name: InheritableLeaf) => {
         controls(configuration.base, setters)[name]();
-        // The three custom-audio leaves travel together.
-        revert(...(name === "ambientStorageKey" ? CUSTOM_AUDIO_LEAVES : [GENERAL_LEAVES[name]]));
+        revert(GENERAL_LEAVES[name]);
+    };
+
+    // The three custom-audio leaves travel together. One the workflow does not
+    // store has nothing to unset: the control only drops an unsaved upload.
+    const revertAudio = () => {
+        audioReverts.current += 1;
+        controls(configuration.base, setters).ambientStorageKey();
+        revert(...CUSTOM_AUDIO_LEAVES.filter((path) => hasPath(configuration.own, path)));
     };
 
     return {
@@ -104,13 +113,23 @@ export function useGeneralRevert(configuration: WorkflowConfigurationState, sett
             unrevert(GENERAL_LEAVES[name]);
             setter(value);
         },
-        unrevertAmbientAudio: () => unrevert(...CUSTOM_AUDIO_LEAVES),
+        revertAudio,
+        isAudioReverted: reverted.has(leafKey(GENERAL_LEAVES.ambientStorageKey)),
+        /** Called when an upload begins; the result puts the uploaded file in the form. */
+        beginAudioUpload: () => {
+            const begun = audioReverts.current;
+            return (audio: Pick<AmbientNoiseConfiguration, "storage_key" | "storage_backend" | "original_filename">) => {
+                if (audioReverts.current !== begun) return;
+                unrevert(...CUSTOM_AUDIO_LEAVES);
+                setters.setAmbientNoiseConfig((prev) => ({ ...prev, ...audio }));
+            };
+        },
         badge: (name: InheritableLeaf, formatBase?: (value: unknown) => string) => (
             <InheritedBadge
                 path={GENERAL_LEAVES[name]}
                 configuration={configuration}
                 reverted={reverted}
-                onRevert={() => revertLeaf(name)}
+                onRevert={() => name === "ambientStorageKey" ? revertAudio() : revertLeaf(name)}
                 formatBase={formatBase}
             />
         ),
