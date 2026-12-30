@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
+import { SavedNotReloadedError } from "@/lib/apiError";
 import type { ConfigurationPatch, LeafPath } from "@/lib/workflowConfigurationLeaves";
 import {
     DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION,
@@ -76,6 +77,9 @@ export function useVoicemailForm(configuration: WorkflowConfigurationState, buil
     // workflow's own. The whole block, never a leaf: it has one key and one
     // provider, and the server deletes a stored key whose provider changes.
     const [pendingRevert, setPendingRevert] = useState(false);
+    // The layers on screen when a save landed and could not be read back: what
+    // the workflow stores is no longer in them.
+    const [outdated, setOutdated] = useState<WorkflowConfigurationState>();
 
     const keepOwn = () => {
         setPendingRevert(false);
@@ -117,7 +121,11 @@ export function useVoicemailForm(configuration: WorkflowConfigurationState, buil
         settlePrompt,
         pendingRevert,
         revert: () => setPendingRevert(true),
-        keepOwn,
+        /** Drops the way back; absent once the block it would put back is not the one stored. */
+        keepOwn: pendingRevert && outdated !== configuration ? keepOwn : undefined,
+        saveFailed: (error: unknown) => {
+            if (error instanceof SavedNotReloadedError) setOutdated(configuration);
+        },
         patch,
     };
 }

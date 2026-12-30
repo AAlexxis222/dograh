@@ -1180,7 +1180,7 @@ function VoicemailSection({
     const {
         enabled, setEnabled, useWorkflowLlm, setUseWorkflowLlm, provider, setProvider, storedProvider,
         model, setModel, apiKey, setApiKey, systemPrompt, setSystemPrompt, settlePrompt,
-        answerSettings, setAnswerSettings, pendingRevert, revert, keepOwn, patch,
+        answerSettings, setAnswerSettings, pendingRevert, revert, keepOwn, saveFailed, patch,
     } = useVoicemailForm(configuration, defaultAnswerClassifierPrompt);
     const [isSaving, setIsSaving] = useState(false);
     const isDirty = !isPatchEmpty(patch);
@@ -1197,6 +1197,7 @@ function VoicemailSection({
             settlePrompt();
             toast.success(`Voicemail settings saved. ${PUBLISH_WORKFLOW_REMINDER}`);
         } catch (error) {
+            saveFailed(error);
             console.error("Failed to save voicemail settings:", error);
             toast.error(saveErrorMessage(error, "Failed to save voicemail settings"));
         } finally {
@@ -1213,7 +1214,7 @@ function VoicemailSection({
                         configuration={configuration}
                         patch={patch}
                         onRevert={revert}
-                        onKeep={pendingRevert ? keepOwn : undefined}
+                        onKeep={keepOwn}
                         disabled={isSaving}
                         formatBase={formatVoicemailBase}
                     />
