@@ -1113,13 +1113,14 @@ export function TemplateVariablesSection({
 
 const DICTIONARY_LEAF: LeafPath = ["dictionary"];
 
-function DictionarySection({
-    configuration,
-    onSave,
-}: {
+interface DictionarySectionProps {
     configuration: WorkflowConfigurationState;
-    onSave: (dictionary: string | undefined) => Promise<void>;
-}) {
+    onSave: (dictionary: string) => Promise<void>;
+    /** Stops storing the workflow's own dictionary. */
+    onRevert: (patch: ConfigurationPatch) => Promise<void>;
+}
+
+function DictionarySection({ configuration, onSave, onRevert }: DictionarySectionProps) {
     const dictionary = configuration.effective.dictionary ?? "";
     const [dictionaryValue, setDictionaryValue] = useState(dictionary);
     // Set ⇒ the save stops storing the workflow's own dictionary.
@@ -1138,7 +1139,7 @@ function DictionarySection({
     const handleSave = async () => {
         setIsSaving(true);
         try {
-            await onSave(pendingRevert ? undefined : dictionaryValue);
+            await (pendingRevert ? onRevert({ set: [], unset: [DICTIONARY_LEAF] }) : onSave(dictionaryValue));
             toast.success(`Dictionary saved. ${PUBLISH_WORKFLOW_REMINDER}`);
         } catch (error) {
             console.error("Failed to save dictionary:", error);
@@ -1189,20 +1190,8 @@ function DictionarySection({
 }
 
 /** The dictionary section, re-seeded only when the dictionary it reads changes. */
-export function ConfiguredDictionarySection({
-    configuration,
-    onSave,
-}: {
-    configuration: WorkflowConfigurationState;
-    onSave: React.ComponentProps<typeof DictionarySection>["onSave"];
-}) {
-    return (
-        <DictionarySection
-            key={sectionKey(configuration, [DICTIONARY_LEAF])}
-            configuration={configuration}
-            onSave={onSave}
-        />
-    );
+export function ConfiguredDictionarySection(props: DictionarySectionProps) {
+    return <DictionarySection key={sectionKey(props.configuration, [DICTIONARY_LEAF])} {...props} />;
 }
 
 // ---------------------------------------------------------------------------
@@ -1499,7 +1488,7 @@ export function WorkflowSettingsSections({
                                 />
                             )}
 
-                            {show("dictionary") && <ConfiguredDictionarySection configuration={configurationState} onSave={saveDictionary} />}
+                            {show("dictionary") && <ConfiguredDictionarySection configuration={configurationState} onSave={saveDictionary} onRevert={saveWorkflowConfigurations} />}
                             {show("prompt-caching") && <PromptCachingSection workflowConfigurations={configurationState.effective} onSave={saveWorkflowConfigurations} />}
 
                             {show("voicemail") && (

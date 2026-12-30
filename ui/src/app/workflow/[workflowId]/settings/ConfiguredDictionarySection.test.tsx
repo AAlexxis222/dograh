@@ -2,14 +2,16 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
 import { UnsavedChangesProvider } from "@/context/UnsavedChangesContext";
+import type { ConfigurationPatch } from "@/lib/workflowConfigurationLeaves";
 import type { WorkflowConfigurations } from "@/types/workflow-configurations";
 
 import { ConfiguredDictionarySection } from "./WorkflowSettingsSections";
 
 const section = (
     dictionary: string,
-    onSave: (dictionary: string | undefined) => Promise<void> = async () => {},
+    onSave: (dictionary: string) => Promise<void> = async () => {},
     own: { dictionary?: string } = { dictionary },
+    onRevert: (patch: ConfigurationPatch) => Promise<void> = async () => {},
 ) => <UnsavedChangesProvider><ConfiguredDictionarySection
     configuration={{
         effective: { dictionary } as WorkflowConfigurations,
@@ -18,6 +20,7 @@ const section = (
         warnings: [],
     }}
     onSave={onSave}
+    onRevert={onRevert}
 /></UnsavedChangesProvider>;
 const words = () => (screen.getByRole("textbox") as HTMLTextAreaElement).value;
 
@@ -38,13 +41,14 @@ it("says when the dictionary is the organization's, with nothing to go back from
 });
 
 it("goes back to the organization's dictionary: unsets it and shows those words once saved", async () => {
-    const onSave = vi.fn(async () => {});
-    const { rerender } = render(section("net metering", onSave));
+    const [onSave, onRevert] = [vi.fn(async () => {}), vi.fn(async () => {})];
+    const { rerender } = render(section("net metering", onSave, undefined, onRevert));
     fireEvent.click(wayBack()!);
     expect(words()).toBe("house words");
     screen.getByText("Inherited · unsaved");
     await pressSave();
-    expect(onSave).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(onRevert).toHaveBeenCalledExactlyOnceWith({ set: [], unset: [["dictionary"]] });
+    expect(onSave).not.toHaveBeenCalled();
     rerender(section("house words", onSave, {}));
     expect(words()).toBe("house words");
     screen.getByText("Inherited");

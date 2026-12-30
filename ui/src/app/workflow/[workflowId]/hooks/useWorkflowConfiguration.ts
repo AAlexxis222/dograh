@@ -216,11 +216,8 @@ export const useWorkflowConfiguration = ({ workflowId, user, reportVersion }: Us
         return run;
     }, [workflowId, user, latestConfiguration, loadConfiguration, reportVersion]);
 
-    // `undefined` stops storing it, so the workflow follows the organization's again.
-    const saveDictionary = useCallback((dictionary: string | undefined) => saveWorkflowConfigurations(
-        dictionary === undefined
-            ? { set: [], unset: [["dictionary"]] }
-            : { set: [{ path: ["dictionary"], value: dictionary }], unset: [] },
+    const saveDictionary = useCallback((dictionary: string) => saveWorkflowConfigurations(
+        { set: [{ path: ["dictionary"], value: dictionary }], unset: [] },
     ), [saveWorkflowConfigurations]);
 
     return { ...loaded, saveWorkflowConfigurations, saveDictionary };
