@@ -54,6 +54,16 @@ it("goes back to the organization's dictionary: unsets it and shows those words 
     screen.getByText("Inherited");
 });
 
+it("goes back on words of its own that equal the organization's", async () => {
+    const onRevert = vi.fn(async () => {});
+    render(section("house words", undefined, undefined, onRevert));
+    screen.getByText("Custom");
+    fireEvent.click(wayBack()!);
+    expect((screen.getByRole("button", { name: "Save Dictionary" }) as HTMLButtonElement).disabled).toBe(false);
+    await pressSave();
+    expect(onRevert).toHaveBeenCalledExactlyOnceWith({ set: [], unset: [["dictionary"]] });
+});
+
 it("saves the words typed after going back", async () => {
     const onSave = vi.fn(async () => {});
     render(section("net metering", onSave));
