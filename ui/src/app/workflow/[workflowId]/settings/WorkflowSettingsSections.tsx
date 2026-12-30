@@ -30,7 +30,6 @@ import { copyTextToClipboard } from "@/lib/clipboard";
 import logger from "@/lib/logger";
 import {
     type ConfigurationPatch,
-    getAtPath,
     hasPath,
     isPatchEmpty,
     leafKey,
@@ -62,9 +61,10 @@ import {
     normalizeCallDispositions,
     validateCallDispositionRows,
 } from "./components/CallDispositionEditor";
-import { EmptyNameError, formatCallDispositionsBase, GENERAL_LEAVES, generalPatch, hasGeneralEdits, isUserTurnStopTimeoutValid, UnsavedChangesHint, useAgentName, useRevertedLeaves, UserTurnStopTimeoutField } from "./components/generalEdits";
+import { EmptyNameError, formatCallDispositionsBase, GENERAL_LEAVES, generalPatch, hasGeneralEdits, isUserTurnStopTimeoutValid, UnsavedChangesHint, useAgentName, UserTurnStopTimeoutField } from "./components/generalEdits";
 import { InheritedBadge } from "./components/InheritedBadge";
 import { PromptCachingSection } from "./components/PromptCachingSection";
+import { useGeneralRevert } from "./components/useGeneralRevert";
 import { classifierPromptToStore, VOICEMAIL_ROOT, voicemailPatch } from "./components/voicemailLeaves";
 
 // ---------------------------------------------------------------------------
@@ -301,7 +301,11 @@ function GeneralSection({
     const [externalPbxLeadHeaders, setExternalPbxLeadHeaders] = useState<string[]>(
         effective.external_pbx_lead_headers,
     );
-    const { reverted, revert, unrevert } = useRevertedLeaves();
+    const { reverted, edit, badge, unrevertAmbientAudio } = useGeneralRevert(configuration, {
+        setAmbientNoiseConfig, setMaxCallDuration, setMaxUserIdleTimeout, setUserTurnStopTimeout,
+        setSmartTurnStopSecs, setTurnStartStrategy, setTurnStartMinWords, setTurnStopStrategy,
+        setContextCompactionEnabled, setTtsCacheEnabled, setCallDispositionRows, setIncludeTranscriptEndTimestamps,
+    });
     const [isSaving, setIsSaving] = useState(false);
     const [isUploadingAudio, setIsUploadingAudio] = useState(false);
     const [audioUploadError, setAudioUploadError] = useState<string | null>(null);
@@ -330,45 +334,6 @@ function GeneralSection({
         [callDispositionRows],
     );
     const fieldsValid = [isNameValid, callDispositionsValid, userTurnStopTimeoutValid].every(Boolean);
-
-    // Shows the organization value of a leaf and marks it for `unset` on save.
-    const revertLeaf = (path: LeafPath) => {
-        const value = getAtPath(base, path);
-        switch (leafKey(path)) {
-            case leafKey(GENERAL_LEAVES.maxCallDuration): setMaxCallDuration(value as number); break;
-            case leafKey(GENERAL_LEAVES.maxUserIdleTimeout): setMaxUserIdleTimeout(value as number); break;
-            case leafKey(GENERAL_LEAVES.userTurnStopTimeout): setUserTurnStopTimeout(value as number | undefined); break;
-            case leafKey(GENERAL_LEAVES.smartTurnStopSecs): setSmartTurnStopSecs(value as number); break;
-            case leafKey(GENERAL_LEAVES.turnStartStrategy): setTurnStartStrategy(coerceTurnStartStrategy(String(value))); break;
-            case leafKey(GENERAL_LEAVES.turnStartMinWords): setTurnStartMinWords(value as number); break;
-            case leafKey(GENERAL_LEAVES.turnStopStrategy): setTurnStopStrategy(value as TurnStopStrategy); break;
-            case leafKey(GENERAL_LEAVES.contextCompactionEnabled): setContextCompactionEnabled(Boolean(value)); break;
-            case leafKey(GENERAL_LEAVES.ttsCacheEnabled): setTtsCacheEnabled(Boolean(value)); break;
-            case leafKey(GENERAL_LEAVES.transcriptEndTimestamps): setIncludeTranscriptEndTimestamps(Boolean(value)); break;
-            case leafKey(GENERAL_LEAVES.callDispositions): setCallDispositionRows(createCallDispositionRows((value as CallDispositionOption[]) ?? [])); break;
-            case leafKey(GENERAL_LEAVES.ambientEnabled): setAmbientNoiseConfig((prev) => ({ ...prev, enabled: Boolean(value) })); break;
-            case leafKey(GENERAL_LEAVES.ambientVolume): setAmbientNoiseConfig((prev) => ({ ...prev, volume: value as number })); break;
-            case leafKey(GENERAL_LEAVES.ambientStorageKey):
-                setAmbientNoiseConfig((prev) => ({
-                    ...prev,
-                    storage_key: base.ambient_noise_configuration?.storage_key,
-                    storage_backend: base.ambient_noise_configuration?.storage_backend,
-                    original_filename: base.ambient_noise_configuration?.original_filename,
-                }));
-                // The three custom-audio leaves travel together.
-                revert(GENERAL_LEAVES.ambientStorageBackend, GENERAL_LEAVES.ambientOriginalFilename);
-                break;
-        }
-        revert(path);
-    };
-    const unrevertAmbientAudio = () => unrevert(
-        GENERAL_LEAVES.ambientStorageKey,
-        GENERAL_LEAVES.ambientStorageBackend,
-        GENERAL_LEAVES.ambientOriginalFilename,
-    );
-    const badge = (path: LeafPath, formatBase?: (value: unknown) => string) => (
-        <InheritedBadge path={path} configuration={configuration} reverted={reverted} onRevert={revertLeaf} formatBase={formatBase} />
-    );
 
     const patch = generalPatch(configuration, externalPbxIntegrationsEnabled, {
         ambientEnabled: ambientNoiseConfig.enabled,
@@ -525,10 +490,7 @@ function GeneralSection({
                         label="Use Ambient Noise"
                         badge={badge(GENERAL_LEAVES.ambientEnabled)}
                         checked={ambientNoiseConfig.enabled}
-                        onCheckedChange={(checked) => {
-                            unrevert(GENERAL_LEAVES.ambientEnabled);
-                            setAmbientNoiseConfig((prev) => ({ ...prev, enabled: checked }));
-                        }}
+                        onCheckedChange={(checked) => edit(GENERAL_LEAVES.ambientEnabled, setAmbientNoiseConfig)((prev) => ({ ...prev, enabled: checked }))}
                     />
                     {ambientNoiseConfig.enabled && (
                         <div className="space-y-4">
@@ -543,9 +505,7 @@ function GeneralSection({
                                     value={ambientNoiseConfig.volume}
                                     onChange={(e) => {
                                         const value = parseFloat(e.target.value);
-                                        if (isNaN(value)) return;
-                                        unrevert(GENERAL_LEAVES.ambientVolume);
-                                        setAmbientNoiseConfig((prev) => ({ ...prev, volume: value }));
+                                        if (!isNaN(value)) edit(GENERAL_LEAVES.ambientVolume, setAmbientNoiseConfig)((prev) => ({ ...prev, volume: value }));
                                     }}
                                 />
                             </div>
@@ -653,10 +613,7 @@ function GeneralSection({
                         <LabelWithBadge htmlFor="turn_stop_strategy" badge={badge(GENERAL_LEAVES.turnStopStrategy)}>Detection Strategy</LabelWithBadge>
                         <Select
                             value={turnStopStrategy}
-                            onValueChange={(value: TurnStopStrategy) => {
-                                unrevert(GENERAL_LEAVES.turnStopStrategy);
-                                setTurnStopStrategy(value);
-                            }}
+                            onValueChange={edit<TurnStopStrategy>(GENERAL_LEAVES.turnStopStrategy, setTurnStopStrategy)}
                         >
                             <SelectTrigger id="turn_stop_strategy">
                                 <SelectValue placeholder="Select strategy" />
@@ -684,9 +641,7 @@ function GeneralSection({
                                 value={smartTurnStopSecs}
                                 onChange={(e) => {
                                     const value = parseFloat(e.target.value);
-                                    if (isNaN(value) || value < 0.5) return;
-                                    unrevert(GENERAL_LEAVES.smartTurnStopSecs);
-                                    setSmartTurnStopSecs(value);
+                                    if (!isNaN(value) && value >= 0.5) edit(GENERAL_LEAVES.smartTurnStopSecs, setSmartTurnStopSecs)(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">
@@ -710,10 +665,7 @@ function GeneralSection({
                         <LabelWithBadge htmlFor="turn_start_strategy" badge={badge(GENERAL_LEAVES.turnStartStrategy)}>Interruption Strategy</LabelWithBadge>
                         <Select
                             value={turnStartStrategy}
-                            onValueChange={(value: TurnStartStrategy) => {
-                                unrevert(GENERAL_LEAVES.turnStartStrategy);
-                                setTurnStartStrategy(value);
-                            }}
+                            onValueChange={edit<TurnStartStrategy>(GENERAL_LEAVES.turnStartStrategy, setTurnStartStrategy)}
                         >
                             <SelectTrigger id="turn_start_strategy">
                                 <SelectValue placeholder="Select strategy" />
@@ -742,9 +694,7 @@ function GeneralSection({
                                 value={turnStartMinWords}
                                 onChange={(e) => {
                                     const value = parseInt(e.target.value);
-                                    if (isNaN(value) || value < 1) return;
-                                    unrevert(GENERAL_LEAVES.turnStartMinWords);
-                                    setTurnStartMinWords(value);
+                                    if (!isNaN(value) && value >= 1) edit(GENERAL_LEAVES.turnStartMinWords, setTurnStartMinWords)(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">
@@ -769,10 +719,7 @@ function GeneralSection({
                         label="Enhanced Timestamped Transcript"
                         badge={badge(GENERAL_LEAVES.transcriptEndTimestamps)}
                         checked={includeTranscriptEndTimestamps}
-                        onCheckedChange={(checked) => {
-                            unrevert(GENERAL_LEAVES.transcriptEndTimestamps);
-                            setIncludeTranscriptEndTimestamps(checked);
-                        }}
+                        onCheckedChange={edit(GENERAL_LEAVES.transcriptEndTimestamps, setIncludeTranscriptEndTimestamps)}
                     />
                     <div className="rounded-md border bg-muted/20 p-3">
                         <pre className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
@@ -797,10 +744,7 @@ function GeneralSection({
                         label="Enable Context Compaction"
                         badge={badge(GENERAL_LEAVES.contextCompactionEnabled)}
                         checked={contextCompactionEnabled}
-                        onCheckedChange={(checked) => {
-                            unrevert(GENERAL_LEAVES.contextCompactionEnabled);
-                            setContextCompactionEnabled(checked);
-                        }}
+                        onCheckedChange={edit(GENERAL_LEAVES.contextCompactionEnabled, setContextCompactionEnabled)}
                     />
                 </div>
 
@@ -819,10 +763,7 @@ function GeneralSection({
                         label="Enable Speech Caching"
                         badge={badge(GENERAL_LEAVES.ttsCacheEnabled)}
                         checked={ttsCacheEnabled}
-                        onCheckedChange={(checked) => {
-                            unrevert(GENERAL_LEAVES.ttsCacheEnabled);
-                            setTtsCacheEnabled(checked);
-                        }}
+                        onCheckedChange={edit(GENERAL_LEAVES.ttsCacheEnabled, setTtsCacheEnabled)}
                     />
                 </div>
 
@@ -834,10 +775,7 @@ function GeneralSection({
                     </div>
                     <CallDispositionEditor
                         rows={callDispositionRows}
-                        onChange={(rows) => {
-                            unrevert(GENERAL_LEAVES.callDispositions);
-                            setCallDispositionRows(rows);
-                        }}
+                        onChange={edit(GENERAL_LEAVES.callDispositions, setCallDispositionRows)}
                         defaultDispositions={defaultCallDispositions}
                     />
                 </div>
@@ -862,9 +800,7 @@ function GeneralSection({
                                 value={maxCallDuration}
                                 onChange={(e) => {
                                     const value = parseInt(e.target.value);
-                                    if (isNaN(value) || value <= 0) return;
-                                    unrevert(GENERAL_LEAVES.maxCallDuration);
-                                    setMaxCallDuration(value);
+                                    if (!isNaN(value) && value > 0) edit(GENERAL_LEAVES.maxCallDuration, setMaxCallDuration)(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">Default: 600 (10 minutes)</p>
@@ -878,19 +814,14 @@ function GeneralSection({
                                 value={maxUserIdleTimeout}
                                 onChange={(e) => {
                                     const value = parseInt(e.target.value);
-                                    if (isNaN(value) || value <= 0) return;
-                                    unrevert(GENERAL_LEAVES.maxUserIdleTimeout);
-                                    setMaxUserIdleTimeout(value);
+                                    if (!isNaN(value) && value > 0) edit(GENERAL_LEAVES.maxUserIdleTimeout, setMaxUserIdleTimeout)(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">Default: 10 seconds</p>
                         </div>
                         <UserTurnStopTimeoutField
                             value={userTurnStopTimeout}
-                            onChange={(value) => {
-                                unrevert(GENERAL_LEAVES.userTurnStopTimeout);
-                                setUserTurnStopTimeout(value);
-                            }}
+                            onChange={edit(GENERAL_LEAVES.userTurnStopTimeout, setUserTurnStopTimeout)}
                             configuration={configuration}
                             badge={badge(GENERAL_LEAVES.userTurnStopTimeout)}
                         />

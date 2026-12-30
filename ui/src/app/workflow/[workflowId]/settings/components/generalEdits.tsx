@@ -7,7 +7,6 @@ import {
     getAtPath,
     hasPath,
     isPatchEmpty,
-    leafKey,
     type LeafPath,
 } from "@/lib/workflowConfigurationLeaves";
 import type { WorkflowConfigurationState } from "@/types/workflow-configurations";
@@ -41,22 +40,6 @@ export const GENERAL_LEAVES = {
 // label is unreadable, so the badge says how many would be inherited.
 export const formatCallDispositionsBase = (value: unknown): string =>
     Array.isArray(value) ? `${value.length} option${value.length === 1 ? "" : "s"}` : String(value);
-
-/**
- * The leaves waiting to go back to the organization value: a save sends them as
- * `unset`. Editing one again takes it off the list.
- */
-export function useRevertedLeaves() {
-    const [reverted, setReverted] = useState<ReadonlySet<string>>(() => new Set());
-    return {
-        reverted,
-        revert: (...paths: LeafPath[]) => setReverted((prev) => new Set([...prev, ...paths.map(leafKey)])),
-        unrevert: (...paths: LeafPath[]) => setReverted((prev) => {
-            const keys = paths.map(leafKey);
-            return new Set([...prev].filter((key) => !keys.includes(key)));
-        }),
-    };
-}
 
 // Empty means "inherit"; any value present must satisfy the schema's gt=0.
 export const isUserTurnStopTimeoutValid = (value: number | undefined) => value === undefined || value > 0;
