@@ -112,6 +112,24 @@ def llm_tuning_applies(document: dict | None, role: LLMRole) -> bool:
     return bool((document.get("scope") or {}).get(role))
 
 
+# The ``llm`` settings, by provider, that choose where a request goes. The rest say
+# how the conversation's model answers, and another model may refuse them.
+ROUTING_SETTINGS = {"openrouter": ("provider",)}
+
+
+def tuning_for_another_model(document: dict | None) -> dict[str, Any] | None:
+    """The part of a run's document that a model other than its own takes."""
+    if not document:
+        return document
+    llm = {}
+    for provider, names in ROUTING_SETTINGS.items():
+        settings = tuning_section(document, "llm", provider).get("settings") or {}
+        kept = {name: settings[name] for name in names if name in settings}
+        if kept:
+            llm[provider] = {"settings": kept}
+    return {**document, "llm": llm}
+
+
 def tuning_for_final_extraction(document: dict | None) -> dict[str, Any] | None:
     """The part of a visit's document the final extraction builds its LLM with.
 
