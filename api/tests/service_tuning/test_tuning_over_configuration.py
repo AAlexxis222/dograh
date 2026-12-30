@@ -212,6 +212,21 @@ def _sent_temperature(provider: str, llm):
         ("openrouter", "anthropic/claude-sonnet-4.5", 1.5, 1.0),
         ("azure", "o3-mini", 0.5, None),
         ("dograh", "default", -1, 0.0),
+        # Models the matrix lists: these wires only translate the plan, so the
+        # policy of the provider applies in full.
+        ("azure", "gpt-5.4-mini", 0.5, None),
+        ("openrouter", "openai/gpt-5.4-mini", 0.5, None),
+        ("openrouter", "openai/gpt-5.1-nano", 5, None),
+        ("azure", "gpt-4.1", 5, 2.0),
+        ("openrouter", "openai/gpt-4.1", 5, 2.0),
+        ("azure", "gpt-5.4", 5, 2.0),
+        ("dograh", "gpt-4.1", -1, 0.0),
+        # These build OpenAI's own models: a tuned one is lowered, not dropped.
+        ("openai", "gpt-4.1", 5, 2.0),
+        ("openai", "gpt-5.4", 5, 2.0),
+        ("openai", "gpt-5.4-mini", 5, 2.0),
+        ("atlascloud", "gpt-4.1", 5, 2.0),
+        ("atlascloud", "gpt-5.1-chat-latest", -1, 0.0),
     ],
 )
 def test_a_tuned_temperature_is_held_to_what_the_model_takes(
@@ -237,6 +252,17 @@ def test_a_tuned_temperature_is_held_to_what_the_model_takes(
         ("speaches", "some-model", 5, {}),
         ("dograh", "default", 5, {}),
         ("openai", "some-model", 3, {"base_url": "https://llm.example.com/v1"}),
+        ("openai", "gpt-4.1", 3, {"base_url": "https://llm.example.com/v1"}),
+        ("dograh", "gpt-4.1", 5, {}),
+        ("dograh", "gpt-5.4-mini", 0.5, {}),
+        # The configured one is left out here; a tuned one travels.
+        ("openai", "gpt-5.4", 0.7, {}),
+        ("openai", "gpt-5.4-mini", 0.7, {}),
+        ("openai", "gpt-5.1-chat-latest", 0.7, {}),
+        ("atlascloud", "gpt-5.4", 0.7, {}),
+        ("azure", "gpt-5.4", 0.7, {}),
+        ("openrouter", "openai/gpt-5.4", 0.7, {}),
+        ("openrouter", "openai/gpt-5.6-chat-latest", 0.7, {}),
     ],
 )
 def test_a_tuned_temperature_the_model_takes_is_sent_as_written(
@@ -250,6 +276,30 @@ def test_a_tuned_temperature_the_model_takes_is_sent_as_written(
     )
     assert _sent_temperature(provider, llm) == tuned
     assert warnings == []
+
+
+@pytest.mark.parametrize("tuned", [0.5, 5])
+@pytest.mark.parametrize(
+    "provider,model",
+    [
+        ("azure", "gpt-5.5"),
+        ("azure", "gpt-5-mini"),
+        ("azure", "gpt-5.4-pro"),
+        ("openrouter", "openai/gpt-5.5"),
+        ("openrouter", "openai/gpt-6-luna"),
+        ("dograh", "gpt-5.6"),
+        ("openai", "gpt-5-mini"),
+        ("openai", "gpt-6-luna"),
+        ("atlascloud", "gpt-6-astra"),
+    ],
+)
+def test_a_tuned_temperature_the_effort_rules_out_is_refused_by_name(
+    provider, model, tuned
+):
+    document = {"llm": {provider: {"settings": {"temperature": tuned}}}}
+    with pytest.raises(HTTPException) as info:
+        _build_tuned(provider, model, document)
+    assert f"temperature is not accepted by {model}" in info.value.detail
 
 
 def test_vertex_holds_a_tuned_temperature_to_what_the_model_takes():
