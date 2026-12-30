@@ -25,13 +25,13 @@ vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
 
 const save = vi.fn<(patch: ConfigurationPatch) => Promise<void>>();
 
+const section = (inherited: object, ownBlock?: object) => <SectionHarness
+    section="voicemail" base={{ voicemail_detection: inherited }} initialOwn={ownBlock ? { voicemail_detection: ownBlock } : {}}
+    save={save} classifierPrompt="Built-in text"
+/>;
+
 /** Opens it on what the organization sets and, when given, the workflow's own block. */
-function open(inherited: object, ownBlock?: object) {
-    render(<SectionHarness
-        section="voicemail" base={{ voicemail_detection: inherited }} initialOwn={ownBlock ? { voicemail_detection: ownBlock } : {}}
-        save={save} classifierPrompt="Built-in text"
-    />);
-}
+const open = (inherited: object, ownBlock?: object) => render(section(inherited, ownBlock));
 
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const pressSave = () => act(async () => { fireEvent.click(screen.getByText("Save Voicemail Settings")); });
@@ -313,6 +313,34 @@ it.each([
     await pressSave();
     screen.getByText("Inherited");
     expect(onScreen()).toEqual(["groq", "llama", ORG_KEY, "Built-in text"]);
+});
+
+it("does not offer to keep them either when another section's save was read back meanwhile", async () => {
+    let fail: (error: Error) => void = () => {};
+    save.mockReturnValueOnce(new Promise<void>((_, reject) => { fail = reject; }));
+    const { rerender } = open(ORGANIZATION, OWN);
+    fireEvent.click(wayBack()!);
+    await pressSave();
+    // The same voicemail values in a new configuration object.
+    rerender(section(ORGANIZATION, OWN));
+    expect(keep()).not.toBeNull();
+    await act(async () => { fail(new SavedNotReloadedError()); });
+    screen.getByText("Inherited · unsaved");
+    expect(keep()).toBeNull();
+});
+
+it("offers it again for a later way back, once what was saved is read, also with a block equal to the organization's", async () => {
+    save.mockRejectedValueOnce(new SavedNotReloadedError());
+    open(ORGANIZATION, ORGANIZATION);
+    fireEvent.click(wayBack()!);
+    await pressSave();
+    expect(keep()).toBeNull();
+    await pressSave();
+    screen.getByText("Inherited");
+    type("Classifier instructions", "Contestador");
+    await pressSave();
+    fireEvent.click(wayBack()!);
+    expect(keep()).not.toBeNull();
 });
 
 it("still offers to keep the workflow's settings after a save that did not land", async () => {
