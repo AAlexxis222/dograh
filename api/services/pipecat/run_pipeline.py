@@ -89,6 +89,7 @@ from api.services.pipecat.service_factory import (
 )
 from api.services.pipecat.service_tuning import (
     llm_document_for_role,
+    tuning_for_another_model,
 )
 from api.services.pipecat.termination_funnel_processor import (
     TerminationFunnelProcessor,
@@ -155,6 +156,20 @@ DEFAULT_USER_TURN_STOP_TIMEOUT = 5.0
 EXTERNAL_TURN_USER_STOP_TIMEOUT = 30.0
 
 
+def _own_classifier_tuning(tuning, workflow_llm, provider, model):
+    """The tuning of a classifier on the provider and model the voicemail settings name.
+
+    The section of the workflow's own provider was written for the workflow's model.
+    """
+    if (
+        workflow_llm
+        and workflow_llm.provider == provider
+        and workflow_llm.model != model
+    ):
+        tuning = tuning_for_another_model(tuning)
+    return llm_document_for_role(tuning, "voicemail")
+
+
 def _create_classifier_llm(voicemail_config, *, user_config, correlation_id, tuning):
     """The private LLM of the answer classifier: the provider the voicemail settings name, or the workflow's own.
 
@@ -163,13 +178,16 @@ def _create_classifier_llm(voicemail_config, *, user_config, correlation_id, tun
     """
     refusal = None
     if not voicemail_config.get("use_workflow_llm", True):
+        provider = voicemail_config.get("provider", "openai")
+        model = voicemail_config.get("model", "gpt-4.1")
+        workflow_llm = getattr(user_config, "llm", None)
         try:
             return create_llm_service_from_provider(
-                provider=voicemail_config.get("provider", "openai"),
-                model=voicemail_config.get("model", "gpt-4.1"),
+                provider=provider,
+                model=model,
                 api_key=voicemail_config.get("api_key", ""),
                 usage_context="voicemail_detection",
-                tuning=llm_document_for_role(tuning, "voicemail"),
+                tuning=_own_classifier_tuning(tuning, workflow_llm, provider, model),
             )
         except HTTPException as exc:
             # Some of the factory's refusals carry a plain string.

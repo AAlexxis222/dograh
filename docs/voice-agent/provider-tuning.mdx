@@ -265,7 +265,7 @@ the analysis of a QA node after the call, and those keep the defaults unless you
 | --- | --- |
 | `inference` | The inference LLM of a speech-to-speech pipeline |
 | `extraction` | Variable extraction, while the conversation runs and in the final extraction, see below |
-| `voicemail` | Voicemail detection, except `max_tokens` and `max_completion_tokens`: the detector caps its own answer |
+| `voicemail` | Voicemail detection, except `max_tokens` and `max_completion_tokens`: the detector caps its own answer. With another model of the workflow's provider it takes only OpenRouter's `provider`, see below |
 | `qa` | The analysis of a QA node that uses the workflow's LLM. With a model of its own it takes only OpenRouter's `provider`, see below |
 | `filler` | Filler-word generation. Declared, but `true` is a `422` until that role exists, see [Knobs this build does not serve](#knobs-this-build-does-not-serve) |
 
