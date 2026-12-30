@@ -87,7 +87,10 @@ from pipecat.services.openai.stt import (
     OpenAISTTSettings,
 )
 from pipecat.services.openai.tts import OpenAITTSService, OpenAITTSSettings
-from pipecat.services.openrouter.llm import OpenRouterLLMSettings
+from pipecat.services.openrouter.llm import (
+    OpenRouterLLMSettings,
+    OpenRouterProviderPreferences,
+)
 from pipecat.services.rime.tts import RimeTTSSettings
 from pipecat.services.sarvam.llm import SarvamLLMSettings
 from pipecat.services.sarvam.stt import SarvamSTTSettings
@@ -268,9 +271,10 @@ def _fields(settings_cls: type, *exclude: str) -> frozenset[str]:
     return frozenset(names - REGISTRY_OWNED - set(exclude))
 
 
-# The fields the Settings classes gained with pipecat 1.16 are excluded in every
-# row below, by name: nobody has decided to open them. test_settings_allow_lists.py
-# holds what each row opens, so the next bump cannot widen one unseen.
+# The fields the Settings classes gained with pipecat 1.16 are excluded in the
+# rows below, by name, unless somebody decided to open them.
+# test_settings_allow_lists.py holds what each row opens, so the next bump
+# cannot widen one unseen.
 FLUX_SETTINGS = _fields(
     DeepgramFluxSTTSettings, "redact_usage"
 )  # eager_eot_threshold, eot_threshold, eot_timeout_ms, keyterm, min_confidence, numerals, language_hints
@@ -417,7 +421,9 @@ SPECS[("stt", "assemblyai")] = TuningSpec(
 # ``user_config.stt.model`` and ``_resolve_model`` (speechmatics/stt.py:129-153)
 # raises when the two differ. pipecat 1.12 dropped ``extra_params`` and the
 # end-of-utterance / ``split_sentences`` fields, so there is no second ``extra``
-# left to close here.
+# left to close here. ``emit_sentences`` stays closed: the factory builds the
+# service in EXTERNAL turn mode, where the first segment after a stop closes the
+# turn, so a second sentence would land outside it.
 SPECS[("stt", "speechmatics")] = TuningSpec(
     "stt",
     "speechmatics",
@@ -427,7 +433,6 @@ SPECS[("stt", "speechmatics")] = TuningSpec(
         "operating_point",
         "emit_sentences",
         "speaker_format",
-        "transcript_filtering_config",
     ),
     # Both lists are handed to the SDK config, which does not validate on
     # assignment; both entries are SDK dataclasses (``speechmatics.agent_stt``
@@ -511,7 +516,7 @@ SPECS[("tts", "cartesia")] = TuningSpec(
     "tts",
     "cartesia",
     CartesiaTTSSettings,
-    _fields(CartesiaTTSSettings, "accent", "normalization"),
+    _fields(CartesiaTTSSettings, "normalization"),
     service_classes=(CartesiaTTSService,),
     # Sent verbatim as the ``max_buffer_delay_ms`` field of every synthesis
     # message (cartesia/tts.py:509-510).
@@ -679,7 +684,11 @@ SPECS[("llm", "google_vertex")] = TuningSpec(
     settings_models=_GOOGLE_LLM_MODELS,
 )
 SPECS[("llm", "groq")] = _llm_row("groq", GroqLLMSettings)
-SPECS[("llm", "openrouter")] = _llm_row("openrouter", OpenRouterLLMSettings, "provider")
+SPECS[("llm", "openrouter")] = _llm_row(
+    "openrouter",
+    OpenRouterLLMSettings,
+    settings_models={"provider": OpenRouterProviderPreferences},
+)
 SPECS[("llm", "azure")] = _llm_row("azure", AzureLLMSettings)
 SPECS[("llm", "huggingface")] = _llm_row("huggingface", HuggingFaceLLMSettings)
 SPECS[("llm", "speaches")] = _llm_row("speaches", SpeachesLLMSettings)
@@ -691,6 +700,8 @@ SPECS[("llm", "sarvam")] = _llm_row(
 # DograhLLMService declares no Settings class of its own: it inherits
 # OpenAILLMService's (dograh/llm.py:47,62).
 SPECS[("llm", "dograh")] = _llm_row("dograh", OpenAILLMSettings)
+# ``effort`` stays closed: a model without it rejects the request, the default
+# one included, and the build cannot tell which ones take it.
 SPECS[("llm", "aws_bedrock")] = _llm_row(
     "aws_bedrock", AWSBedrockLLMSettings, "effort", *_PENALTIES_AND_SEED
 )

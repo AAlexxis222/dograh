@@ -1893,12 +1893,15 @@ def _google_llm_settings(settings_class, base: dict[str, Any], plan):
 def _openrouter_llm_settings(
     base: dict[str, Any], plan, provider_order: list[str] | None
 ) -> OpenRouterLLMSettings:
-    settings = build_settings(OpenRouterLLMSettings, base, plan)
+    """One provider object: the tuned keys over the configured order.
+
+    Pipecat sends it, leaving out the keys that are None.
+    """
     if provider_order:
-        # OpenRouter's provider preferences are a request-body field the
-        # OpenAI client does not know, so they travel in extra_body.
-        settings.extra["extra_body"] = {"provider": {"order": provider_order}}
-    return settings
+        tuned = plan.settings.get("provider") or {}
+        provider = {"order": provider_order, **tuned}
+        plan = replace(plan, settings={**plan.settings, "provider": provider})
+    return build_settings(OpenRouterLLMSettings, base, plan)
 
 
 @_report_service_factory_failures(ErrorSource.LLM, provider_argument=0)
