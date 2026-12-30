@@ -6,7 +6,7 @@ import {
     leafKey,
     type SparseDocument,
 } from "@/lib/workflowConfigurationLeaves";
-import type { VoicemailDetectionConfiguration } from "@/types/workflow-configurations";
+import type { AnswerMessage, VoicemailDetectionConfiguration } from "@/types/workflow-configurations";
 
 import { readAnswerSupervisorSettings } from "../../components/AnswerSupervisorFields";
 
@@ -44,6 +44,13 @@ export function classifierPromptToStore(text: string, builtIn: string, inherited
     return inherited ? "" : undefined;
 }
 
+// A message without a recording may say so with null or with no key at all.
+const comparable = (value: unknown): unknown => {
+    if (typeof value !== "object" || value === null) return value;
+    const message: AnswerMessage = value;
+    return { ...message, recording_id: message.recording_id ?? null, recording_pk: message.recording_pk ?? null };
+};
+
 /**
  * What a save of the voicemail form sends: only the leaves that differ from
  * what the form was opened with (`init`), so an inherited one stays inherited
@@ -59,7 +66,7 @@ export function voicemailPatch(
     const before = voicemailLeaves(init);
     const after = voicemailLeaves(form);
     const edited = Object.entries(after)
-        .filter(([leaf, value]) => !isDeepEqual(value, before[leaf]))
+        .filter(([leaf, value]) => !isDeepEqual(comparable(value), comparable(before[leaf])))
         .map(([leaf, value]) => ({ path: [VOICEMAIL_ROOT, leaf], value }));
     const patch = buildConfigurationPatch({ [VOICEMAIL_ROOT]: before }, own, edited);
     if (after.api_key && after.api_key !== before.api_key) {
