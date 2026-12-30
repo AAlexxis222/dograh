@@ -54,6 +54,7 @@ import {
 import { AnswerSupervisorFields, isVoicemailMessageMissing, readAnswerSupervisorSettings } from "../components/AnswerSupervisorFields";
 import { EmbedDialog } from "../components/EmbedDialog";
 import type { useWorkflowState } from "../hooks/useWorkflowState";
+import { LabelWithBadge, SwitchWithBadge } from "./components/BadgedControls";
 import {
     CallDispositionEditor,
     type CallDispositionRow,
@@ -519,27 +520,20 @@ function GeneralSection({
                             Add background ambient noise to make the conversation sound more natural.
                         </p>
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Label htmlFor="ambient-noise-enabled" className="text-sm">Use Ambient Noise</Label>
-                        <div className="ml-auto flex items-center gap-3">
-                            {badge(GENERAL_LEAVES.ambientEnabled)}
-                            <Switch
-                                id="ambient-noise-enabled"
-                                checked={ambientNoiseConfig.enabled}
-                                onCheckedChange={(checked) => {
-                                    unrevert(GENERAL_LEAVES.ambientEnabled);
-                                    setAmbientNoiseConfig((prev) => ({ ...prev, enabled: checked }));
-                                }}
-                            />
-                        </div>
-                    </div>
+                    <SwitchWithBadge
+                        id="ambient-noise-enabled"
+                        label="Use Ambient Noise"
+                        badge={badge(GENERAL_LEAVES.ambientEnabled)}
+                        checked={ambientNoiseConfig.enabled}
+                        onCheckedChange={(checked) => {
+                            unrevert(GENERAL_LEAVES.ambientEnabled);
+                            setAmbientNoiseConfig((prev) => ({ ...prev, enabled: checked }));
+                        }}
+                    />
                     {ambientNoiseConfig.enabled && (
                         <div className="space-y-4">
                             <div className="space-y-2">
-                                <div className="flex flex-wrap items-center justify-between gap-x-2">
-                                    <Label htmlFor="ambient-volume" className="text-xs">Volume</Label>
-                                    {badge(GENERAL_LEAVES.ambientVolume)}
-                                </div>
+                                <LabelWithBadge htmlFor="ambient-volume" badge={badge(GENERAL_LEAVES.ambientVolume)}>Volume</LabelWithBadge>
                                 <Input
                                     id="ambient-volume"
                                     type="number"
@@ -558,10 +552,7 @@ function GeneralSection({
 
                             {/* Custom Audio File */}
                             <div className="space-y-2">
-                                <div className="flex flex-wrap items-center justify-between gap-x-2">
-                                    <Label className="text-xs">Custom Audio File</Label>
-                                    {badge(GENERAL_LEAVES.ambientStorageKey)}
-                                </div>
+                                <LabelWithBadge badge={badge(GENERAL_LEAVES.ambientStorageKey)}>Custom Audio File</LabelWithBadge>
                                 <p className="text-xs text-muted-foreground">
                                     Upload your own audio file or use the default office ambience.
                                 </p>
@@ -659,10 +650,7 @@ function GeneralSection({
                         </p>
                     </div>
                     <div className="space-y-2">
-                        <div className="flex flex-wrap items-center justify-between gap-x-2">
-                            <Label htmlFor="turn_stop_strategy" className="text-xs">Detection Strategy</Label>
-                            {badge(GENERAL_LEAVES.turnStopStrategy)}
-                        </div>
+                        <LabelWithBadge htmlFor="turn_stop_strategy" badge={badge(GENERAL_LEAVES.turnStopStrategy)}>Detection Strategy</LabelWithBadge>
                         <Select
                             value={turnStopStrategy}
                             onValueChange={(value: TurnStopStrategy) => {
@@ -686,12 +674,7 @@ function GeneralSection({
                     </div>
                     {turnStopStrategy === "turn_analyzer" && (
                         <div className="space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-x-2">
-                                <Label htmlFor="smart_turn_stop_secs" className="text-xs">
-                                    Incomplete Turn Timeout (seconds)
-                                </Label>
-                                {badge(GENERAL_LEAVES.smartTurnStopSecs)}
-                            </div>
+                            <LabelWithBadge htmlFor="smart_turn_stop_secs" badge={badge(GENERAL_LEAVES.smartTurnStopSecs)}>Incomplete Turn Timeout (seconds)</LabelWithBadge>
                             <Input
                                 id="smart_turn_stop_secs"
                                 type="number"
@@ -724,10 +707,7 @@ function GeneralSection({
                         </p>
                     </div>
                     <div className="space-y-2">
-                        <div className="flex flex-wrap items-center justify-between gap-x-2">
-                            <Label htmlFor="turn_start_strategy" className="text-xs">Interruption Strategy</Label>
-                            {badge(GENERAL_LEAVES.turnStartStrategy)}
-                        </div>
+                        <LabelWithBadge htmlFor="turn_start_strategy" badge={badge(GENERAL_LEAVES.turnStartStrategy)}>Interruption Strategy</LabelWithBadge>
                         <Select
                             value={turnStartStrategy}
                             onValueChange={(value: TurnStartStrategy) => {
@@ -752,12 +732,7 @@ function GeneralSection({
                     </div>
                     {turnStartStrategy === "min_words" && (
                         <div className="space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-x-2">
-                                <Label htmlFor="turn_start_min_words" className="text-xs">
-                                    Minimum Words Before Interruption
-                                </Label>
-                                {badge(GENERAL_LEAVES.turnStartMinWords)}
-                            </div>
+                            <LabelWithBadge htmlFor="turn_start_min_words" badge={badge(GENERAL_LEAVES.turnStartMinWords)}>Minimum Words Before Interruption</LabelWithBadge>
                             <Input
                                 id="turn_start_min_words"
                                 type="number"
@@ -789,22 +764,16 @@ function GeneralSection({
                             Include start and stop timestamps for each speaker in the uploaded transcript.
                         </p>
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Label htmlFor="transcript-end-timestamps-enabled" className="text-sm">
-                            Enhanced Timestamped Transcript
-                        </Label>
-                        <div className="ml-auto flex items-center gap-3">
-                            {badge(GENERAL_LEAVES.transcriptEndTimestamps)}
-                            <Switch
-                                id="transcript-end-timestamps-enabled"
-                                checked={includeTranscriptEndTimestamps}
-                                onCheckedChange={(checked) => {
-                                    unrevert(GENERAL_LEAVES.transcriptEndTimestamps);
-                                    setIncludeTranscriptEndTimestamps(checked);
-                                }}
-                            />
-                        </div>
-                    </div>
+                    <SwitchWithBadge
+                        id="transcript-end-timestamps-enabled"
+                        label="Enhanced Timestamped Transcript"
+                        badge={badge(GENERAL_LEAVES.transcriptEndTimestamps)}
+                        checked={includeTranscriptEndTimestamps}
+                        onCheckedChange={(checked) => {
+                            unrevert(GENERAL_LEAVES.transcriptEndTimestamps);
+                            setIncludeTranscriptEndTimestamps(checked);
+                        }}
+                    />
                     <div className="rounded-md border bg-muted/20 p-3">
                         <pre className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
                             {`[2026-07-06T10:00:00.000Z -> 2026-07-06T10:00:04.800Z] assistant: Can you confirm your date of birth?
@@ -823,22 +792,16 @@ function GeneralSection({
                             Automatically summarize conversation context when transitioning between nodes. Not applicable in Realtime mode - the speech-to-speech service manages its own conversation state and this setting is ignored.
                         </p>
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Label htmlFor="context-compaction-enabled" className="text-sm">
-                            Enable Context Compaction
-                        </Label>
-                        <div className="ml-auto flex items-center gap-3">
-                            {badge(GENERAL_LEAVES.contextCompactionEnabled)}
-                            <Switch
-                                id="context-compaction-enabled"
-                                checked={contextCompactionEnabled}
-                                onCheckedChange={(checked) => {
-                                    unrevert(GENERAL_LEAVES.contextCompactionEnabled);
-                                    setContextCompactionEnabled(checked);
-                                }}
-                            />
-                        </div>
-                    </div>
+                    <SwitchWithBadge
+                        id="context-compaction-enabled"
+                        label="Enable Context Compaction"
+                        badge={badge(GENERAL_LEAVES.contextCompactionEnabled)}
+                        checked={contextCompactionEnabled}
+                        onCheckedChange={(checked) => {
+                            unrevert(GENERAL_LEAVES.contextCompactionEnabled);
+                            setContextCompactionEnabled(checked);
+                        }}
+                    />
                 </div>
 
                 <Separator />
@@ -851,22 +814,16 @@ function GeneralSection({
                             Cached audio expires after 24 hours. Currently available with MiniMax TTS.
                         </p>
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Label htmlFor="tts-cache-enabled" className="text-sm">
-                            Enable Speech Caching
-                        </Label>
-                        <div className="ml-auto flex items-center gap-3">
-                            {badge(GENERAL_LEAVES.ttsCacheEnabled)}
-                            <Switch
-                                id="tts-cache-enabled"
-                                checked={ttsCacheEnabled}
-                                onCheckedChange={(checked) => {
-                                    unrevert(GENERAL_LEAVES.ttsCacheEnabled);
-                                    setTtsCacheEnabled(checked);
-                                }}
-                            />
-                        </div>
-                    </div>
+                    <SwitchWithBadge
+                        id="tts-cache-enabled"
+                        label="Enable Speech Caching"
+                        badge={badge(GENERAL_LEAVES.ttsCacheEnabled)}
+                        checked={ttsCacheEnabled}
+                        onCheckedChange={(checked) => {
+                            unrevert(GENERAL_LEAVES.ttsCacheEnabled);
+                            setTtsCacheEnabled(checked);
+                        }}
+                    />
                 </div>
 
                 <Separator />
@@ -897,10 +854,7 @@ function GeneralSection({
                     </div>
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div className="space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-x-2">
-                                <Label htmlFor="max_call_duration" className="text-xs">Max Call Duration (seconds)</Label>
-                                {badge(GENERAL_LEAVES.maxCallDuration)}
-                            </div>
+                            <LabelWithBadge htmlFor="max_call_duration" badge={badge(GENERAL_LEAVES.maxCallDuration)}>Max Call Duration (seconds)</LabelWithBadge>
                             <Input
                                 id="max_call_duration"
                                 type="number"
@@ -916,12 +870,7 @@ function GeneralSection({
                             <p className="text-xs text-muted-foreground">Default: 600 (10 minutes)</p>
                         </div>
                         <div className="space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-x-2">
-                                <Label htmlFor="max_user_idle_timeout" className="text-xs">
-                                    Max User Idle Timeout (seconds)
-                                </Label>
-                                {badge(GENERAL_LEAVES.maxUserIdleTimeout)}
-                            </div>
+                            <LabelWithBadge htmlFor="max_user_idle_timeout" badge={badge(GENERAL_LEAVES.maxUserIdleTimeout)}>Max User Idle Timeout (seconds)</LabelWithBadge>
                             <Input
                                 id="max_user_idle_timeout"
                                 type="number"

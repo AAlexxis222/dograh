@@ -1,7 +1,6 @@
 import { useState } from "react";
 
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
     buildConfigurationPatch,
     type ConfigurationPatch,
@@ -12,6 +11,8 @@ import {
     type LeafPath,
 } from "@/lib/workflowConfigurationLeaves";
 import type { WorkflowConfigurationState } from "@/types/workflow-configurations";
+
+import { LabelWithBadge } from "./BadgedControls";
 
 // Every configuration leaf this section owns. A save carries only the ones the
 // user edited, never the whole materialised document.
@@ -74,12 +75,7 @@ export function UserTurnStopTimeoutField({
     const { base } = configuration;
     return (
         <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-x-2">
-                <Label htmlFor="user_turn_stop_timeout" className="text-xs">
-                    User Turn Stop Timeout (seconds)
-                </Label>
-                {badge}
-            </div>
+            <LabelWithBadge htmlFor="user_turn_stop_timeout" badge={badge}>User Turn Stop Timeout (seconds)</LabelWithBadge>
             <Input
                 id="user_turn_stop_timeout"
                 type="number"
