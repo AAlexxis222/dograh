@@ -49,6 +49,10 @@ const choose = (label: RegExp, option: string) => {
     fireEvent.keyDown(screen.getByRole("option", { name: option }), { key: "Enter" });
 };
 const wayBack = () => screen.getByRole("button", { name: /use organization default/i });
+/** The X beside the audio's file name. */
+const removeAudio = (file: string) => fireEvent.click(screen.getByText(file).parentElement!.querySelectorAll("button")[1]);
+const upload = (container: HTMLElement) =>
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["a"], "new.wav")] } });
 const pressSave = () => act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save General Settings" })); });
 
 interface Case {
@@ -186,21 +190,67 @@ describe("general settings taken from the organization", () => {
         screen.getByText("office.wav");
     });
 
-    it("drops the pending way back when the audio is removed again", () => {
+    it("names the organization's audio by its file name", () => {
         open(AUDIO_OWN, AUDIO_BASE);
-        fireEvent.click(wayBack());
-        fireEvent.click(screen.getByText("office.wav").parentElement!.querySelectorAll("button")[1]);
+        expect(wayBack().textContent).toBe("Use organization default (office.wav)");
+    });
+
+    it.each([
+        ["the organization's audio", AUDIO_BASE, "office.wav"],
+        ["the default ambience", undefined, "Using default office ambience"],
+    ])("shows %s once the workflow's own is removed, which is the way back", async (_, base, shown) => {
+        open(AUDIO_OWN, base);
+        removeAudio("mine.wav");
+        expect(screen.queryByText(shown)).not.toBeNull();
+        expect(screen.queryByText("Inherited · unsaved")).not.toBeNull();
+        await pressSave();
+        expect(save.mock.lastCall![0]).toEqual({ set: [], unset: AUDIO_UNSET });
+        screen.getByText(shown);
         expect(screen.queryByText("Inherited · unsaved")).toBeNull();
     });
 
-    it("saves an audio uploaded after going back", async () => {
-        const { container } = open(AUDIO_OWN);
+    it("keeps the way back pending when the organization's audio it shows is removed", () => {
+        open(AUDIO_OWN, AUDIO_BASE);
         fireEvent.click(wayBack());
-        fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["a"], "new.wav")] } });
+        removeAudio("office.wav");
+        expect(screen.queryByText("office.wav")).not.toBeNull();
+        screen.getByText("Inherited · unsaved");
+    });
+
+    it("has nothing to save when a workflow that stores no audio removes one", async () => {
+        const { container } = open({});
+        upload(container);
         await waitFor(() => screen.getByText("new.wav"));
-        await pressSave();
-        expect(save.mock.lastCall![0].unset).toEqual([]);
-        // The backend is the one already stored, so it is not sent again.
-        expect(save.mock.lastCall![0].set.map(({ value }) => value)).toEqual(["up.wav", "new.wav"]);
+        removeAudio("new.wav");
+        screen.getByText("Using default office ambience");
+        expect((screen.getByRole("button", { name: "Save General Settings" }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it.each([["no audio", undefined], ["its own audio", AUDIO_BASE]])(
+        "saves an audio uploaded after going back in an organization with %s", async (_, base) => {
+            const { container } = open(AUDIO_OWN, base);
+            fireEvent.click(wayBack());
+            expect(container.querySelector('input[type="file"]')).not.toBeNull();
+            upload(container);
+            await waitFor(() => screen.getByText("new.wav"));
+            await pressSave();
+            expect(save.mock.lastCall![0].unset).toEqual([]);
+            // The backend is the one already stored, so it is not sent again.
+            expect(save.mock.lastCall![0].set.map(({ value }) => value)).toEqual(["up.wav", "new.wav"]);
+        },
+    );
+
+    it("stays on the way back chosen while an upload was in flight", async () => {
+        let land: (response: object) => void = () => {};
+        vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { land = resolve as typeof land; }));
+        const { container } = open(AUDIO_OWN, AUDIO_BASE);
+        removeAudio("mine.wav");
+        await act(async () => { upload(container); });
+        expect(screen.queryByText("office.wav")).not.toBeNull();
+        removeAudio("office.wav");
+        await act(async () => { land({ ok: true }); });
+        expect(screen.queryByText("new.wav")).toBeNull();
+        screen.getByText("office.wav");
+        screen.getByText("Inherited · unsaved");
     });
 });
