@@ -3161,6 +3161,10 @@ export type LlmScope = {
      * Filler
      */
     filler?: boolean;
+    /**
+     * Qa
+     */
+    qa?: boolean;
 };
 
 /**

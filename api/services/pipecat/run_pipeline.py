@@ -10,6 +10,7 @@ from loguru import logger
 from api.db import db_client
 from api.enums import WorkflowRunMode
 from api.errors.failure import mark_failure_reported, url_origin
+from api.errors.knob_refusal import CONNECTION_REFUSALS
 from api.errors.masked_secret import MaskedSecretUnmatched
 from api.schemas.answer_supervisor import (
     resolve_answer_supervisor_config,
@@ -87,7 +88,9 @@ from api.services.pipecat.service_factory import (
     stt_uses_external_turns,
 )
 from api.services.pipecat.service_tuning import (
+    ALL,
     llm_document_for_role,
+    tuning_for_another_model,
 )
 from api.services.pipecat.termination_funnel_processor import (
     TerminationFunnelProcessor,
@@ -154,26 +157,45 @@ DEFAULT_USER_TURN_STOP_TIMEOUT = 5.0
 EXTERNAL_TURN_USER_STOP_TIMEOUT = 30.0
 
 
+def _own_classifier_tuning(tuning, workflow_llm, provider, model):
+    """The tuning of a classifier on the provider and model the voicemail settings name.
+
+    The common section, and that of the workflow's own provider, were written for the
+    workflow's model.
+    """
+    if tuning and workflow_llm:
+        if workflow_llm.provider != provider:
+            llm = tuning.get("llm") or {}
+            own = {name: section for name, section in llm.items() if name != ALL}
+            tuning = {**tuning, "llm": own}
+        elif workflow_llm.model != model:
+            tuning = tuning_for_another_model(tuning)
+    return llm_document_for_role(tuning, "voicemail")
+
+
 def _create_classifier_llm(voicemail_config, *, user_config, correlation_id, tuning):
     """The private LLM of the answer classifier: the provider the voicemail settings name, or the workflow's own.
 
-    A provider of its own that lacks a credential gives way to the workflow's LLM: without a classifier, an
-    unrecognised machine answer leaves the agent silent or ends the call on a person.
+    A provider of its own that lacks a credential or an address gives way to the workflow's LLM: without a
+    classifier, an unrecognised machine answer leaves the agent silent or ends the call on a person.
     """
     refusal = None
     if not voicemail_config.get("use_workflow_llm", True):
+        provider = voicemail_config.get("provider", "openai")
+        model = voicemail_config.get("model", "gpt-4.1")
+        workflow_llm = getattr(user_config, "llm", None)
         try:
             return create_llm_service_from_provider(
-                provider=voicemail_config.get("provider", "openai"),
-                model=voicemail_config.get("model", "gpt-4.1"),
+                provider=provider,
+                model=model,
                 api_key=voicemail_config.get("api_key", ""),
                 usage_context="voicemail_detection",
-                tuning=llm_document_for_role(tuning, "voicemail"),
+                tuning=_own_classifier_tuning(tuning, workflow_llm, provider, model),
             )
         except HTTPException as exc:
-            # The factory's other refusals carry a plain string.
+            # Some of the factory's refusals carry a plain string.
             refusal = exc.detail if isinstance(exc.detail, dict) else {}
-            if refusal.get("code") != "api_key_missing":
+            if refusal.get("code") not in CONNECTION_REFUSALS:
                 raise
     llm = create_llm_service(
         user_config,
@@ -1092,6 +1114,7 @@ async def _run_pipeline_impl(
         # Voice calls hand final extraction to the completion worker after hangup.
         defer_final_extraction=True,
     )
+    engine.active_agent.bind_to_run(workflow_run, run_definition, run_configs)
 
     # Create pipeline components
     audio_buffer, context = create_pipeline_components(audio_config)
@@ -1409,25 +1432,16 @@ async def _run_pipeline_impl(
         # attached once the call pipeline is running, both in the call-start
         # sequence that `register_event_handlers` runs.
         agent = engine.active_agent
-        agent.workflow_id = workflow_id
-        agent.definition_id = run_definition.id
         agent.workflow_name = workflow.name
-        agent.service_tuning = service_tuning
         agent.is_child = True
         agent.worker = None
     else:
         # The realtime agent is call-owned: its one service is already in the
-        # pipeline, so only its identity and what it runs are recorded here.
+        # pipeline, so only its name and what it runs are recorded here.
         agent = engine.active_agent
-        agent.workflow_id = workflow_id
-        agent.definition_id = run_definition.id
         agent.workflow_name = workflow.name
         agent.user_config = user_config
         agent.runtime_configuration = runtime_configuration
-
-    engine.active_agent.model_configuration_snapshot = dict(
-        workflow_run.model_configuration_snapshot or {}
-    )
 
     # Initialize the engine to set the initial context with
     # System Prompt and Tools

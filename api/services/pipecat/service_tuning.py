@@ -9,6 +9,7 @@ apply_update :258-264). Nothing is routed through ``extra``.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any, Literal, TypeVar
 
@@ -17,7 +18,11 @@ from loguru import logger
 from pipecat.services.settings import ServiceSettings
 
 ALL = "_all"
-LLMRole = Literal["conversation", "inference", "extraction", "voicemail", "filler"]
+# The two names an LLM's completion cap has. A request that carries both is refused.
+OUTPUT_CAPS = ("max_tokens", "max_completion_tokens")
+LLMRole = Literal[
+    "conversation", "inference", "extraction", "voicemail", "filler", "qa"
+]
 _S = TypeVar("_S", bound=ServiceSettings)
 
 
@@ -31,7 +36,7 @@ class TuningPlan:
 EMPTY_PLAN = TuningPlan({}, {}, {})
 
 
-def _section(document: dict | None, kind: str, provider: str) -> dict[str, Any]:
+def tuning_section(document: dict | None, kind: str, provider: str) -> dict[str, Any]:
     return ((document or {}).get(kind) or {}).get(provider) or {}
 
 
@@ -43,7 +48,8 @@ def tuning_for(document: dict | None, kind: str, provider: str) -> TuningPlan:
     "unknown provider" at the PUT, so the merge below is a no-op for them
     until a row gives them a meaning.
     """
-    common, own = _section(document, kind, ALL), _section(document, kind, provider)
+    common = tuning_section(document, kind, ALL)
+    own = tuning_section(document, kind, provider)
     if not common and not own:
         return EMPTY_PLAN
     return TuningPlan(
@@ -106,5 +112,53 @@ def llm_tuning_applies(document: dict | None, role: LLMRole) -> bool:
     return bool((document.get("scope") or {}).get(role))
 
 
+# The ``llm`` settings, by provider, that choose where a request goes. The rest say
+# how the conversation's model answers, and another model may refuse them.
+ROUTING_SETTINGS = {"openrouter": ("provider",)}
+
+
+def tuning_for_another_model(document: dict | None) -> dict[str, Any] | None:
+    """The part of a run's document that a model other than its own takes."""
+    if not document:
+        return document
+    llm = {}
+    for provider, names in ROUTING_SETTINGS.items():
+        settings = tuning_section(document, "llm", provider).get("settings") or {}
+        kept = {name: settings[name] for name in names if name in settings}
+        if kept:
+            llm[provider] = {"settings": kept}
+    return {**document, "llm": llm}
+
+
+def tuning_for_final_extraction(document: dict | None) -> dict[str, Any] | None:
+    """The part of a visit's document the final extraction builds its LLM with.
+
+    It is stored in the run's logs, which are read back unmasked, so it leaves
+    ``ctor`` out: that is where a URL travels, and no LLM build reads it.
+    """
+    llm = {}
+    for provider, tuning in ((document or {}).get("llm") or {}).items():
+        kept = {name: (tuning or {}).get(name) for name in ("settings", "options")}
+        kept = {name: deepcopy(section) for name, section in kept.items() if section}
+        if kept:
+            llm[provider] = kept
+    return {"llm": llm, "scope": dict(document.get("scope") or {})} if llm else None
+
+
+def _without_output_caps(document: dict[str, Any]) -> dict[str, Any]:
+    llm = {}
+    for provider, tuning in document["llm"].items():
+        settings = (tuning or {}).get("settings") or {}
+        kept = {k: v for k, v in settings.items() if k not in OUTPUT_CAPS}
+        llm[provider] = {**(tuning or {}), "settings": kept}
+    return {**document, "llm": llm}
+
+
 def llm_document_for_role(document: dict | None, role: LLMRole) -> dict | None:
-    return document if llm_tuning_applies(document, role) else None
+    if not llm_tuning_applies(document, role):
+        return None
+    if role == "voicemail":
+        # The classifier caps its own answer, and pipecat writes that cap next to
+        # a tuned one: the request would carry two.
+        return _without_output_caps(document)
+    return document

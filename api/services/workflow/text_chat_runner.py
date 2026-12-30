@@ -768,11 +768,7 @@ async def execute_text_chat_pending_turn(
         # its extraction for the completion worker.
         defer_final_extraction=True,
     )
-    engine.active_agent.workflow_id = workflow.id
-    engine.active_agent.definition_id = run_definition.id
-    engine.active_agent.model_configuration_snapshot = dict(
-        workflow_run.model_configuration_snapshot or {}
-    )
+    engine.active_agent.bind_to_run(workflow_run, run_definition, run_configs)
     engine._gathered_context = dict(base_checkpoint["gathered_context"])
     capture_processor = _TextChatCaptureProcessor(
         response_window, context, engine, on_event=on_event
@@ -1075,11 +1071,7 @@ async def freeze_text_chat_final_extraction(
             call_dispositions=call_dispositions,
             defer_final_extraction=True,
         )
-        engine.active_agent.workflow_id = workflow_run.workflow_id
-        engine.active_agent.definition_id = run_definition.id
-        engine.active_agent.model_configuration_snapshot = dict(
-            workflow_run.model_configuration_snapshot or {}
-        )
+        engine.active_agent.bind_to_run(workflow_run, run_definition, run_configs)
         await engine.freeze_final_extraction_standalone(
             workflow_graph.nodes.get(current_node_id),
             call_status=completion_reason,

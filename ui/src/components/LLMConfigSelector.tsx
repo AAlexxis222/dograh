@@ -41,9 +41,10 @@ interface LLMConfigSelectorProps {
 
 const COMMON_SETTINGS = ["provider", "model", "api_key", "temperature"];
 
-/** Whether an API key is enough: no other setting is required or waits, empty, to be filled in. */
+/** Whether an API key is enough: one is required (a self-hosted server needs its address instead), and no other
+ * setting is required or waits, empty, to be filled in. */
 const needsOnlyApiKey = ({ properties, required = [] }: ProviderSchema) =>
-    Object.entries(properties).every(([name, property]) =>
+    required.includes("api_key") && Object.entries(properties).every(([name, property]) =>
         COMMON_SETTINGS.includes(name) || (!required.includes(name) && property.default !== ""));
 
 const offeredProviders = (schemas: Record<string, ProviderSchema>, storedProvider?: string) =>

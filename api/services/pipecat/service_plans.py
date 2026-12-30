@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from google.genai.types import ProactivityConfig, ThinkingConfig
+from loguru import logger
 
 from api.services.configuration.options import DEEPGRAM_DEFAULT_ENDPOINTING_MS
 from api.services.configuration.registry import (
@@ -21,12 +22,23 @@ from api.services.configuration.registry import (
     ServiceProviders,
     deepgram_tts_takes_speed,
 )
+from api.services.configuration.temperature import (
+    clamped_temperature,
+    nearest_temperature,
+)
+from api.services.pipecat.openai_efforts import (
+    chat_wire_effort,
+    is_listed,
+    takes_temperature,
+)
+from api.services.pipecat.openai_llm import OPENAI_BUILD_WIRES, OPENAI_CHAT_WIRES
 from api.services.pipecat.service_tuning import (
     ALL,
     EMPTY_PLAN,
     TuningPlan,
     coerce_settings,
     tuning_for,
+    tuning_section,
     warn_dropped,
 )
 from api.services.pipecat.service_tuning_specs import (
@@ -369,6 +381,52 @@ def deepgram_tts_plan(plan, model: str | None, voice: str):
     return replace(
         plan, settings={k: v for k, v in plan.settings.items() if k != "speed"}
     )
+
+
+def llm_temperature_plan(
+    plan: TuningPlan,
+    tuning: dict | None,
+    provider: str,
+    model: str,
+    base_url: str | None,
+) -> TuningPlan:
+    """An LLM plan whose temperature is one the model takes.
+
+    The configured temperature is held to the same policy, but refused; a tuned
+    one is moved to the nearest value, or dropped, with one warning. Where the
+    effort matrix refuses it on a wire that carries OpenAI's models, it is left in
+    the plan and the build refuses it by name.
+    """
+    value = plan.settings.get("temperature")
+    if value is None:
+        return plan
+    nearest = nearest_temperature
+    if is_listed(model):
+        if provider in OPENAI_CHAT_WIRES and not takes_temperature(
+            model, chat_wire_effort(model)
+        ):
+            return plan
+        if provider in OPENAI_BUILD_WIRES:
+            # Their policy leaves the configured one out of models that take a
+            # tuned one, so it says how high this one goes, not whether it goes.
+            nearest = clamped_temperature
+    taken = nearest(provider, model, value, base_url=base_url)
+    if taken == value:
+        return plan
+    own = tuning_section(tuning, "llm", provider).get("settings") or {}
+    path = f"llm.{ServiceProviders(provider).value if 'temperature' in own else ALL}"
+    settings = {k: v for k, v in plan.settings.items() if k != "temperature"}
+    if taken is None:
+        warn_dropped(
+            "settings", path, model, ["temperature"], "the model takes no temperature"
+        )
+    else:
+        settings["temperature"] = taken
+        logger.warning(
+            f"service_tuning: {path}.settings.temperature {value} clamped to "
+            f"{taken} for model {model}"
+        )
+    return replace(plan, settings=settings)
 
 
 def warn_dropped_flux_tts(plan) -> None:

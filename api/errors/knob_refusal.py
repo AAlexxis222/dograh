@@ -46,7 +46,11 @@ HTTP_STATUS = {
     "knob_not_supported": 400,
     "api_not_supported": 400,
     "build_gate": 422,
+    "api_key_missing": 400,
+    "address_missing": 400,
 }
+# The connection of an LLM lacks something it cannot be built without.
+CONNECTION_REFUSALS = frozenset({"api_key_missing", "address_missing"})
 
 _T = TypeVar("_T")
 

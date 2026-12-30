@@ -15,6 +15,8 @@ TEMPERATURE_DESCRIPTION = (
     "Leave blank to use the provider default."
 )
 
+# The reasoning models named o1, o3 and o4, where a name starts.
+O_SERIES_PATTERN = r"o[134](?:-|$)"
 # The factory's GPT-5 branch sends a reasoning effort and no sampling
 # settings, so temperature is not offered for that family (gpt-5-chat does
 # not reason and keeps it). o-series models
@@ -25,7 +27,7 @@ TEMPERATURE_DESCRIPTION = (
 # agents nobody touched sound.
 # https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.4
 OPENAI_REASONING_RULE = {
-    "pattern": r"(^|/)(gpt-5(?!-chat)|gpt-6-astra|gpt-6\.1-sol|o[134](?:-|$))",
+    "pattern": rf"(^|/)(gpt-5(?!-chat)|gpt-6-astra|gpt-6\.1-sol|{O_SERIES_PATTERN})",
     "supported": False,
 }
 # Azure and OpenRouter are sent no reasoning effort, so the models below run at
@@ -47,7 +49,7 @@ UNSUPPORTED_GPT5_PATTERN = (
     r"gpt-5(?:(?:\.\d+)?-(?:mini|nano|pro))?(?:-\d{4}-\d{2}-\d{2})?$"
 )
 AZURE_REASONING_RULE = {
-    "pattern": rf"^({UNSUPPORTED_GPT5_PATTERN}|o[134](?:-|$))",
+    "pattern": rf"^({UNSUPPORTED_GPT5_PATTERN}|{O_SERIES_PATTERN})",
     "supported": False,
 }
 # Claude's documented range is 0..1; post-4.6 models no longer support sampling.
@@ -125,7 +127,7 @@ TEMPERATURE_POLICIES = {
         # OpenRouter forwards explicit sampling settings to the selected model.
         "model_constraints": [
             AZURE_REASONING_RULE
-            | {"pattern": rf"^openai/({UNSUPPORTED_GPT5_PATTERN}|o[134](?:-|$))"},
+            | {"pattern": rf"^openai/({UNSUPPORTED_GPT5_PATTERN}|{O_SERIES_PATTERN})"},
             DEFAULT_EFFORT_RULE,
             *CLAUDE_RULES,
             *GEMINI_RULES,
@@ -185,6 +187,45 @@ def temperature_field(provider: str, default: float | None):
     )
 
 
+def _policy_for(provider: str, model: str, base_url: str | None) -> dict:
+    """The provider's policy with the model's own rule laid over it."""
+    policy = TEMPERATURE_POLICIES[provider]
+    custom_endpoint = policy.get("custom_endpoint")
+    hostname = urlsplit(base_url).hostname if custom_endpoint and base_url else None
+    if custom_endpoint and hostname and hostname != custom_endpoint["default_hostname"]:
+        policy = {**policy, "maximum": None}
+    for rule in policy.get("model_constraints", []):
+        if re.search(rule["pattern"], model):
+            return {**policy, **rule}
+    return policy
+
+
+def nearest_temperature(
+    provider: str, model: str, value: float, *, base_url: str | None = None
+) -> float | None:
+    """The closest temperature the model takes, None when it takes none.
+
+    For a value that must not end a run: it never raises.
+    """
+    if _policy_for(provider, model, base_url).get("supported") is False:
+        return None
+    return clamped_temperature(provider, model, value, base_url=base_url)
+
+
+def clamped_temperature(
+    provider: str, model: str, value: float, *, base_url: str | None = None
+) -> float:
+    """``value`` within the provider's limits, for a model known to take one.
+
+    A stored value that is not a number is left as it is.
+    """
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return value
+    maximum = _policy_for(provider, model, base_url).get("maximum")
+    floored = max(0.0, value)
+    return floored if maximum is None else min(floored, maximum)
+
+
 def resolve_temperature(
     provider: str,
     model: str,
@@ -193,15 +234,7 @@ def resolve_temperature(
     base_url: str | None = None,
 ) -> float | None:
     """Apply model restrictions, including after model_copy-based overrides."""
-    policy = TEMPERATURE_POLICIES[provider]
-    custom_endpoint = policy.get("custom_endpoint")
-    hostname = urlsplit(base_url).hostname if custom_endpoint and base_url else None
-    if custom_endpoint and hostname and hostname != custom_endpoint["default_hostname"]:
-        policy = {**policy, "maximum": None}
-    for rule in policy.get("model_constraints", []):
-        if re.search(rule["pattern"], model):
-            policy = {**policy, **rule}
-            break
+    policy = _policy_for(provider, model, base_url)
     if policy.get("supported") is False or value is None:
         return None
     maximum = policy.get("maximum")

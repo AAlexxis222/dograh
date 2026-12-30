@@ -11,15 +11,18 @@ from pipecat.turns.user_mute import (
 )
 
 from api.errors.knob_refusal import KnobRefusal
+from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import REGISTRY, ServiceType
 from api.services.pipecat import run_pipeline
 from api.services.pipecat.event_handlers import register_event_handlers
 from api.services.pipecat.pre_call_fetch import PreCallFetchResult
 from api.services.pipecat.run_pipeline import _create_user_mute_strategies
+from api.services.pipecat.service_factory import create_llm_service
 from api.services.pipecat.termination_funnel_processor import TerminationFunnelProcessor
 from api.services.security.egress_guard import ServiceHostUnresolved
 from api.services.workflow import answer_classification_service
 from api.services.workflow.pipecat_engine import PipecatEngine
+from api.tests.service_tuning._transport import chat_payload
 
 
 @pytest.mark.parametrize(
@@ -478,10 +481,12 @@ def _supervisor_with_own_provider(provider, api_key, user_config):
         # Neither can be built from the one key the voicemail section has.
         ("aws_bedrock", secrets.token_hex(8), "aws_access_key"),
         ("google_vertex", secrets.token_hex(8), "project_id"),
+        ("azure", secrets.token_hex(8), "endpoint"),
+        ("speaches", secrets.token_hex(8), "base_url"),
     ],
-    ids=["openai", "google", "aws_bedrock", "google_vertex"],
+    ids=["openai", "google", "aws_bedrock", "google_vertex", "azure", "speaches"],
 )
-async def test_an_own_provider_without_its_credential_leaves_the_workflows_llm_classifying(
+async def test_an_own_provider_missing_a_setting_it_needs_leaves_the_workflows_llm_classifying(
     monkeypatch, pipeline_warnings, provider, api_key, missing
 ):
     # The platform's own credentials are there, and stay unused.
@@ -548,3 +553,169 @@ def test_any_other_failure_of_an_own_provider_still_stops_the_build(monkeypatch,
         _supervisor_with_own_provider("openai", secrets.token_hex(8), None)
     assert info.value is error
     workflow_factory.assert_not_called()
+
+
+def _openai_configuration():
+    return EffectiveAIModelConfiguration.model_validate(
+        {
+            "llm": {
+                "provider": "openai",
+                "model": "gpt-4.1",
+                "api_key": secrets.token_hex(8),
+            }
+        }
+    )
+
+
+def _sent(params, *names):
+    # NOT_GIVEN stays in the parameters and the client leaves it out.
+    return {n: params[n] for n in names if isinstance(params[n], (int, float))}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own_provider", [False, True])
+@pytest.mark.parametrize("section", ["_all", "openai"])
+@pytest.mark.parametrize(
+    "tuned",
+    [
+        {"max_tokens": 400},
+        {"max_completion_tokens": 400},
+        {"max_tokens": 400, "max_completion_tokens": 300},
+    ],
+    ids=["max_tokens", "max_completion_tokens", "both"],
+)
+async def test_the_classifier_sends_its_own_cap_and_no_tuned_one(
+    own_provider, section, tuned
+):
+    tuning = {
+        "llm": {section: {"settings": {"top_p": 0.5, **tuned}}},
+        "scope": {"voicemail": True},
+    }
+    voicemail = {"use_workflow_llm": not own_provider, "api_key": secrets.token_hex(8)}
+    llm = run_pipeline._create_classifier_llm(
+        voicemail,
+        user_config=_openai_configuration(),
+        correlation_id=None,
+        tuning=tuning,
+    )
+    reply = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="SCREENER"))]
+    )
+    create = AsyncMock(return_value=reply)
+    llm._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    service = answer_classification_service.AnswerClassificationService(llm)
+    await service.classify("An ambiguous machine answer")
+    assert _sent(
+        create.call_args.kwargs, "max_tokens", "max_completion_tokens", "top_p"
+    ) == {
+        "max_completion_tokens": answer_classification_service._MAX_TOKENS,
+        "top_p": 0.5,
+    }
+    assert tuning["llm"][section]["settings"] == {"top_p": 0.5, **tuned}
+
+
+_ZDR = {"provider": {"zdr": True}}
+
+
+def _classifier_request(workflow, detector, llm_tuning, scope):
+    """The request of a detector with a provider of its own, or its refusal."""
+    configured = workflow and {"api_key": secrets.token_hex(8), **workflow}
+    try:
+        llm = run_pipeline._create_classifier_llm(
+            {"use_workflow_llm": False, "api_key": secrets.token_hex(8), **detector},
+            user_config=EffectiveAIModelConfiguration.model_validate(
+                {"llm": configured}
+            ),
+            correlation_id=None,
+            tuning={"llm": llm_tuning, "scope": scope},
+        )
+    except HTTPException as refusal:
+        return refusal.detail
+    return chat_payload(llm)
+
+
+@pytest.mark.parametrize(
+    "provider,model,detector_model,llm_tuning",
+    [
+        ("openai", "gpt-4.1", "gpt-5-mini", {"openai": {"temperature": 0.4}}),
+        ("openai", "gpt-4.1", "gpt-5-mini", {"_all": {"temperature": 0.4}}),
+        ("openai", "gpt-4.1", "gpt-6-luna", {"openai": {"top_p": 0.5}}),
+        (
+            "openrouter",
+            "openai/gpt-4.1",
+            "openai/gpt-5-mini",
+            {"openrouter": {"temperature": 0.4, "max_tokens": 60, **_ZDR}},
+        ),
+    ],
+    ids=["temperature", "all", "tools", "openrouter"],
+)
+def test_a_detector_model_of_its_own_runs_whatever_the_conversation_is_tuned_with(
+    provider, model, detector_model, llm_tuning
+):
+    def request(scope):
+        return _classifier_request(
+            {"provider": provider, "model": model},
+            {"provider": provider, "model": detector_model},
+            {name: {"settings": settings} for name, settings in llm_tuning.items()},
+            scope,
+        )
+
+    # The provider's preferences are all that the flag adds to the request.
+    routing = {"extra_body": _ZDR} if provider == "openrouter" else {}
+    assert request({"voicemail": True}) == {**request({}), **routing}
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        {"provider": "openai", "model": "gpt-4.1"},
+        {"provider": "groq", "model": "llama-3.3-70b-versatile"},
+        None,
+    ],
+    ids=["same_model", "another_provider", "no_workflow_llm"],
+)
+def test_a_detector_takes_the_whole_tuning_that_was_not_written_for_another_model(
+    workflow,
+):
+    sent = _classifier_request(
+        workflow,
+        {"provider": "openai", "model": "gpt-4.1"},
+        {"openai": {"settings": {"temperature": 0.4, "top_p": 0.5}}},
+        {"voicemail": True},
+    )
+    assert (sent["temperature"], sent["top_p"]) == (0.4, 0.5)
+
+
+def test_a_detector_on_another_provider_takes_its_own_section_and_not_the_common_one():
+    def request(llm_tuning):
+        return _classifier_request(
+            {"provider": "groq", "model": "llama-3.3-70b-versatile"},
+            {"provider": "openai", "model": "gpt-5-mini"},
+            llm_tuning,
+            {"voicemail": True},
+        )
+
+    # Written for the conversation's model too, and this one refuses it.
+    common = {"_all": {"settings": {"temperature": 0.4}}}
+    own = {"openai": {"settings": {"seed": 7}, "options": {"verbosity": "low"}}}
+    assert request(common) == request({})
+    sent = request({**common, **own})
+    assert sent == request(own)
+    assert (sent["seed"], sent["verbosity"]) == (7, "low")
+
+
+@pytest.mark.parametrize("role", ["conversation", "extraction", "inference"])
+def test_the_tuned_cap_still_reaches_the_other_roles(role):
+    llm = create_llm_service(
+        _openai_configuration(),
+        tuning={
+            "llm": {"_all": {"settings": {"max_tokens": 400}}},
+            "scope": {"extraction": True, "inference": True, "voicemail": True},
+        },
+        role=role,
+    )
+    assert _sent(chat_payload(llm), "max_tokens", "max_completion_tokens") == {
+        "max_tokens": 400
+    }

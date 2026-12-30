@@ -922,18 +922,13 @@ class PipecatEngine:
         ]
         if not variables:
             return None
-        agent = self.active_agent
         return {
-            "workflow_id": agent.workflow_id,
-            "definition_id": agent.definition_id,
+            **self.active_agent.frozen_for_extraction(),
             "node_id": node.id,
             "variables": [v.model_dump(mode="json") for v in variables],
             "prompt": self._format_prompt(node.extraction_prompt),
             "cache_static_prompt": extraction_prompt_is_static(
                 node.extraction_prompt, node.extraction_variables
-            ),
-            "model_configuration_snapshot": deepcopy(
-                agent.model_configuration_snapshot
             ),
         }
 
@@ -991,11 +986,7 @@ class PipecatEngine:
                 "options": options,
                 "fallback": self._gathered_context[CALL_DISPOSITION_CONTEXT_KEY],
                 "mapping": dict(self._disposition_mapping),
-                "workflow_id": agent.workflow_id,
-                "definition_id": agent.definition_id,
-                "model_configuration_snapshot": deepcopy(
-                    agent.model_configuration_snapshot
-                ),
+                **agent.frozen_for_extraction(),
             },
         }
         self._final_extraction_metadata = {

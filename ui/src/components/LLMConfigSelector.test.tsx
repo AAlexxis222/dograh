@@ -32,9 +32,9 @@ async function offered(provider: string, storedProvider?: string) {
 }
 
 it("offers only the providers that an API key alone can build", async () => {
-    expect(await offered("openai")).toEqual(["openai", "speaches"]);
+    expect(await offered("openai")).toEqual(["openai"]);
 });
 
 it("also offers the stored provider, whichever is selected now", async () => {
-    expect(await offered("openai", "aws_bedrock")).toEqual(["openai", "speaches", "aws_bedrock"]);
+    expect(await offered("openai", "aws_bedrock")).toEqual(["openai", "aws_bedrock"]);
 });

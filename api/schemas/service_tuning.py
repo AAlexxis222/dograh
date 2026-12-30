@@ -35,6 +35,7 @@ class LLMScope(BaseModel):
     extraction: bool = False
     voicemail: bool = False
     filler: bool = False
+    qa: bool = False
 
 
 class ServiceTuning(BaseModel):

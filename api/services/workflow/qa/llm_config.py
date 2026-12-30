@@ -13,6 +13,7 @@ from api.services.pipecat.service_factory import (
     create_llm_service_from_provider,
     create_llm_service_with_model_override,
 )
+from api.services.pipecat.service_tuning import tuning_for_another_model
 from api.services.security.egress_guard import build_resolving_service_hosts
 from api.services.workflow.dto import QANodeData
 
@@ -76,6 +77,9 @@ async def create_qa_llm_service(
         qa_data.qa_model if qa_data.qa_model and qa_data.qa_model != "default" else None
     )
     model = model_override or user_configuration.llm.model
+    tuning = workflow_configurations.get("service_tuning")
+    if model != user_configuration.llm.model:
+        tuning = tuning_for_another_model(tuning)
 
     async def build_workflow_llm():
         return await build_resolving_service_hosts(
@@ -84,6 +88,8 @@ async def create_qa_llm_service(
             model_override,
             correlation_id=correlation_id,
             usage_context=QA_USAGE_CONTEXT,
+            tuning=tuning,
+            role="qa",
         )
 
     return await retry_unresolved_host(build_workflow_llm), model

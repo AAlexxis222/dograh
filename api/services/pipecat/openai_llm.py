@@ -11,6 +11,7 @@ Every refusal is a ``KnobRefusal`` (B0-28 shape); ``api.errors.knob_refusal``
 maps its code to the run-start status.
 """
 
+import re
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
@@ -22,6 +23,7 @@ from api.errors.knob_refusal import KnobRefusal, http_refusals
 from api.services.configuration.registry import ServiceProviders
 from api.services.pipecat import service_tuning_specs
 from api.services.pipecat.openai_efforts import (
+    chat_wire_effort,
     check_tools_by_chat,
     reasons,
     row_for,
@@ -51,6 +53,10 @@ OPENAI_CHAT_WIRES = frozenset(
         ServiceProviders.AZURE.value,
         ServiceProviders.DOGRAH.value,
     }
+)
+# Wires that serve OpenAI's own models through ``build_openai_llm``.
+OPENAI_BUILD_WIRES = frozenset(
+    {ServiceProviders.OPENAI.value, ServiceProviders.ATLASCLOUD.value}
 )
 _API_LABELS = {"chat_completions": "chat/completions", "responses": "the Responses API"}
 # Declared on ``OpenAILLMSettings`` but never read by the Responses service
@@ -149,6 +155,21 @@ def _refuse_temperature(model: str, api: str) -> None:
     )
 
 
+def output_cap_name(model: str, api: str) -> str:
+    """The setting that carries the output cap ``model`` takes over ``api``.
+
+    The o-series is not in the matrix, and it takes the cap only under the new name.
+    Its names count inside a longer one too: a fine-tune, a deployment or a variant.
+    """
+    if (
+        api == "responses"
+        or row_for(model).chat_cap_translated
+        or re.search(r"(^|[/:-])o[134]([-:]|$)", model)
+    ):
+        return "max_completion_tokens"
+    return "max_tokens"
+
+
 def _translate(
     plan: TuningPlan, model: str, api: str, effort: str | None
 ) -> TuningPlan:
@@ -167,10 +188,11 @@ def _translate(
     An explicitly tuned ``max_completion_tokens`` wins over a translated
     ``max_tokens``. Returns a copy; the plan is never mutated.
     """
+    cap_name = output_cap_name(model, api)
     if api == "responses":
         _reject_unread_on_responses(plan)
         _reject_top_p_on_responses(plan, model, effort)
-    elif not row_for(model).chat_cap_translated:
+    elif cap_name == "max_tokens":
         return plan
     if not {"temperature", "max_tokens"} & set(plan.settings):
         return plan
@@ -180,7 +202,7 @@ def _translate(
         name: value for name, value in plan.settings.items() if name != "max_tokens"
     }
     if "max_tokens" in plan.settings:
-        settings.setdefault("max_completion_tokens", plan.settings["max_tokens"])
+        settings.setdefault(cap_name, plan.settings["max_tokens"])
     return replace(plan, settings=settings)
 
 
@@ -208,7 +230,7 @@ def openai_chat_inputs(
     These wires declare no ``options`` and send no ``reasoning_effort``, so the
     model runs at the API's own default and that decides the temperature: with
     any effort but ``none`` it would start the run and fail every turn (§1.2)."""
-    effort = row_for(model).api_default
+    effort = chat_wire_effort(model)
     base = {"model": model, **_temperature_of(model, effort, temperature)}
     return _translate(plan, model, "chat_completions", effort), base
 

@@ -1,13 +1,17 @@
 """The LLM a visit extracts variables with: one it already has, or a client of its own.
-And the retry of the client builds that run after the call."""
+And, for the clients built outside a pipeline, the retry of the build and the close."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from typing import Any
 
+from loguru import logger
+from openai import AsyncOpenAI
+
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import ServiceProviders
+from api.services.pipecat.fallback_llm import FallbackLLMProcessor
 from api.services.pipecat.service_factory import create_llm_service
 from api.services.pipecat.service_tuning import llm_tuning_applies
 from api.services.security.egress_guard import (
@@ -47,6 +51,30 @@ async def retry_unresolved_host[T](build: Callable[[], Awaitable[T]]) -> T:
             _attempts_left.reset(token)
         await asyncio.sleep(delay)
     return await build()
+
+
+async def close_llm(llm: Any) -> None:
+    """Release a client built outside a pipeline, even when its cleanup fails."""
+    try:
+        async with asyncio.timeout(5):
+            await llm.cleanup()
+    except Exception as exc:  # noqa: BLE001 - cleanup must not discard extraction results
+        logger.warning("LLM client cleanup failed ({})", type(exc).__name__)
+    finally:
+        # Pipecat's OpenAI-compatible services own an SDK client but their
+        # processor cleanup does not close it. Fallbacks own several services.
+        processors = llm.processors if isinstance(llm, FallbackLLMProcessor) else [llm]
+        for processor in processors:
+            client = getattr(processor, "_client", None)
+            if isinstance(client, AsyncOpenAI):
+                try:
+                    async with asyncio.timeout(5):
+                        await client.close()
+                except Exception as exc:  # noqa: BLE001 - attempt each client's cleanup
+                    logger.warning(
+                        "LLM HTTP client cleanup failed ({})",
+                        type(exc).__name__,
+                    )
 
 
 async def resolve_extraction_llm(

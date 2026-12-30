@@ -331,6 +331,6 @@ async def prewarm_published_prompts(*, organization_id, workflow_id, definition)
         if llm:
             # Automatic policy can also encounter non-Google primaries or
             # fallback services, whose SDK clients need explicit cleanup.
-            from api.services.workflow.final_extraction import _close_llm
+            from api.services.pipecat.extraction_llm import close_llm
 
-            await _close_llm(llm)
+            await close_llm(llm)
