@@ -58,10 +58,12 @@ describe("voicemail and screening messages", () => {
     });
 
     it.each(["voicemail_message", "screening_message"])("takes a %s with nothing to play for none at all", (leaf) => {
-        const emptied = { text: "", ...NO_RECORDING };
-        for (const before of [undefined, {}, { text: "" }]) expect(sent(leaf, before, emptied)).toEqual([]);
-        for (const before of [{ text: "House" }, { recording_pk: 3 }, { recording_id: "rec-3" }]) {
-            expect(sent(leaf, before, emptied)).toEqual([emptied]);
+        // Blank text plays nothing either, as the server reads it.
+        for (const emptied of [{ text: "", ...NO_RECORDING }, { text: "  ", ...NO_RECORDING }]) {
+            for (const before of [undefined, {}, { text: "" }]) expect(sent(leaf, before, emptied)).toEqual([]);
+            for (const before of [{ text: "House" }, { recording_pk: 3 }, { recording_id: "rec-3" }]) {
+                expect(sent(leaf, before, emptied)).toEqual([emptied]);
+            }
         }
     });
 });
