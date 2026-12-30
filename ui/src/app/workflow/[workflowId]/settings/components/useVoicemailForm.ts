@@ -77,9 +77,9 @@ export function useVoicemailForm(configuration: WorkflowConfigurationState, buil
     // workflow's own. The whole block, never a leaf: it has one key and one
     // provider, and the server deletes a stored key whose provider changes.
     const [pendingRevert, setPendingRevert] = useState(false);
-    // The layers on screen when a save landed and could not be read back: what
-    // the workflow stores is no longer in them.
-    const [outdated, setOutdated] = useState<WorkflowConfigurationState>();
+    // A save landed and could not be read back: what the workflow stores is no
+    // longer on screen. Reading it changes the section's key, which re-mounts this.
+    const [outdated, setOutdated] = useState(false);
 
     const keepOwn = () => {
         setPendingRevert(false);
@@ -122,9 +122,9 @@ export function useVoicemailForm(configuration: WorkflowConfigurationState, buil
         pendingRevert,
         revert: () => setPendingRevert(true),
         /** Drops the way back; absent once the block it would put back is not the one stored. */
-        keepOwn: pendingRevert && outdated !== configuration ? keepOwn : undefined,
+        keepOwn: pendingRevert && !outdated ? keepOwn : undefined,
         saveFailed: (error: unknown) => {
-            if (error instanceof SavedNotReloadedError) setOutdated(configuration);
+            if (error instanceof SavedNotReloadedError) setOutdated(true);
         },
         patch,
     };
