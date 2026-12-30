@@ -12,6 +12,10 @@ import { readAnswerSupervisorSettings } from "../../components/AnswerSupervisorF
 
 export const VOICEMAIL_ROOT = "voicemail_detection";
 
+/** The classifier model shown and stored for a block that names none. */
+export const DEFAULT_CLASSIFIER_PROVIDER = "openai";
+export const DEFAULT_CLASSIFIER_MODEL = "gpt-4.1";
+
 // The form as the leaves it stores. While the workflow LLM is used the server
 // keeps the classifier model stored before, and the form says nothing about it.
 export const voicemailLeaves = (form: VoicemailDetectionConfiguration): Record<string, unknown> => ({
@@ -20,8 +24,8 @@ export const voicemailLeaves = (form: VoicemailDetectionConfiguration): Record<s
     use_workflow_llm: form.use_workflow_llm,
     system_prompt: form.system_prompt,
     ...(form.use_workflow_llm ? { provider: undefined, model: undefined, api_key: undefined } : {
-        provider: form.provider || "openai",
-        model: form.model || "gpt-4.1",
+        provider: form.provider || DEFAULT_CLASSIFIER_PROVIDER,
+        model: form.model || DEFAULT_CLASSIFIER_MODEL,
         api_key: form.api_key,
     }),
 });

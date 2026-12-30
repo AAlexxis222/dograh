@@ -8,7 +8,7 @@ import {
 } from "@/types/workflow-configurations";
 
 import { readAnswerSupervisorSettings } from "../../components/AnswerSupervisorFields";
-import { classifierPromptToStore, VOICEMAIL_ROOT, voicemailPatch } from "./voicemailLeaves";
+import { classifierPromptToStore, DEFAULT_CLASSIFIER_MODEL, DEFAULT_CLASSIFIER_PROVIDER, VOICEMAIL_ROOT, voicemailPatch } from "./voicemailLeaves";
 
 export const VOICEMAIL_PATH: LeafPath = [VOICEMAIL_ROOT];
 
@@ -18,28 +18,17 @@ const withDefaults = (block: Partial<VoicemailDetectionConfiguration> | undefine
     ...block,
 });
 
-/** The controls of the form, opened on one block; `show` puts them all on another. */
-function useVoicemailFields(opened: VoicemailDetectionConfiguration) {
-    const [enabled, setEnabled] = useState(opened.enabled);
-    const [useWorkflowLlm, setUseWorkflowLlm] = useState(opened.use_workflow_llm);
-    const [provider, setProvider] = useState(opened.provider || "openai");
-    const [model, setModel] = useState(opened.model || "gpt-4.1");
-    const [apiKey, setApiKey] = useState(opened.api_key || "");
-    const [answerSettings, setAnswerSettings] = useState(readAnswerSupervisorSettings(opened));
-    const show = (block: VoicemailDetectionConfiguration) => {
-        setEnabled(block.enabled);
-        setUseWorkflowLlm(block.use_workflow_llm);
-        setProvider(block.provider || "openai");
-        setModel(block.model || "gpt-4.1");
-        setApiKey(block.api_key || "");
-        setAnswerSettings(readAnswerSupervisorSettings(block));
-    };
-    return {
-        values: { enabled, useWorkflowLlm, provider, model, apiKey, answerSettings },
-        setters: { setEnabled, setUseWorkflowLlm, setProvider, setModel, setApiKey, setAnswerSettings },
-        show,
-    };
-}
+/** A block as the controls of the form hold it; the classifier instructions have their own hook. */
+const readFields = (block: VoicemailDetectionConfiguration) => ({
+    enabled: block.enabled,
+    useWorkflowLlm: block.use_workflow_llm,
+    provider: block.provider || DEFAULT_CLASSIFIER_PROVIDER,
+    model: block.model || DEFAULT_CLASSIFIER_MODEL,
+    apiKey: block.api_key || "",
+    answerSettings: readAnswerSupervisorSettings(block),
+});
+
+type VoicemailFields = ReturnType<typeof readFields>;
 
 /** The classifier instructions box: its text and what a save stores for it. */
 function useClassifierPrompt(savedPrompt: string | undefined, builtIn: string, inherited: string | undefined) {
@@ -76,7 +65,7 @@ export function useVoicemailForm(configuration: WorkflowConfigurationState, buil
     const voicemailDetection = configuration.effective.voicemail_detection;
     const organization = configuration.base.voicemail_detection;
     const stored = withDefaults(voicemailDetection);
-    const { values, setters, show } = useVoicemailFields(stored);
+    const [fields, setFields] = useState(() => readFields(stored));
     const { systemPrompt, nextPrompt, writePrompt, settlePrompt } = useClassifierPrompt(stored.system_prompt, builtInPrompt, organization?.system_prompt);
     // Set ⇒ the save drops the workflow's own voicemail block. The whole block,
     // never a leaf: without a provider in it the server puts the stored key back.
@@ -88,45 +77,50 @@ export function useVoicemailForm(configuration: WorkflowConfigurationState, buil
         const inherited = withDefaults(organization);
         setPendingRevert(true);
         setReverts((count) => count + 1);
-        show(inherited);
+        setFields(readFields(inherited));
         writePrompt(inherited.system_prompt || builtInPrompt);
     };
 
     // An edit cancels a pending revert. The block then stays stored with its own
     // key, so the box goes back to that one instead of the organization's.
-    const edit = <T,>(setter: (value: T) => void) => (value: T) => {
-        if (pendingRevert) setters.setApiKey(stored.api_key || "");
+    const cancelRevert = () => {
+        if (pendingRevert) setFields((current) => ({ ...current, apiKey: stored.api_key || "" }));
         setPendingRevert(false);
-        setter(value);
+    };
+    const edit = <K extends keyof VoicemailFields>(field: K) => (value: VoicemailFields[K]) => {
+        cancelRevert();
+        setFields((current) => ({ ...current, [field]: value }));
     };
 
-    const { enabled, useWorkflowLlm, provider, model, apiKey, answerSettings } = values;
     const patch: ConfigurationPatch = useMemo(() => {
         if (pendingRevert) return { set: [], unset: [VOICEMAIL_PATH] };
         const init = withDefaults(voicemailDetection);
         return voicemailPatch(init, {
-            ...answerSettings,
-            enabled,
-            use_workflow_llm: useWorkflowLlm,
-            provider,
-            model,
-            api_key: apiKey === (init.api_key || "") ? init.api_key : apiKey,
+            ...fields.answerSettings,
+            enabled: fields.enabled,
+            use_workflow_llm: fields.useWorkflowLlm,
+            provider: fields.provider,
+            model: fields.model,
+            api_key: fields.apiKey === (init.api_key || "") ? init.api_key : fields.apiKey,
             system_prompt: nextPrompt,
         }, configuration.own);
-    }, [pendingRevert, enabled, useWorkflowLlm, provider, model, apiKey, nextPrompt, answerSettings, voicemailDetection, configuration.own]);
+    }, [pendingRevert, fields, nextPrompt, voicemailDetection, configuration.own]);
 
     return {
-        ...values,
+        ...fields,
         systemPrompt,
         // The organization's provider is offered too: going back shows it.
-        storedProvider: provider === organization?.provider ? provider : stored.provider,
-        setEnabled: edit(setters.setEnabled),
-        setUseWorkflowLlm: edit(setters.setUseWorkflowLlm),
-        setProvider: edit(setters.setProvider),
-        setModel: edit(setters.setModel),
-        setApiKey: edit(setters.setApiKey),
-        setAnswerSettings: edit(setters.setAnswerSettings),
-        setSystemPrompt: edit(writePrompt),
+        storedProvider: fields.provider === organization?.provider ? fields.provider : stored.provider,
+        setEnabled: edit("enabled"),
+        setUseWorkflowLlm: edit("useWorkflowLlm"),
+        setProvider: edit("provider"),
+        setModel: edit("model"),
+        setApiKey: edit("apiKey"),
+        setAnswerSettings: edit("answerSettings"),
+        setSystemPrompt: (text: string) => {
+            cancelRevert();
+            writePrompt(text);
+        },
         settlePrompt,
         pendingRevert,
         reverts,
