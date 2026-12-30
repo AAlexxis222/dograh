@@ -22,9 +22,16 @@ from api.services.configuration.registry import (
     ServiceProviders,
     deepgram_tts_takes_speed,
 )
-from api.services.configuration.temperature import nearest_temperature
-from api.services.pipecat.openai_efforts import is_listed
-from api.services.pipecat.openai_llm import OPENAI_MODEL_WIRES
+from api.services.configuration.temperature import (
+    clamped_temperature,
+    nearest_temperature,
+)
+from api.services.pipecat.openai_efforts import (
+    is_listed,
+    row_for,
+    takes_temperature,
+)
+from api.services.pipecat.openai_llm import OPENAI_BUILD_WIRES, OPENAI_CHAT_WIRES
 from api.services.pipecat.service_tuning import (
     ALL,
     EMPTY_PLAN,
@@ -386,13 +393,24 @@ def llm_temperature_plan(
     """An LLM plan whose temperature is one the model takes.
 
     The configured temperature is held to the same policy, but refused; a tuned
-    one is moved to the nearest value, or dropped, with one warning. On the wires
-    that carry OpenAI's models the effort matrix rules on the models it lists.
+    one is moved to the nearest value, or dropped, with one warning. Where the
+    effort matrix refuses it on a wire that carries OpenAI's models, it is left in
+    the plan and the build refuses it by name.
     """
     value = plan.settings.get("temperature")
-    if value is None or (provider in OPENAI_MODEL_WIRES and is_listed(model)):
+    if value is None:
         return plan
-    taken = nearest_temperature(provider, model, value, base_url=base_url)
+    nearest = nearest_temperature
+    if is_listed(model):
+        if provider in OPENAI_CHAT_WIRES and not takes_temperature(
+            model, row_for(model).api_default
+        ):
+            return plan
+        if provider in OPENAI_BUILD_WIRES:
+            # Their policy leaves the configured one out of models that take a
+            # tuned one, so it says how high this one goes, not whether it goes.
+            nearest = clamped_temperature
+    taken = nearest(provider, model, value, base_url=base_url)
     if taken == value:
         return plan
     own = tuning_section(tuning, "llm", provider).get("settings") or {}

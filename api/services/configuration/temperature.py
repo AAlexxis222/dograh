@@ -203,15 +203,23 @@ def nearest_temperature(
 ) -> float | None:
     """The closest temperature the model takes, None when it takes none.
 
-    For a value that must not end a run: it never raises, and a stored value
-    that is not a number is left as it is.
+    For a value that must not end a run: it never raises.
     """
-    policy = _policy_for(provider, model, base_url)
-    if policy.get("supported") is False:
+    if _policy_for(provider, model, base_url).get("supported") is False:
         return None
+    return clamped_temperature(provider, model, value, base_url=base_url)
+
+
+def clamped_temperature(
+    provider: str, model: str, value: float, *, base_url: str | None = None
+) -> float:
+    """``value`` within the provider's limits, for a model known to take one.
+
+    A stored value that is not a number is left as it is.
+    """
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return value
-    maximum = policy.get("maximum")
+    maximum = _policy_for(provider, model, base_url).get("maximum")
     floored = max(0.0, value)
     return floored if maximum is None else min(floored, maximum)
 
