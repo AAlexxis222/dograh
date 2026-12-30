@@ -11,15 +11,18 @@ from pipecat.turns.user_mute import (
 )
 
 from api.errors.knob_refusal import KnobRefusal
+from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import REGISTRY, ServiceType
 from api.services.pipecat import run_pipeline
 from api.services.pipecat.event_handlers import register_event_handlers
 from api.services.pipecat.pre_call_fetch import PreCallFetchResult
 from api.services.pipecat.run_pipeline import _create_user_mute_strategies
+from api.services.pipecat.service_factory import create_llm_service
 from api.services.pipecat.termination_funnel_processor import TerminationFunnelProcessor
 from api.services.security.egress_guard import ServiceHostUnresolved
 from api.services.workflow import answer_classification_service
 from api.services.workflow.pipecat_engine import PipecatEngine
+from api.tests.service_tuning._transport import chat_payload
 
 
 @pytest.mark.parametrize(
@@ -550,3 +553,79 @@ def test_any_other_failure_of_an_own_provider_still_stops_the_build(monkeypatch,
         _supervisor_with_own_provider("openai", secrets.token_hex(8), None)
     assert info.value is error
     workflow_factory.assert_not_called()
+
+
+def _openai_configuration():
+    return EffectiveAIModelConfiguration.model_validate(
+        {
+            "llm": {
+                "provider": "openai",
+                "model": "gpt-4.1",
+                "api_key": secrets.token_hex(8),
+            }
+        }
+    )
+
+
+def _sent(params, *names):
+    # NOT_GIVEN stays in the parameters and the client leaves it out.
+    return {n: params[n] for n in names if isinstance(params[n], (int, float))}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own_provider", [False, True])
+@pytest.mark.parametrize("section", ["_all", "openai"])
+@pytest.mark.parametrize(
+    "tuned",
+    [
+        {"max_tokens": 400},
+        {"max_completion_tokens": 400},
+        {"max_tokens": 400, "max_completion_tokens": 300},
+    ],
+    ids=["max_tokens", "max_completion_tokens", "both"],
+)
+async def test_the_classifier_sends_its_own_cap_and_no_tuned_one(
+    own_provider, section, tuned
+):
+    tuning = {
+        "llm": {section: {"settings": {"top_p": 0.5, **tuned}}},
+        "scope": {"voicemail": True},
+    }
+    voicemail = {"use_workflow_llm": not own_provider, "api_key": secrets.token_hex(8)}
+    llm = run_pipeline._create_classifier_llm(
+        voicemail,
+        user_config=_openai_configuration(),
+        correlation_id=None,
+        tuning=tuning,
+    )
+    reply = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="SCREENER"))]
+    )
+    create = AsyncMock(return_value=reply)
+    llm._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    service = answer_classification_service.AnswerClassificationService(llm)
+    await service.classify("An ambiguous machine answer")
+    assert _sent(
+        create.call_args.kwargs, "max_tokens", "max_completion_tokens", "top_p"
+    ) == {
+        "max_completion_tokens": answer_classification_service._MAX_TOKENS,
+        "top_p": 0.5,
+    }
+    assert tuning["llm"][section]["settings"] == {"top_p": 0.5, **tuned}
+
+
+@pytest.mark.parametrize("role", ["conversation", "extraction", "inference"])
+def test_the_tuned_cap_still_reaches_the_other_roles(role):
+    llm = create_llm_service(
+        _openai_configuration(),
+        tuning={
+            "llm": {"_all": {"settings": {"max_tokens": 400}}},
+            "scope": {"extraction": True, "inference": True, "voicemail": True},
+        },
+        role=role,
+    )
+    assert _sent(chat_payload(llm), "max_tokens", "max_completion_tokens") == {
+        "max_tokens": 400
+    }
