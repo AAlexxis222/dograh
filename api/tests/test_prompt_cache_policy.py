@@ -185,7 +185,10 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
         prompt_replay.db_client, "has_active_recordings", AsyncMock(return_value=False)
     )
     effective = SimpleNamespace(
-        is_realtime=False, model_copy=Mock(return_value=object())
+        is_realtime=False,
+        model_copy=Mock(
+            return_value=SimpleNamespace(llm=SimpleNamespace(provider="openai"))
+        ),
     )
     monkeypatch.setattr(
         prompt_replay,
@@ -267,7 +270,10 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
     )
     samples = 3 if failure_stage == "composition" else 4
     judge = [] if failure_stage else [(None, None)]
-    assert builds == [("conversation", tuning)] * samples + judge
+    capped = {
+        "llm": {**tuning["llm"], "openai": {"settings": {"max_tokens": 2048}}},
+    }
+    assert builds == [("conversation", capped)] * samples + judge
     assert result["valid_turns"] == (0 if failure_stage else 1)
     assert result["failed_turns"] == (1 if failure_stage else 0)
     assert sum(service.prewarm_prompt_cache.called for service in services) == 2

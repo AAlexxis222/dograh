@@ -39,6 +39,7 @@ from api.services.gen_ai.json_parser import parse_llm_json
 from api.services.pipecat.extraction_llm import close_llm
 from api.services.pipecat.pipeline_worker import DograhPipelineWorker
 from api.services.pipecat.service_factory import create_llm_service
+from api.services.pipecat.service_tuning import OUTPUT_CAPS, tuning_for
 from api.services.pipecat.usage_metrics import gross_prompt_tokens
 from api.services.pipecat.worker_runner import run_pipeline_worker
 from api.services.security.egress_guard import build_resolving_service_hosts
@@ -56,13 +57,26 @@ from api.services.workflow.prompt_variables import (
 from api.services.workflow.workflow_graph import WorkflowGraph
 from api.utils.template_renderer import render_template, template_clock
 
+REPLAY_OUTPUT_CAP = 2048
 
-def _sample_settings(llm, system_instruction: str) -> LLMSettings:
-    settings = LLMSettings(system_instruction=system_instruction)
-    # A tuned max_completion_tokens is already the cap: a request takes one.
-    if not isinstance(getattr(llm._settings, "max_completion_tokens", None), int):
-        settings.max_tokens = 2048
-    return settings
+
+def _with_output_cap(tuning: dict | None, provider: str) -> dict:
+    """The definition's tuning, with the replay's cap where it sets none.
+
+    The cap travels in the document, not in the built service, because the
+    factory sends it under the name each model and API takes.
+    """
+    tuned = tuning_for(tuning, "llm", provider).settings
+    if any(tuned.get(name) is not None for name in OUTPUT_CAPS):
+        return tuning
+    llm = (tuning or {}).get("llm") or {}
+    own = llm.get(provider) or {}
+    # A cap tuned to null is no cap, and would win over this one.
+    kept = {
+        k: v for k, v in (own.get("settings") or {}).items() if k not in OUTPUT_CAPS
+    }
+    capped = {**own, "settings": {**kept, "max_tokens": REPLAY_OUTPUT_CAP}}
+    return {**(tuning or {}), "llm": {**llm, provider: capped}}
 
 
 def _timestamp(value, fallback):
@@ -372,6 +386,7 @@ async def compare_recent_prompts(
         :max_turns
     ]
     replay_config, tuning = await _replay_models(organization_id, definition)
+    sample_tuning = _with_output_cap(tuning, replay_config.llm.provider)
     has_recordings = await db_client.has_active_recordings(organization_id)
     functions = {
         node_id: await preview_node_functions(graph.nodes[node_id], organization_id)
@@ -408,10 +423,10 @@ async def compare_recent_prompts(
                     create_llm_service,
                     replay_config,
                     spoken_output=False,
-                    tuning=tuning,
+                    tuning=sample_tuning,
                     role="conversation",
                 )
-                await llm._update_settings(_sample_settings(llm, prompt.text))
+                await llm._update_settings(LLMSettings(system_instruction=prompt.text))
                 tools = ToolsSchema(standard_tools=functions[node.id])
                 if mode == "call_context" and hasattr(llm, "configure_prompt_cache"):
                     llm.configure_prompt_cache(
@@ -590,6 +605,6 @@ async def compare_recent_prompts(
             "Optimized samples use the same automatic cache policy as live calls. Provider cache storage charges may apply.",
             "History is reconstructed from recorded events using the selected definition and current tools. Historical extracted-variable snapshots are unavailable; final call outcomes are excluded. Older logs without LLM timing or tool-group metadata use approximate tool-batch request boundaries.",
             "Action agreement compares tool selection versus speech. Semantic scores use the configured model to judge spoken pairs; inspect paired replies and arguments before enabling.",
-            "Each turn runs twice per layout with a 2,048-token output cap, followed by up to three judge requests. Tools are observed and never executed.",
+            f"Each turn runs twice per layout with a {REPLAY_OUTPUT_CAP:,}-token output cap (a cap tuned in the workflow takes its place), followed by up to three judge requests. Tools are observed and never executed.",
         ],
     }
