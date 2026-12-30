@@ -41,7 +41,6 @@ import {
     type CallDispositionOption,
     coerceTurnStartStrategy,
     DEFAULT_TURN_START_MIN_WORDS,
-    DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION,
     type ExternalPBXFieldMapping,
     TURN_START_STRATEGY_OPTIONS,
     type TurnStartStrategy,
@@ -50,7 +49,7 @@ import {
     type WorkflowConfigurationState,
 } from "@/types/workflow-configurations";
 
-import { AnswerSupervisorFields, isVoicemailMessageMissing, readAnswerSupervisorSettings } from "../components/AnswerSupervisorFields";
+import { AnswerSupervisorFields, isVoicemailMessageMissing } from "../components/AnswerSupervisorFields";
 import { EmbedDialog } from "../components/EmbedDialog";
 import type { useWorkflowState } from "../hooks/useWorkflowState";
 import { LabelWithBadge, SwitchWithBadge } from "./components/BadgedControls";
@@ -65,7 +64,8 @@ import { EmptyNameError, formatCallDispositionsBase, GENERAL_LEAVES, generalPatc
 import { InheritedBadge } from "./components/InheritedBadge";
 import { PromptCachingSection } from "./components/PromptCachingSection";
 import { useGeneralRevert } from "./components/useGeneralRevert";
-import { classifierPromptToStore, VOICEMAIL_ROOT, voicemailPatch } from "./components/voicemailLeaves";
+import { useVoicemailForm, VOICEMAIL_PATH } from "./components/useVoicemailForm";
+import { VOICEMAIL_ROOT } from "./components/voicemailLeaves";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1213,8 +1213,6 @@ export function ConfiguredDictionarySection({
 // Section: Voicemail & Screening
 // ---------------------------------------------------------------------------
 
-const VOICEMAIL_PATH: LeafPath = [VOICEMAIL_ROOT];
-
 // The organization block is a whole object: the badge only says whether it is on.
 const formatVoicemailBase = (value: unknown) =>
     (value as VoicemailDetectionConfiguration).enabled ? "enabled" : "disabled";
@@ -1228,82 +1226,12 @@ function VoicemailSection({
     defaultAnswerClassifierPrompt: string;
     onSave: (patch: ConfigurationPatch, workflowName?: string) => Promise<void>;
 }) {
-    const voicemailDetection = configuration.effective.voicemail_detection;
-    const getConfig = (): VoicemailDetectionConfiguration => ({
-        ...DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION,
-        ...voicemailDetection,
-    });
-
-    const [enabled, setEnabled] = useState(getConfig().enabled);
-    const [useWorkflowLlm, setUseWorkflowLlm] = useState(getConfig().use_workflow_llm);
-    const [provider, setProvider] = useState(getConfig().provider || "openai");
-    const [model, setModel] = useState(getConfig().model || "gpt-4.1");
-    const [apiKey, setApiKey] = useState(getConfig().api_key || "");
-    const savedPrompt = getConfig().system_prompt;
-    const [systemPrompt, setSystemPrompt] = useState(savedPrompt || "");
-    const [promptEdited, setPromptEdited] = useState(false);
-
-    // The defaults endpoint resolves after first paint. A workflow that saved its
-    // own instructions keeps showing those; one that never did starts from the
-    // built-in text so it can be edited rather than written from scratch.
-    useEffect(() => {
-        if (promptEdited) return;
-        setSystemPrompt(savedPrompt || defaultAnswerClassifierPrompt);
-    }, [defaultAnswerClassifierPrompt, promptEdited, savedPrompt]);
-    const [answerSettings, setAnswerSettings] = useState(readAnswerSupervisorSettings(getConfig()));
+    const {
+        enabled, setEnabled, useWorkflowLlm, setUseWorkflowLlm, provider, setProvider, storedProvider,
+        model, setModel, apiKey, setApiKey, systemPrompt, setSystemPrompt, settlePrompt,
+        answerSettings, setAnswerSettings, pendingRevert, reverts, revert, patch,
+    } = useVoicemailForm(configuration, defaultAnswerClassifierPrompt);
     const [isSaving, setIsSaving] = useState(false);
-    // Set ⇒ the save drops the workflow's own voicemail block. The whole block,
-    // never a leaf: without a provider in it the server puts the stored key back.
-    const [pendingRevert, setPendingRevert] = useState(false);
-    // Re-mounts the answer fields, which keep their own text or recording choice.
-    const [reverts, setReverts] = useState(0);
-
-    const handleRevert = () => {
-        const inherited: VoicemailDetectionConfiguration = {
-            ...DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION,
-            ...configuration.base.voicemail_detection,
-        };
-        setPendingRevert(true);
-        setReverts((count) => count + 1);
-        setEnabled(inherited.enabled);
-        setUseWorkflowLlm(inherited.use_workflow_llm);
-        setProvider(inherited.provider || "openai");
-        setModel(inherited.model || "gpt-4.1");
-        setApiKey(inherited.api_key || "");
-        // Marked as edited so the built-in text does not replace the organization's.
-        setPromptEdited(true);
-        setSystemPrompt(inherited.system_prompt || defaultAnswerClassifierPrompt);
-        setAnswerSettings(readAnswerSupervisorSettings(inherited));
-    };
-
-    // An edit cancels a pending revert. The block then stays stored with its own
-    // key, so the box goes back to that one instead of the organization's.
-    const edit = <T,>(setter: (value: T) => void) => (value: T) => {
-        if (pendingRevert) setApiKey(getConfig().api_key || "");
-        setPendingRevert(false);
-        setter(value);
-    };
-
-    const nextPrompt = promptEdited
-        ? classifierPromptToStore(systemPrompt, defaultAnswerClassifierPrompt, configuration.base.voicemail_detection?.system_prompt)
-        : savedPrompt;
-
-    const patch = useMemo(() => {
-        if (pendingRevert) return { set: [], unset: [VOICEMAIL_PATH] };
-        const init: VoicemailDetectionConfiguration = {
-            ...DEFAULT_VOICEMAIL_DETECTION_CONFIGURATION,
-            ...voicemailDetection,
-        };
-        return voicemailPatch(init, {
-            ...answerSettings,
-            enabled,
-            use_workflow_llm: useWorkflowLlm,
-            provider,
-            model,
-            api_key: apiKey === (init.api_key || "") ? init.api_key : apiKey,
-            system_prompt: nextPrompt,
-        }, configuration.own);
-    }, [pendingRevert, enabled, useWorkflowLlm, provider, model, apiKey, nextPrompt, answerSettings, voicemailDetection, configuration.own]);
     const isDirty = !isPatchEmpty(patch);
 
     useUnsavedChanges("voicemail", isDirty);
@@ -1312,8 +1240,7 @@ function VoicemailSection({
         setIsSaving(true);
         try {
             await onSave(patch);
-            setSystemPrompt(nextPrompt || defaultAnswerClassifierPrompt);
-            setPromptEdited(false);
+            settlePrompt();
             toast.success(`Voicemail settings saved. ${PUBLISH_WORKFLOW_REMINDER}`);
         } catch (error) {
             console.error("Failed to save voicemail settings:", error);
@@ -1335,7 +1262,7 @@ function VoicemailSection({
                         path={VOICEMAIL_PATH}
                         configuration={configuration}
                         reverted={pendingRevert ? new Set([leafKey(VOICEMAIL_PATH)]) : undefined}
-                        onRevert={handleRevert}
+                        onRevert={revert}
                         formatBase={formatVoicemailBase}
                     />
                 </CardTitle>
@@ -1348,13 +1275,13 @@ function VoicemailSection({
             </CardHeader>
             <CardContent inert={isSaving} className="space-y-4">
                 <div className="flex items-center space-x-2 rounded-md border bg-muted/20 p-2">
-                    <Switch id="voicemail-enabled" checked={enabled} onCheckedChange={edit(setEnabled)} />
+                    <Switch id="voicemail-enabled" checked={enabled} onCheckedChange={setEnabled} />
                     <Label htmlFor="voicemail-enabled">Enable voicemail and screening handling</Label>
                 </div>
 
                 {enabled && (
                     <>
-                        <AnswerSupervisorFields key={reverts} value={answerSettings} onChange={edit(setAnswerSettings)} />
+                        <AnswerSupervisorFields key={reverts} value={answerSettings} onChange={setAnswerSettings} />
                         <details className="rounded-md border p-3">
                             <summary className="cursor-pointer text-sm font-medium">Classification model</summary>
                             <div className="mt-3 space-y-3">
@@ -1362,7 +1289,7 @@ function VoicemailSection({
                                     <Switch
                                         id="voicemail-use-workflow-llm"
                                         checked={useWorkflowLlm}
-                                        onCheckedChange={edit(setUseWorkflowLlm)}
+                                        onCheckedChange={setUseWorkflowLlm}
                                     />
                                     <Label htmlFor="voicemail-use-workflow-llm">Use Workflow LLM</Label>
                                     <Label className="ml-2 text-xs text-muted-foreground">
@@ -1373,13 +1300,12 @@ function VoicemailSection({
                                 {!useWorkflowLlm && (
                                     <LLMConfigSelector
                                         provider={provider}
-                                        // The organization's provider is offered too: going back shows it.
-                                        storedProvider={provider === configuration.base.voicemail_detection?.provider ? provider : getConfig().provider}
-                                        onProviderChange={edit(setProvider)}
+                                        storedProvider={storedProvider}
+                                        onProviderChange={setProvider}
                                         model={model}
-                                        onModelChange={edit(setModel)}
+                                        onModelChange={setModel}
                                         apiKey={apiKey}
-                                        onApiKeyChange={edit(setApiKey)}
+                                        onApiKeyChange={setApiKey}
                                     />
                                 )}
 
@@ -1392,10 +1318,7 @@ function VoicemailSection({
                                         maxLength={8000}
                                         value={systemPrompt}
                                         placeholder="Leave blank to use the built-in instructions."
-                                        onChange={e => {
-                                            setPromptEdited(true);
-                                            edit(setSystemPrompt)(e.target.value);
-                                        }}
+                                        onChange={e => setSystemPrompt(e.target.value)}
                                     />
                                     <p className="text-xs text-muted-foreground">
                                         These instructions decide whether the answering party is a person, a
