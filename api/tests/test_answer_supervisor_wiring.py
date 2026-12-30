@@ -616,6 +616,78 @@ async def test_the_classifier_sends_its_own_cap_and_no_tuned_one(
     assert tuning["llm"][section]["settings"] == {"top_p": 0.5, **tuned}
 
 
+_ZDR = {"provider": {"zdr": True}}
+
+
+def _classifier_request(workflow, detector, llm_tuning, scope):
+    """The request of a detector with a provider of its own, or its refusal."""
+    configured = workflow and {"api_key": secrets.token_hex(8), **workflow}
+    try:
+        llm = run_pipeline._create_classifier_llm(
+            {"use_workflow_llm": False, "api_key": secrets.token_hex(8), **detector},
+            user_config=EffectiveAIModelConfiguration.model_validate(
+                {"llm": configured}
+            ),
+            correlation_id=None,
+            tuning={"llm": llm_tuning, "scope": scope},
+        )
+    except HTTPException as refusal:
+        return refusal.detail
+    return chat_payload(llm)
+
+
+@pytest.mark.parametrize(
+    "provider,model,detector_model,llm_tuning",
+    [
+        ("openai", "gpt-4.1", "gpt-5-mini", {"openai": {"temperature": 0.4}}),
+        ("openai", "gpt-4.1", "gpt-5-mini", {"_all": {"temperature": 0.4}}),
+        ("openai", "gpt-4.1", "gpt-6-luna", {"openai": {"top_p": 0.5}}),
+        (
+            "openrouter",
+            "openai/gpt-4.1",
+            "openai/gpt-5-mini",
+            {"openrouter": {"temperature": 0.4, "max_tokens": 60, **_ZDR}},
+        ),
+    ],
+    ids=["temperature", "all", "tools", "openrouter"],
+)
+def test_a_detector_model_of_its_own_runs_whatever_the_conversation_is_tuned_with(
+    provider, model, detector_model, llm_tuning
+):
+    def request(scope):
+        return _classifier_request(
+            {"provider": provider, "model": model},
+            {"provider": provider, "model": detector_model},
+            {name: {"settings": settings} for name, settings in llm_tuning.items()},
+            scope,
+        )
+
+    # The provider's preferences are all that the flag adds to the request.
+    routing = {"extra_body": _ZDR} if provider == "openrouter" else {}
+    assert request({"voicemail": True}) == {**request({}), **routing}
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        {"provider": "openai", "model": "gpt-4.1"},
+        {"provider": "groq", "model": "llama-3.3-70b-versatile"},
+        None,
+    ],
+    ids=["same_model", "another_provider", "no_workflow_llm"],
+)
+def test_a_detector_takes_the_whole_tuning_that_was_not_written_for_another_model(
+    workflow,
+):
+    sent = _classifier_request(
+        workflow,
+        {"provider": "openai", "model": "gpt-4.1"},
+        {"openai": {"settings": {"temperature": 0.4, "top_p": 0.5}}},
+        {"voicemail": True},
+    )
+    assert (sent["temperature"], sent["top_p"]) == (0.4, 0.5)
+
+
 @pytest.mark.parametrize("role", ["conversation", "extraction", "inference"])
 def test_the_tuned_cap_still_reaches_the_other_roles(role):
     llm = create_llm_service(
