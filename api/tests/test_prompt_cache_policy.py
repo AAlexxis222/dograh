@@ -186,13 +186,9 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
         prompt_replay.db_client, "has_active_recordings", AsyncMock(return_value=False)
     )
     effective = SimpleNamespace(
-        is_realtime=False,
-        model_copy=Mock(
-            return_value=SimpleNamespace(
-                llm=SimpleNamespace(provider="openai", model="gpt-4.1")
-            )
-        ),
+        is_realtime=False, llm=SimpleNamespace(provider="openai", model="gpt-4.1")
     )
+    effective.model_copy = Mock(return_value=effective)
     monkeypatch.setattr(
         prompt_replay,
         "resolve_model_configuration",
