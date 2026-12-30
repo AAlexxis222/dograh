@@ -2,7 +2,15 @@
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { getAtPath, hasPath, leafKey, type LeafPath, type SparseDocument } from "@/lib/workflowConfigurationLeaves";
+import {
+    applyConfigurationPatch,
+    type ConfigurationPatch,
+    getAtPath,
+    hasPath,
+    leafKey,
+    type LeafPath,
+    type SparseDocument,
+} from "@/lib/workflowConfigurationLeaves";
 
 export interface InheritedBadgeProps {
     path: LeafPath;
@@ -10,11 +18,11 @@ export interface InheritedBadgeProps {
     // sparse-document shape both of them satisfy: this component only reads the
     // leaf at `path`, so it needs neither materialised type.
     configuration: { own: SparseDocument; base: SparseDocument };
-    /** Leaves of the section with an unsaved revert pending. */
-    reverted?: ReadonlySet<string>;
+    /** What a save of the section would send now. */
+    patch: ConfigurationPatch;
     /** Omitted ⇒ the leaf cannot be inherited ⇒ nothing renders. */
     onRevert?: (path: LeafPath) => void;
-    /** Offers, while a revert is pending, to drop it. */
+    /** Drops the pending revert; given only while there is one. */
     onKeep?: () => void;
     formatBase?: (value: unknown) => string;
 }
@@ -47,46 +55,46 @@ function BadgeWithAction({ badge, onClick, children }: { badge: React.ReactNode;
     );
 }
 
+/** Whether the patch writes the setting at `path` or, when that is a block, one inside it. */
+const touches = (patch: ConfigurationPatch, path: LeafPath): boolean =>
+    [...patch.set.map((item) => item.path), ...patch.unset]
+        .some((edited) => leafKey(edited.slice(0, path.length)) === leafKey(path));
+
 /**
- * Says whether a setting comes from the organization or from this workflow, and
- * offers the way back to the organization value. Provenance is "own has that
- * path" (see workflowConfigurationLeaves), not "equals the base": a workflow may
- * deliberately store the same value the organization has.
+ * Says whether a setting comes, once saved, from the organization or from this
+ * workflow, and offers the way back to the organization value. Provenance is "own
+ * has that path" (see workflowConfigurationLeaves), not "equals the base": a
+ * workflow may deliberately store the same value the organization has.
  */
 export function InheritedBadge({
     path,
     configuration,
-    reverted,
+    patch,
     onRevert,
     onKeep,
     formatBase = formatBaseValue,
 }: InheritedBadgeProps) {
     if (!onRevert) return null;
 
-    const pending = reverted?.has(leafKey(path)) ?? false;
-    if (pending || !hasPath(configuration.own, path)) {
-        const badge = (
-            <Badge variant="outline" className="font-normal text-muted-foreground">
-                {pending ? "Inherited · unsaved" : "Inherited"}
-            </Badge>
-        );
-        if (!pending || !onKeep) return badge;
+    const unsaved = touches(patch, path) ? " · unsaved" : "";
+    if (!hasPath(applyConfigurationPatch(configuration.own, patch), path)) {
+        const badge = <Badge variant="outline" className="font-normal text-muted-foreground">Inherited{unsaved}</Badge>;
+        if (!onKeep) return badge;
         return <BadgeWithAction badge={badge} onClick={onKeep}>Keep this workflow&apos;s settings</BadgeWithAction>;
     }
 
     const base = getAtPath(configuration.base, path);
     const baseLabel = base === undefined ? "" : ` (${formatBase(base)})`;
-    return (
-        <BadgeWithAction onClick={() => onRevert(path)} badge={
-            <Badge
-                variant="secondary"
-                className="font-normal"
-                title={`Set on this workflow; the organization default is ${base === undefined ? "unset" : formatBase(base)}.`}
-            >
-                Custom
-            </Badge>
-        }>
-            Use organization default{baseLabel}
-        </BadgeWithAction>
+    const badge = (
+        <Badge
+            variant="secondary"
+            className="font-normal"
+            title={`Set on this workflow; the organization default is ${base === undefined ? "unset" : formatBase(base)}.`}
+        >
+            Custom{unsaved}
+        </Badge>
     );
+    // Nothing stored yet ⇒ nothing to go back from.
+    if (!hasPath(configuration.own, path)) return badge;
+    return <BadgeWithAction badge={badge} onClick={() => onRevert(path)}>Use organization default{baseLabel}</BadgeWithAction>;
 }

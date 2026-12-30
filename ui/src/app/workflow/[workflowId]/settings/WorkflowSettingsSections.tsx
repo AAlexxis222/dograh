@@ -32,7 +32,6 @@ import { cn } from "@/lib/utils";
 import {
     type ConfigurationPatch,
     isPatchEmpty,
-    leafKey,
     type LeafPath,
     sectionKey,
 } from "@/lib/workflowConfigurationLeaves";
@@ -302,7 +301,7 @@ function GeneralSection({
     const [externalPbxLeadHeaders, setExternalPbxLeadHeaders] = useState<string[]>(
         effective.external_pbx_lead_headers,
     );
-    const { reverted, edit, badge, revertAudio, isAudioReverted, beginAudioUpload } = useGeneralRevert(configuration, {
+    const { reverted, edit, badgeOf, revertAudio, isAudioReverted, beginAudioUpload } = useGeneralRevert(configuration, {
         setAmbientNoiseConfig, setMaxCallDuration, setMaxUserIdleTimeout, setUserTurnStopTimeout,
         setSmartTurnStopSecs, setTurnStartStrategy, setTurnStartMinWords, setTurnStopStrategy,
         setContextCompactionEnabled, setTtsCacheEnabled, setCallDispositionRows, setIncludeTranscriptEndTimestamps,
@@ -356,6 +355,7 @@ function GeneralSection({
         externalPbxFieldMappings,
         externalPbxLeadHeaders: externalPbxLeadHeaders.map((field) => field.trim()),
     }, reverted);
+    const badge = badgeOf(patch);
     const isDirty = hasGeneralEdits(patch, editedName);
 
     useUnsavedChanges("general", isDirty);
@@ -1089,7 +1089,10 @@ function DictionarySection({ configuration, onSave, onRevert }: DictionarySectio
     const [pendingRevert, setPendingRevert] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
 
-    const isDirty = pendingRevert || dictionaryValue !== dictionary;
+    const patch: ConfigurationPatch = pendingRevert
+        ? { set: [], unset: [DICTIONARY_LEAF] }
+        : { set: dictionaryValue === dictionary ? [] : [{ path: DICTIONARY_LEAF, value: dictionaryValue }], unset: [] };
+    const isDirty = !isPatchEmpty(patch);
 
     useUnsavedChanges("dictionary", isDirty);
 
@@ -1101,7 +1104,7 @@ function DictionarySection({ configuration, onSave, onRevert }: DictionarySectio
     const handleSave = async () => {
         setIsSaving(true);
         try {
-            await (pendingRevert ? onRevert({ set: [], unset: [DICTIONARY_LEAF] }) : onSave(dictionaryValue));
+            await (pendingRevert ? onRevert(patch) : onSave(dictionaryValue));
             toast.success(`Dictionary saved. ${PUBLISH_WORKFLOW_REMINDER}`);
         } catch (error) {
             console.error("Failed to save dictionary:", error);
@@ -1118,7 +1121,7 @@ function DictionarySection({ configuration, onSave, onRevert }: DictionarySectio
                     <InheritedBadge
                         path={DICTIONARY_LEAF}
                         configuration={configuration}
-                        reverted={pendingRevert ? new Set([leafKey(DICTIONARY_LEAF)]) : undefined}
+                        patch={patch}
                         onRevert={handleRevert}
                     />
                 }>
@@ -1207,9 +1210,9 @@ function VoicemailSection({
                     <InheritedBadge
                         path={VOICEMAIL_PATH}
                         configuration={configuration}
-                        reverted={pendingRevert ? new Set([leafKey(VOICEMAIL_PATH)]) : undefined}
+                        patch={patch}
                         onRevert={revert}
-                        onKeep={keepOwn}
+                        onKeep={pendingRevert ? keepOwn : undefined}
                         formatBase={formatVoicemailBase}
                     />
                 }>

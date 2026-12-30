@@ -1,6 +1,6 @@
 import { type Dispatch, type SetStateAction, useRef, useState } from "react";
 
-import { hasPath, leafKey, type LeafPath } from "@/lib/workflowConfigurationLeaves";
+import { type ConfigurationPatch, hasPath, leafKey, type LeafPath } from "@/lib/workflowConfigurationLeaves";
 import {
     type AmbientNoiseConfiguration,
     coerceTurnStartStrategy,
@@ -124,11 +124,12 @@ export function useGeneralRevert(configuration: WorkflowConfigurationState, sett
                 setters.setAmbientNoiseConfig((prev) => ({ ...prev, ...audio }));
             };
         },
-        badge: (name: InheritableLeaf, formatBase?: (value: unknown) => string) => (
+        /** `patch` is what a save of the form would send now. */
+        badgeOf: (patch: ConfigurationPatch) => (name: InheritableLeaf, formatBase?: (value: unknown) => string) => (
             <InheritedBadge
                 path={GENERAL_LEAVES[name]}
                 configuration={configuration}
-                reverted={reverted}
+                patch={patch}
                 onRevert={() => name === "ambientStorageKey" ? revertAudio() : revertLeaf(name)}
                 formatBase={formatBase}
             />
