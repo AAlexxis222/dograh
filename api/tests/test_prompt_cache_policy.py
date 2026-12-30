@@ -227,6 +227,7 @@ async def test_replay_applies_automatic_policy_only_to_optimized_samples(
             configure_prompt_cache=Mock(),
             prewarm_prompt_cache=Mock(return_value=[]),
             cleanup=AsyncMock(),
+            _settings=None,
             _update_settings=AsyncMock(),
             run_inference=AsyncMock(
                 return_value='{"same_move":true,"facts_consistent":true}'

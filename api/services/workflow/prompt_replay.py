@@ -58,7 +58,11 @@ from api.utils.template_renderer import render_template, template_clock
 
 
 def _sample_settings(llm, system_instruction: str) -> LLMSettings:
-    return LLMSettings(system_instruction=system_instruction, max_tokens=2048)
+    settings = LLMSettings(system_instruction=system_instruction)
+    # A tuned max_completion_tokens is already the cap: a request takes one.
+    if not isinstance(getattr(llm._settings, "max_completion_tokens", None), int):
+        settings.max_tokens = 2048
+    return settings
 
 
 def _timestamp(value, fallback):
