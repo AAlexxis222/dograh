@@ -27,6 +27,7 @@ from api.services.configuration.run_model_configuration import (
 from api.services.managed_model_services import MPS_CORRELATION_ID_CONTEXT_KEY
 from api.services.pipecat.extraction_llm import RETRY_DELAYS, retry_unresolved_host
 from api.services.pipecat.fallback_llm import FallbackLLMProcessor
+from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
 from api.services.pipecat.service_factory import create_llm_service
 from api.services.pipecat.tracing_config import build_remote_parent_context
 from api.services.pipecat.usage_metrics import InferenceUsage
@@ -61,7 +62,9 @@ async def _close_llm(llm: Any) -> None:
         # processor cleanup does not close it. Fallbacks own several services.
         processors = llm.processors if isinstance(llm, FallbackLLMProcessor) else [llm]
         for processor in processors:
-            if isinstance(processor, BaseOpenAILLMService):
+            if isinstance(
+                processor, (BaseOpenAILLMService, DograhOpenAIResponsesLLMService)
+            ):
                 try:
                     async with asyncio.timeout(5):
                         await processor._client.close()
