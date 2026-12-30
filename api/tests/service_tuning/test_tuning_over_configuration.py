@@ -38,6 +38,7 @@ from api.tests.service_tuning._transport import (
     capture_elevenlabs_context_init,
     capture_nova_connect,
     chat_payload,
+    user_config_stt,
     user_config_tts,
 )
 
@@ -392,6 +393,28 @@ def test_cartesia_generation_config(configured, tuned, sent):
         tuning=_resolved("tts.cartesia.generation_config", tuned),
     )
     assert json.loads(service._build_msg()).get("generation_config") == sent
+
+
+def test_a_tuned_cartesia_accent_is_sent():
+    def accent(tuning):
+        config = user_config_tts("cartesia", model="sonic-3.6")
+        service = create_tts_service(config, audio_config(), tuning=tuning)
+        return json.loads(service._build_msg()).get("accent")
+
+    assert accent(None) is None
+    assert accent(_resolved("tts.cartesia.accent", "british")) == "british"
+
+
+def test_a_tuned_speechmatics_transcript_filter_is_sent():
+    def sent(tuning):
+        config = user_config_stt("speechmatics", model="enhanced", language="en")
+        service = create_stt_service(config, audio_config(), tuning=tuning)
+        return service._build_config(service._settings).transcript_filtering_config
+
+    tuned = {"remove_disfluencies": True}
+    assert sent(None) is None
+    path = "stt.speechmatics.transcript_filtering_config"
+    assert sent(_resolved(path, tuned)) == tuned
 
 
 def test_minimax_tts_volume():

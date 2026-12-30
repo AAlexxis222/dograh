@@ -41,6 +41,7 @@ NESTED = [
     ("llm", "google", "safety_settings", [_SAFETY], [{**_SAFETY, "categry": "x"}], [{"category": 7}]),
     ("llm", "google_vertex", "thinking", {"include_thoughts": True}, {"thoughts": True}, {"include_thoughts": 7}),
     ("llm", "google_vertex", "safety_settings", [_SAFETY], [{"catgory": "x"}], [{"threshold": 7}]),
+    ("llm", "openrouter", "provider", {"zdr": True}, {"zrd": True}, {"order": "groq"}),
     ("realtime", "google_realtime", "thinking", {"include_thoughts": True}, {"thoughts": True}, {"thinking_budget": "lots"}),
     ("realtime", "google_realtime", "proactivity", {"proactive_audio": True}, {"proactive": True}, {"proactive_audio": 7}),
     ("realtime", "google_realtime", "context_window_compression", {"enabled": True, "trigger_tokens": 1000}, {"enable": True}, {"enabled": 7}),
