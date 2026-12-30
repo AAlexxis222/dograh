@@ -125,5 +125,20 @@ def tuning_for_final_extraction(document: dict | None) -> dict[str, Any] | None:
     return {"llm": llm, "scope": dict(document.get("scope") or {})} if llm else None
 
 
+def _without_output_caps(document: dict[str, Any]) -> dict[str, Any]:
+    llm = {}
+    for provider, tuning in document["llm"].items():
+        settings = (tuning or {}).get("settings") or {}
+        kept = {k: v for k, v in settings.items() if k not in OUTPUT_CAPS}
+        llm[provider] = {**(tuning or {}), "settings": kept}
+    return {**document, "llm": llm}
+
+
 def llm_document_for_role(document: dict | None, role: LLMRole) -> dict | None:
-    return document if llm_tuning_applies(document, role) else None
+    if not llm_tuning_applies(document, role):
+        return None
+    if role == "voicemail":
+        # The classifier caps its own answer, and pipecat writes that cap next to
+        # a tuned one: the request would carry two.
+        return _without_output_caps(document)
+    return document
