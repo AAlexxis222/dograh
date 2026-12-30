@@ -54,6 +54,17 @@ it("goes back to the organization's dictionary: unsets it and shows those words 
     screen.getByText("Inherited");
 });
 
+it.each([
+    ["inherited", {}, false],
+    ["its own", { dictionary: "net metering" }, true],
+])("marks words typed over %s ones as the workflow's own, unsaved", (_, own, offersWayBack) => {
+    render(section("net metering", undefined, own));
+    expect(screen.queryByText(/· unsaved/)).toBeNull();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "tretinoin" } });
+    expect(screen.queryByText("Custom · unsaved")).not.toBeNull();
+    expect(wayBack() !== null).toBe(offersWayBack);
+});
+
 it("goes back on words of its own that equal the organization's", async () => {
     const onRevert = vi.fn(async () => {});
     render(section("house words", undefined, undefined, onRevert));

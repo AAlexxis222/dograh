@@ -161,6 +161,23 @@ describe("general settings taken from the organization", () => {
         expect(screen.queryByRole("button", { name: /use organization default/i })).toBeNull();
     });
 
+    it.each(CASES)("marks $name as the workflow's own, unsaved, once an inherited one is edited", (leaf) => {
+        open({}, leaf.base);
+        expect(screen.queryByText(/· unsaved/)).toBeNull();
+        leaf.edit();
+        expect(screen.queryAllByText("Custom · unsaved")).toHaveLength(1);
+        expect(screen.queryByRole("button", { name: /use organization default/i })).toBeNull();
+    });
+
+    it("marks a stored value as inherited, unsaved, once emptied: the save unsets it", async () => {
+        open({ user_turn_stop_timeout: 7 });
+        expect(screen.queryByText(/· unsaved/)).toBeNull();
+        type(/User Turn Stop Timeout/, "");
+        expect(screen.queryAllByText("Inherited · unsaved")).toHaveLength(1);
+        await pressSave();
+        expect(save.mock.lastCall![0]).toEqual({ set: [], unset: [["user_turn_stop_timeout"]] });
+    });
+
     it.each(CASES)("goes back on $name, sends only the unset and shows the organization value", async (leaf) => {
         open(leaf.own, leaf.base);
         fireEvent.click(wayBack());

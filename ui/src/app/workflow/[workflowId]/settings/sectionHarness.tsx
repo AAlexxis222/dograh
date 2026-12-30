@@ -30,7 +30,7 @@ export function SectionHarness({ section, base, initialOwn, save, classifierProm
     return <UnsavedChangesProvider><WorkflowSettingsSections
         workflowId={7} workflowName="Clinic bot" hide={SECTION_IDS.filter((id) => id !== section)}
         configurationState={resolveWorkflowConfigurations({ effective: merge(base, own), own, base })}
-        defaultCallDispositions={[]} defaultAnswerClassifierPrompt={classifierPrompt} textChatInactivityTimeoutConstraints={null} widgetTextDefaults={null}
+        defaultCallDispositions={[{ code: "lead", description: "Lead" }]} defaultAnswerClassifierPrompt={classifierPrompt} textChatInactivityTimeoutConstraints={null} widgetTextDefaults={null}
         templateContextVariables={{}} saveTemplateContextVariables={async () => {}} saveDictionary={async () => {}}
         saveWorkflowConfigurations={async (patch) => { await save(patch); setOwn(applyConfigurationPatch(own, patch)); }}
     /></UnsavedChangesProvider>;

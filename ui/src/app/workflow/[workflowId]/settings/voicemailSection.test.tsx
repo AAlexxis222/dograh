@@ -92,6 +92,18 @@ it("goes back to the organization's block: unsets it whole and shows its values 
     expect(wayBack()).toBeNull();
 });
 
+it.each([
+    ["an inherited block", undefined, "Custom · unsaved"],
+    ["a block of its own", OWN, "Custom · unsaved"],
+    // Emptying the only leaf the workflow stores leaves it without a block.
+    ["the last leaf of its own", { system_prompt: "Own text" }, "Inherited · unsaved"],
+])("says what the save will do once %s is edited", (_, own, mark) => {
+    open(ORGANIZATION, own);
+    expect(screen.queryByText(/· unsaved/)).toBeNull();
+    type("Classifier instructions", mark.startsWith("Custom") ? "Contestador" : "");
+    expect(screen.queryByText(/· unsaved/)?.textContent).toBe(mark);
+});
+
 const locked = () => screen.getByLabelText("Classifier instructions").closest("[inert]") !== null;
 const keep = () => screen.queryByRole("button", { name: "Keep this workflow's settings" });
 const saveButton = () => screen.getByText("Save Voicemail Settings") as HTMLButtonElement;
