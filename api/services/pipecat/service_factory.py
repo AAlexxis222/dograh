@@ -1839,7 +1839,7 @@ _LLM_KEY_REQUIRED = frozenset(
 )
 
 
-def _require_llm_keys(
+def _require_llm_connection(
     provider: str,
     api_key: str | None,
     aws_access_key: str | None,
@@ -1959,7 +1959,7 @@ def create_llm_service_from_provider(
     config_cls = REGISTRY[ServiceType.LLM].get(provider)
     if config_cls is None:
         raise HTTPException(status_code=400, detail=f"Invalid LLM provider {provider}")
-    _require_llm_keys(
+    _require_llm_connection(
         provider,
         api_key,
         aws_access_key,
