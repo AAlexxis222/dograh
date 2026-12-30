@@ -478,10 +478,12 @@ def _supervisor_with_own_provider(provider, api_key, user_config):
         # Neither can be built from the one key the voicemail section has.
         ("aws_bedrock", secrets.token_hex(8), "aws_access_key"),
         ("google_vertex", secrets.token_hex(8), "project_id"),
+        ("azure", secrets.token_hex(8), "endpoint"),
+        ("speaches", secrets.token_hex(8), "base_url"),
     ],
-    ids=["openai", "google", "aws_bedrock", "google_vertex"],
+    ids=["openai", "google", "aws_bedrock", "google_vertex", "azure", "speaches"],
 )
-async def test_an_own_provider_without_its_credential_leaves_the_workflows_llm_classifying(
+async def test_an_own_provider_missing_a_setting_it_needs_leaves_the_workflows_llm_classifying(
     monkeypatch, pipeline_warnings, provider, api_key, missing
 ):
     # The platform's own credentials are there, and stay unused.

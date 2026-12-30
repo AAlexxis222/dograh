@@ -128,6 +128,19 @@ def test_bedrock_without_one_of_its_two_keys_is_a_named_refusal(missing):
     assert info.value.detail["where"] == f"llm.aws_bedrock.{missing}"
 
 
+@pytest.mark.parametrize(
+    "provider, setting", [("azure", "endpoint"), ("speaches", "base_url")]
+)
+def test_a_provider_with_no_host_of_its_own_is_refused_without_an_address(
+    provider, setting
+):
+    with pytest.raises(HTTPException) as info:
+        create_llm_service_from_provider(provider, "some-model", "k")
+    assert info.value.status_code == 400
+    assert info.value.detail["code"] == "api_key_missing"
+    assert info.value.detail["where"] == f"llm.{provider}.{setting}"
+
+
 # speaches is self-hosted and takes no key.
 @pytest.mark.parametrize("key", [None, ""])
 @pytest.mark.parametrize(
