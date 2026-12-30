@@ -92,24 +92,68 @@ it("goes back to the organization's block: unsets it whole and shows its values 
     expect(wayBack()).toBeNull();
 });
 
-it("drops the way back on an edit, without sending the organization's key as the workflow's", async () => {
+const locked = () => screen.getByLabelText("Classifier instructions").closest("[inert]") !== null;
+const keep = () => screen.queryByRole("button", { name: "Keep this workflow's settings" });
+const saveButton = () => screen.getByText("Save Voicemail Settings") as HTMLButtonElement;
+
+it("shows the organization's block locked while the way back is pending", () => {
     open(ORGANIZATION, OWN);
+    expect(locked()).toBe(false);
+    expect(keep()).toBeNull();
     fireEvent.click(wayBack()!);
-    type("Classifier instructions", "Contestador");
-    expect(screen.queryByText("Inherited · unsaved")).toBeNull();
-    expect(value("API Key")).toBe(OWN_KEY);
-    await pressSave();
-    expect(save.mock.lastCall![0].unset).toEqual([]);
-    expect(stored()).toEqual({ provider: "groq", model: "llama", system_prompt: "Contestador" });
+    expect(locked()).toBe(true);
+    expect(keep()).not.toBeNull();
 });
 
-it("saves a key typed after going back", async () => {
+it("keeps the workflow's settings: the whole block is back as stored, with nothing to save", async () => {
     open(ORGANIZATION, OWN);
+    type("Model", "never saved");
+    type("Classifier instructions", "Never saved");
     fireEvent.click(wayBack()!);
+    expect(keep()).not.toBeNull();
+    fireEvent.click(keep()!);
+    expect(onScreen()).toEqual(["azure", "house-model", OWN_KEY, "Own text"]);
+    expect(screen.getByLabelText("Stored provider").textContent).toBe("azure");
+    screen.getByText("Custom");
+    expect([locked(), saveButton().disabled]).toEqual([false, true]);
+    type("Classifier instructions", "Contestador");
+    await pressSave();
+    expect(save.mock.lastCall![0].unset).toEqual([]);
+    expect(stored()).toEqual({ system_prompt: "Contestador" });
+});
+
+it("takes edits again once the way back is saved, and stores only what is edited", async () => {
+    open({ enabled: true, system_prompt: "House text\n" }, { screening_wait_ms: 5000 });
+    fireEvent.click(wayBack()!);
+    expect(locked()).toBe(true);
+    await pressSave();
+    expect(locked()).toBe(false);
+    type("Screening wait (seconds)", "9");
+    await pressSave();
+    expect(stored()).toEqual({ screening_wait_ms: 9000 });
+});
+
+it("goes back to an organization's block that asks for a message and has none", async () => {
+    open({ enabled: true, voicemail_action: "leave_message" }, { voicemail_message: { text: "Call us" } });
+    fireEvent.click(wayBack()!);
+    expect(saveButton().disabled).toBe(false);
+    await pressSave();
+    expect(save.mock.lastCall![0]).toEqual({ set: [], unset: [["voicemail_detection"]] });
+});
+
+it("keeps naming the workflow's stored provider when the organization's is chosen by hand", () => {
+    open(ORGANIZATION, OWN);
+    type("Provider", "groq");
+    expect(screen.getByLabelText("Stored provider").textContent).toBe("azure");
+});
+
+it("saves another provider with the key typed for it", async () => {
+    open(ORGANIZATION, OWN);
     const typed = createUuid();
+    type("Provider", "groq");
     type("API Key", typed);
     await pressSave();
-    expect(stored()).toMatchObject({ provider: "groq", model: "llama", api_key: typed });
+    expect(stored()).toEqual({ provider: "groq", api_key: typed });
 });
 
 it("shows the organization's recorded message after going back from a written one", () => {
@@ -128,7 +172,6 @@ it("takes no edits while it saves, since the save re-seeds it", async () => {
     let land: () => void = () => {};
     save.mockReturnValueOnce(new Promise<void>((resolve) => { land = resolve; }));
     open({ enabled: true });
-    const locked = () => screen.getByLabelText("Classifier instructions").closest("[inert]") !== null;
     type("Classifier instructions", "Contestador");
     expect(locked()).toBe(false);
     await pressSave();
