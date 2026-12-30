@@ -24,7 +24,7 @@ from api.services.configuration.registry import (
 )
 from api.services.configuration.temperature import nearest_temperature
 from api.services.pipecat.openai_efforts import is_listed
-from api.services.pipecat.openai_llm import OPENAI_CHAT_WIRES
+from api.services.pipecat.openai_llm import OPENAI_MODEL_WIRES
 from api.services.pipecat.service_tuning import (
     ALL,
     EMPTY_PLAN,
@@ -69,10 +69,6 @@ def _as_language(code: Language | str) -> Language:
 
 
 _DEEPGRAM_MULTI_MODEL = "flux-general-multi"
-_OPENAI_FAMILY = OPENAI_CHAT_WIRES | {
-    ServiceProviders.OPENAI.value,
-    ServiceProviders.ATLASCLOUD.value,
-}
 
 
 def _flux_settings(plan, provider: str, model: str) -> dict:
@@ -394,7 +390,7 @@ def llm_temperature_plan(
     that carry OpenAI's models the effort matrix rules on the models it lists.
     """
     value = plan.settings.get("temperature")
-    if value is None or (provider in _OPENAI_FAMILY and is_listed(model)):
+    if value is None or (provider in OPENAI_MODEL_WIRES and is_listed(model)):
         return plan
     taken = nearest_temperature(provider, model, value, base_url=base_url)
     if taken == value:

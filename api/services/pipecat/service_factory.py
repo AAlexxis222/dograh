@@ -57,6 +57,7 @@ from api.services.pipecat.google_credentials import (
 from api.services.pipecat.minimax_tts import MiniMaxCachingWebsocketTTSService
 from api.services.pipecat.murf_tts import MurfTTSService
 from api.services.pipecat.openai_llm import (
+    OPENAI_BUILD_WIRES,
     OPENAI_CHAT_WIRES,
     OpenAILLMService,
     build_openai_llm,
@@ -1982,10 +1983,7 @@ def create_llm_service_from_provider(
     if provider in OPENAI_CHAT_WIRES:
         plan, chat_base = openai_chat_inputs(model, plan, temperature)
 
-    if provider in (
-        ServiceProviders.OPENAI.value,
-        ServiceProviders.ATLASCLOUD.value,
-    ):
+    if provider in OPENAI_BUILD_WIRES:
         # Voicemail and QA configs with their own provider pass no base_url;
         # without this default the OpenAI client sends the Atlas Cloud key to OpenAI.
         if provider == ServiceProviders.ATLASCLOUD.value and not base_url:

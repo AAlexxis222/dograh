@@ -52,6 +52,11 @@ OPENAI_CHAT_WIRES = frozenset(
         ServiceProviders.DOGRAH.value,
     }
 )
+# Wires that serve OpenAI's own models through ``build_openai_llm``.
+OPENAI_BUILD_WIRES = frozenset(
+    {ServiceProviders.OPENAI.value, ServiceProviders.ATLASCLOUD.value}
+)
+OPENAI_MODEL_WIRES = OPENAI_CHAT_WIRES | OPENAI_BUILD_WIRES
 _API_LABELS = {"chat_completions": "chat/completions", "responses": "the Responses API"}
 # Declared on ``OpenAILLMSettings`` but never read by the Responses service
 # (responses/llm.py:378-390 sends only temperature, top_p and the cap).
