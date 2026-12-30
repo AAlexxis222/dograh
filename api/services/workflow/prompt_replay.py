@@ -363,7 +363,7 @@ async def _replay_models(organization_id, definition):
             definition.workflow_configurations or {}
         ),
     )
-    if resolved.effective.is_realtime:
+    if resolved.effective.is_realtime or resolved.effective.llm is None:
         raise ValueError("Replay currently requires a text LLM configuration")
     run_configs = await load_effective_workflow_configurations(
         db_client, organization_id=organization_id, definition_id=definition.id
