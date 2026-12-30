@@ -54,7 +54,7 @@ export function InheritedBadge({
     const base = getAtPath(configuration.base, path);
     const baseLabel = base === undefined ? "" : ` (${formatBase(base)})`;
     return (
-        <span className="flex items-center gap-2">
+        <span className="flex flex-wrap items-center gap-x-2">
             <Badge
                 variant="secondary"
                 className="font-normal"
@@ -66,7 +66,7 @@ export function InheritedBadge({
                 type="button"
                 variant="link"
                 size="sm"
-                className="h-auto p-0 text-xs font-normal"
+                className="h-auto shrink p-0 text-left text-xs font-normal whitespace-normal"
                 onClick={() => onRevert(path)}
             >
                 Use organization default{baseLabel}

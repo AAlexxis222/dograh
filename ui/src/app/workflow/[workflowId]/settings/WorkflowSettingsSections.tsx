@@ -30,8 +30,11 @@ import { copyTextToClipboard } from "@/lib/clipboard";
 import logger from "@/lib/logger";
 import {
     type ConfigurationPatch,
+    getAtPath,
     hasPath,
     isPatchEmpty,
+    leafKey,
+    type LeafPath,
     sectionKey,
 } from "@/lib/workflowConfigurationLeaves";
 import {
@@ -58,7 +61,8 @@ import {
     normalizeCallDispositions,
     validateCallDispositionRows,
 } from "./components/CallDispositionEditor";
-import { EmptyNameError, GENERAL_LEAVES, generalPatch, hasGeneralEdits, isUserTurnStopTimeoutValid, UnsavedChangesHint, useAgentName, UserTurnStopTimeoutField } from "./components/generalEdits";
+import { EmptyNameError, formatCallDispositionsBase, GENERAL_LEAVES, generalPatch, hasGeneralEdits, isUserTurnStopTimeoutValid, UnsavedChangesHint, useAgentName, useRevertedLeaves, UserTurnStopTimeoutField } from "./components/generalEdits";
+import { InheritedBadge } from "./components/InheritedBadge";
 import { PromptCachingSection } from "./components/PromptCachingSection";
 import { classifierPromptToStore, VOICEMAIL_ROOT, voicemailPatch } from "./components/voicemailLeaves";
 
@@ -296,6 +300,7 @@ function GeneralSection({
     const [externalPbxLeadHeaders, setExternalPbxLeadHeaders] = useState<string[]>(
         effective.external_pbx_lead_headers,
     );
+    const { reverted, revert, unrevert } = useRevertedLeaves();
     const [isSaving, setIsSaving] = useState(false);
     const [isUploadingAudio, setIsUploadingAudio] = useState(false);
     const [audioUploadError, setAudioUploadError] = useState<string | null>(null);
@@ -325,6 +330,45 @@ function GeneralSection({
     );
     const fieldsValid = [isNameValid, callDispositionsValid, userTurnStopTimeoutValid].every(Boolean);
 
+    // Shows the organization value of a leaf and marks it for `unset` on save.
+    const revertLeaf = (path: LeafPath) => {
+        const value = getAtPath(base, path);
+        switch (leafKey(path)) {
+            case leafKey(GENERAL_LEAVES.maxCallDuration): setMaxCallDuration(value as number); break;
+            case leafKey(GENERAL_LEAVES.maxUserIdleTimeout): setMaxUserIdleTimeout(value as number); break;
+            case leafKey(GENERAL_LEAVES.userTurnStopTimeout): setUserTurnStopTimeout(value as number | undefined); break;
+            case leafKey(GENERAL_LEAVES.smartTurnStopSecs): setSmartTurnStopSecs(value as number); break;
+            case leafKey(GENERAL_LEAVES.turnStartStrategy): setTurnStartStrategy(coerceTurnStartStrategy(String(value))); break;
+            case leafKey(GENERAL_LEAVES.turnStartMinWords): setTurnStartMinWords(value as number); break;
+            case leafKey(GENERAL_LEAVES.turnStopStrategy): setTurnStopStrategy(value as TurnStopStrategy); break;
+            case leafKey(GENERAL_LEAVES.contextCompactionEnabled): setContextCompactionEnabled(Boolean(value)); break;
+            case leafKey(GENERAL_LEAVES.ttsCacheEnabled): setTtsCacheEnabled(Boolean(value)); break;
+            case leafKey(GENERAL_LEAVES.transcriptEndTimestamps): setIncludeTranscriptEndTimestamps(Boolean(value)); break;
+            case leafKey(GENERAL_LEAVES.callDispositions): setCallDispositionRows(createCallDispositionRows((value as CallDispositionOption[]) ?? [])); break;
+            case leafKey(GENERAL_LEAVES.ambientEnabled): setAmbientNoiseConfig((prev) => ({ ...prev, enabled: Boolean(value) })); break;
+            case leafKey(GENERAL_LEAVES.ambientVolume): setAmbientNoiseConfig((prev) => ({ ...prev, volume: value as number })); break;
+            case leafKey(GENERAL_LEAVES.ambientStorageKey):
+                setAmbientNoiseConfig((prev) => ({
+                    ...prev,
+                    storage_key: base.ambient_noise_configuration?.storage_key,
+                    storage_backend: base.ambient_noise_configuration?.storage_backend,
+                    original_filename: base.ambient_noise_configuration?.original_filename,
+                }));
+                // The three custom-audio leaves travel together.
+                revert(GENERAL_LEAVES.ambientStorageBackend, GENERAL_LEAVES.ambientOriginalFilename);
+                break;
+        }
+        revert(path);
+    };
+    const unrevertAmbientAudio = () => unrevert(
+        GENERAL_LEAVES.ambientStorageKey,
+        GENERAL_LEAVES.ambientStorageBackend,
+        GENERAL_LEAVES.ambientOriginalFilename,
+    );
+    const badge = (path: LeafPath, formatBase?: (value: unknown) => string) => (
+        <InheritedBadge path={path} configuration={configuration} reverted={reverted} onRevert={revertLeaf} formatBase={formatBase} />
+    );
+
     const patch = generalPatch(configuration, externalPbxIntegrationsEnabled, {
         ambientEnabled: ambientNoiseConfig.enabled,
         ambientVolume: ambientNoiseConfig.volume,
@@ -344,7 +388,7 @@ function GeneralSection({
         transcriptEndTimestamps: includeTranscriptEndTimestamps,
         externalPbxFieldMappings,
         externalPbxLeadHeaders: externalPbxLeadHeaders.map((field) => field.trim()),
-    });
+    }, reverted);
     const isDirty = hasGeneralEdits(patch, editedName);
 
     useUnsavedChanges("general", isDirty);
@@ -386,6 +430,7 @@ function GeneralSection({
             }
 
             // 3. Update config with storage reference
+            unrevertAmbientAudio();
             setAmbientNoiseConfig((prev) => ({
                 ...prev,
                 storage_key: data.storage_key,
@@ -404,6 +449,7 @@ function GeneralSection({
     // organization's audio keeps playing, so the control shows it again instead
     // of an empty state that contradicts what the agent does.
     const handleRemoveCustomAudio = () => {
+        unrevertAmbientAudio();
         const baseAmbient = hasPath(configuration.own, GENERAL_LEAVES.ambientStorageKey)
             ? undefined
             : base.ambient_noise_configuration;
@@ -473,20 +519,27 @@ function GeneralSection({
                             Add background ambient noise to make the conversation sound more natural.
                         </p>
                     </div>
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                         <Label htmlFor="ambient-noise-enabled" className="text-sm">Use Ambient Noise</Label>
-                        <Switch
-                            id="ambient-noise-enabled"
-                            checked={ambientNoiseConfig.enabled}
-                            onCheckedChange={(checked) =>
-                                setAmbientNoiseConfig((prev) => ({ ...prev, enabled: checked }))
-                            }
-                        />
+                        <div className="ml-auto flex items-center gap-3">
+                            {badge(GENERAL_LEAVES.ambientEnabled)}
+                            <Switch
+                                id="ambient-noise-enabled"
+                                checked={ambientNoiseConfig.enabled}
+                                onCheckedChange={(checked) => {
+                                    unrevert(GENERAL_LEAVES.ambientEnabled);
+                                    setAmbientNoiseConfig((prev) => ({ ...prev, enabled: checked }));
+                                }}
+                            />
+                        </div>
                     </div>
                     {ambientNoiseConfig.enabled && (
                         <div className="space-y-4">
                             <div className="space-y-2">
-                                <Label htmlFor="ambient-volume" className="text-xs">Volume</Label>
+                                <div className="flex flex-wrap items-center justify-between gap-x-2">
+                                    <Label htmlFor="ambient-volume" className="text-xs">Volume</Label>
+                                    {badge(GENERAL_LEAVES.ambientVolume)}
+                                </div>
                                 <Input
                                     id="ambient-volume"
                                     type="number"
@@ -496,14 +549,19 @@ function GeneralSection({
                                     value={ambientNoiseConfig.volume}
                                     onChange={(e) => {
                                         const value = parseFloat(e.target.value);
-                                        if (!isNaN(value)) setAmbientNoiseConfig((prev) => ({ ...prev, volume: value }));
+                                        if (isNaN(value)) return;
+                                        unrevert(GENERAL_LEAVES.ambientVolume);
+                                        setAmbientNoiseConfig((prev) => ({ ...prev, volume: value }));
                                     }}
                                 />
                             </div>
 
                             {/* Custom Audio File */}
                             <div className="space-y-2">
-                                <Label className="text-xs">Custom Audio File</Label>
+                                <div className="flex flex-wrap items-center justify-between gap-x-2">
+                                    <Label className="text-xs">Custom Audio File</Label>
+                                    {badge(GENERAL_LEAVES.ambientStorageKey)}
+                                </div>
                                 <p className="text-xs text-muted-foreground">
                                     Upload your own audio file or use the default office ambience.
                                 </p>
@@ -601,10 +659,16 @@ function GeneralSection({
                         </p>
                     </div>
                     <div className="space-y-2">
-                        <Label htmlFor="turn_stop_strategy" className="text-xs">Detection Strategy</Label>
+                        <div className="flex flex-wrap items-center justify-between gap-x-2">
+                            <Label htmlFor="turn_stop_strategy" className="text-xs">Detection Strategy</Label>
+                            {badge(GENERAL_LEAVES.turnStopStrategy)}
+                        </div>
                         <Select
                             value={turnStopStrategy}
-                            onValueChange={(value: TurnStopStrategy) => setTurnStopStrategy(value)}
+                            onValueChange={(value: TurnStopStrategy) => {
+                                unrevert(GENERAL_LEAVES.turnStopStrategy);
+                                setTurnStopStrategy(value);
+                            }}
                         >
                             <SelectTrigger id="turn_stop_strategy">
                                 <SelectValue placeholder="Select strategy" />
@@ -622,9 +686,12 @@ function GeneralSection({
                     </div>
                     {turnStopStrategy === "turn_analyzer" && (
                         <div className="space-y-2">
-                            <Label htmlFor="smart_turn_stop_secs" className="text-xs">
-                                Incomplete Turn Timeout (seconds)
-                            </Label>
+                            <div className="flex flex-wrap items-center justify-between gap-x-2">
+                                <Label htmlFor="smart_turn_stop_secs" className="text-xs">
+                                    Incomplete Turn Timeout (seconds)
+                                </Label>
+                                {badge(GENERAL_LEAVES.smartTurnStopSecs)}
+                            </div>
                             <Input
                                 id="smart_turn_stop_secs"
                                 type="number"
@@ -634,7 +701,9 @@ function GeneralSection({
                                 value={smartTurnStopSecs}
                                 onChange={(e) => {
                                     const value = parseFloat(e.target.value);
-                                    if (!isNaN(value) && value >= 0.5) setSmartTurnStopSecs(value);
+                                    if (isNaN(value) || value < 0.5) return;
+                                    unrevert(GENERAL_LEAVES.smartTurnStopSecs);
+                                    setSmartTurnStopSecs(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">
@@ -655,10 +724,16 @@ function GeneralSection({
                         </p>
                     </div>
                     <div className="space-y-2">
-                        <Label htmlFor="turn_start_strategy" className="text-xs">Interruption Strategy</Label>
+                        <div className="flex flex-wrap items-center justify-between gap-x-2">
+                            <Label htmlFor="turn_start_strategy" className="text-xs">Interruption Strategy</Label>
+                            {badge(GENERAL_LEAVES.turnStartStrategy)}
+                        </div>
                         <Select
                             value={turnStartStrategy}
-                            onValueChange={(value: TurnStartStrategy) => setTurnStartStrategy(value)}
+                            onValueChange={(value: TurnStartStrategy) => {
+                                unrevert(GENERAL_LEAVES.turnStartStrategy);
+                                setTurnStartStrategy(value);
+                            }}
                         >
                             <SelectTrigger id="turn_start_strategy">
                                 <SelectValue placeholder="Select strategy" />
@@ -677,9 +752,12 @@ function GeneralSection({
                     </div>
                     {turnStartStrategy === "min_words" && (
                         <div className="space-y-2">
-                            <Label htmlFor="turn_start_min_words" className="text-xs">
-                                Minimum Words Before Interruption
-                            </Label>
+                            <div className="flex flex-wrap items-center justify-between gap-x-2">
+                                <Label htmlFor="turn_start_min_words" className="text-xs">
+                                    Minimum Words Before Interruption
+                                </Label>
+                                {badge(GENERAL_LEAVES.turnStartMinWords)}
+                            </div>
                             <Input
                                 id="turn_start_min_words"
                                 type="number"
@@ -689,7 +767,9 @@ function GeneralSection({
                                 value={turnStartMinWords}
                                 onChange={(e) => {
                                     const value = parseInt(e.target.value);
-                                    if (!isNaN(value) && value >= 1) setTurnStartMinWords(value);
+                                    if (isNaN(value) || value < 1) return;
+                                    unrevert(GENERAL_LEAVES.turnStartMinWords);
+                                    setTurnStartMinWords(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">
@@ -709,15 +789,21 @@ function GeneralSection({
                             Include start and stop timestamps for each speaker in the uploaded transcript.
                         </p>
                     </div>
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                         <Label htmlFor="transcript-end-timestamps-enabled" className="text-sm">
                             Enhanced Timestamped Transcript
                         </Label>
-                        <Switch
-                            id="transcript-end-timestamps-enabled"
-                            checked={includeTranscriptEndTimestamps}
-                            onCheckedChange={setIncludeTranscriptEndTimestamps}
-                        />
+                        <div className="ml-auto flex items-center gap-3">
+                            {badge(GENERAL_LEAVES.transcriptEndTimestamps)}
+                            <Switch
+                                id="transcript-end-timestamps-enabled"
+                                checked={includeTranscriptEndTimestamps}
+                                onCheckedChange={(checked) => {
+                                    unrevert(GENERAL_LEAVES.transcriptEndTimestamps);
+                                    setIncludeTranscriptEndTimestamps(checked);
+                                }}
+                            />
+                        </div>
                     </div>
                     <div className="rounded-md border bg-muted/20 p-3">
                         <pre className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
@@ -737,15 +823,21 @@ function GeneralSection({
                             Automatically summarize conversation context when transitioning between nodes. Not applicable in Realtime mode - the speech-to-speech service manages its own conversation state and this setting is ignored.
                         </p>
                     </div>
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                         <Label htmlFor="context-compaction-enabled" className="text-sm">
                             Enable Context Compaction
                         </Label>
-                        <Switch
-                            id="context-compaction-enabled"
-                            checked={contextCompactionEnabled}
-                            onCheckedChange={setContextCompactionEnabled}
-                        />
+                        <div className="ml-auto flex items-center gap-3">
+                            {badge(GENERAL_LEAVES.contextCompactionEnabled)}
+                            <Switch
+                                id="context-compaction-enabled"
+                                checked={contextCompactionEnabled}
+                                onCheckedChange={(checked) => {
+                                    unrevert(GENERAL_LEAVES.contextCompactionEnabled);
+                                    setContextCompactionEnabled(checked);
+                                }}
+                            />
+                        </div>
                     </div>
                 </div>
 
@@ -759,25 +851,39 @@ function GeneralSection({
                             Cached audio expires after 24 hours. Currently available with MiniMax TTS.
                         </p>
                     </div>
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                         <Label htmlFor="tts-cache-enabled" className="text-sm">
                             Enable Speech Caching
                         </Label>
-                        <Switch
-                            id="tts-cache-enabled"
-                            checked={ttsCacheEnabled}
-                            onCheckedChange={setTtsCacheEnabled}
-                        />
+                        <div className="ml-auto flex items-center gap-3">
+                            {badge(GENERAL_LEAVES.ttsCacheEnabled)}
+                            <Switch
+                                id="tts-cache-enabled"
+                                checked={ttsCacheEnabled}
+                                onCheckedChange={(checked) => {
+                                    unrevert(GENERAL_LEAVES.ttsCacheEnabled);
+                                    setTtsCacheEnabled(checked);
+                                }}
+                            />
+                        </div>
                     </div>
                 </div>
 
                 <Separator />
 
-                <CallDispositionEditor
-                    rows={callDispositionRows}
-                    onChange={setCallDispositionRows}
-                    defaultDispositions={defaultCallDispositions}
-                />
+                <div className="space-y-3">
+                    <div className="flex justify-end">
+                        {badge(GENERAL_LEAVES.callDispositions, formatCallDispositionsBase)}
+                    </div>
+                    <CallDispositionEditor
+                        rows={callDispositionRows}
+                        onChange={(rows) => {
+                            unrevert(GENERAL_LEAVES.callDispositions);
+                            setCallDispositionRows(rows);
+                        }}
+                        defaultDispositions={defaultCallDispositions}
+                    />
+                </div>
 
                 <Separator />
 
@@ -789,9 +895,12 @@ function GeneralSection({
                             Configure call duration limits and idle timeout settings.
                         </p>
                     </div>
-                    <div className="grid grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div className="space-y-2">
-                            <Label htmlFor="max_call_duration" className="text-xs">Max Call Duration (seconds)</Label>
+                            <div className="flex flex-wrap items-center justify-between gap-x-2">
+                                <Label htmlFor="max_call_duration" className="text-xs">Max Call Duration (seconds)</Label>
+                                {badge(GENERAL_LEAVES.maxCallDuration)}
+                            </div>
                             <Input
                                 id="max_call_duration"
                                 type="number"
@@ -799,15 +908,20 @@ function GeneralSection({
                                 value={maxCallDuration}
                                 onChange={(e) => {
                                     const value = parseInt(e.target.value);
-                                    if (!isNaN(value) && value > 0) setMaxCallDuration(value);
+                                    if (isNaN(value) || value <= 0) return;
+                                    unrevert(GENERAL_LEAVES.maxCallDuration);
+                                    setMaxCallDuration(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">Default: 600 (10 minutes)</p>
                         </div>
                         <div className="space-y-2">
-                            <Label htmlFor="max_user_idle_timeout" className="text-xs">
-                                Max User Idle Timeout (seconds)
-                            </Label>
+                            <div className="flex flex-wrap items-center justify-between gap-x-2">
+                                <Label htmlFor="max_user_idle_timeout" className="text-xs">
+                                    Max User Idle Timeout (seconds)
+                                </Label>
+                                {badge(GENERAL_LEAVES.maxUserIdleTimeout)}
+                            </div>
                             <Input
                                 id="max_user_idle_timeout"
                                 type="number"
@@ -815,12 +929,22 @@ function GeneralSection({
                                 value={maxUserIdleTimeout}
                                 onChange={(e) => {
                                     const value = parseInt(e.target.value);
-                                    if (!isNaN(value) && value > 0) setMaxUserIdleTimeout(value);
+                                    if (isNaN(value) || value <= 0) return;
+                                    unrevert(GENERAL_LEAVES.maxUserIdleTimeout);
+                                    setMaxUserIdleTimeout(value);
                                 }}
                             />
                             <p className="text-xs text-muted-foreground">Default: 10 seconds</p>
                         </div>
-                        <UserTurnStopTimeoutField value={userTurnStopTimeout} onChange={setUserTurnStopTimeout} configuration={configuration} />
+                        <UserTurnStopTimeoutField
+                            value={userTurnStopTimeout}
+                            onChange={(value) => {
+                                unrevert(GENERAL_LEAVES.userTurnStopTimeout);
+                                setUserTurnStopTimeout(value);
+                            }}
+                            configuration={configuration}
+                            badge={badge(GENERAL_LEAVES.userTurnStopTimeout)}
+                        />
                     </div>
                 </div>
 

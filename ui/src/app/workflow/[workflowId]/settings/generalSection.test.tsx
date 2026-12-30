@@ -135,12 +135,15 @@ const CASES: Case[] = [
         ["transcript_configuration", "include_end_timestamps"],
         /Enhanced Timestamped Transcript/,
     ),
-    switchCase(
-        "ambient noise switch",
-        { ambient_noise_configuration: { enabled: true } },
-        ["ambient_noise_configuration", "enabled"],
-        /Use Ambient Noise/,
-    ),
+    {
+        ...switchCase(
+            "ambient noise switch",
+            { ambient_noise_configuration: { enabled: true } },
+            ["ambient_noise_configuration", "enabled"],
+            /Use Ambient Noise/,
+        ),
+        base: { ambient_noise_configuration: { enabled: false, volume: 0.3 } },
+    },
     {
         name: "ambient noise volume",
         own: { ambient_noise_configuration: { volume: 0.9 } },
@@ -222,6 +225,7 @@ describe("general settings taken from the organization", () => {
         await waitFor(() => screen.getByText("new.wav"));
         await pressSave();
         expect(save.mock.lastCall![0].unset).toEqual([]);
-        expect(save.mock.lastCall![0].set.map(({ value }) => value)).toEqual(["up.wav", "s3", "new.wav"]);
+        // The backend is the one already stored, so it is not sent again.
+        expect(save.mock.lastCall![0].set.map(({ value }) => value)).toEqual(["up.wav", "new.wav"]);
     });
 });

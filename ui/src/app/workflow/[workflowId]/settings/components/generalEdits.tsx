@@ -8,6 +8,7 @@ import {
     getAtPath,
     hasPath,
     isPatchEmpty,
+    leafKey,
     type LeafPath,
 } from "@/lib/workflowConfigurationLeaves";
 import type { WorkflowConfigurationState } from "@/types/workflow-configurations";
@@ -35,6 +36,27 @@ export const GENERAL_LEAVES = {
     externalPbxLeadHeaders: ["external_pbx_lead_headers"],
 } as const satisfies Record<string, LeafPath>;
 
+// The organization's dispositions are a list of objects; JSON inside a link
+// label is unreadable, so the badge says how many would be inherited.
+export const formatCallDispositionsBase = (value: unknown): string =>
+    Array.isArray(value) ? `${value.length} option${value.length === 1 ? "" : "s"}` : String(value);
+
+/**
+ * The leaves waiting to go back to the organization value: a save sends them as
+ * `unset`. Editing one again takes it off the list.
+ */
+export function useRevertedLeaves() {
+    const [reverted, setReverted] = useState<ReadonlySet<string>>(() => new Set());
+    return {
+        reverted,
+        revert: (...paths: LeafPath[]) => setReverted((prev) => new Set([...prev, ...paths.map(leafKey)])),
+        unrevert: (...paths: LeafPath[]) => setReverted((prev) => {
+            const keys = paths.map(leafKey);
+            return new Set([...prev].filter((key) => !keys.includes(key)));
+        }),
+    };
+}
+
 // Empty means "inherit"; any value present must satisfy the schema's gt=0.
 export const isUserTurnStopTimeoutValid = (value: number | undefined) => value === undefined || value > 0;
 
@@ -42,17 +64,22 @@ export function UserTurnStopTimeoutField({
     value,
     onChange,
     configuration,
+    badge,
 }: {
     value: number | undefined;
     onChange: (value: number | undefined) => void;
     configuration: WorkflowConfigurationState;
+    badge?: React.ReactNode;
 }) {
     const { base } = configuration;
     return (
         <div className="space-y-2">
-            <Label htmlFor="user_turn_stop_timeout" className="text-xs">
-                User Turn Stop Timeout (seconds)
-            </Label>
+            <div className="flex flex-wrap items-center justify-between gap-x-2">
+                <Label htmlFor="user_turn_stop_timeout" className="text-xs">
+                    User Turn Stop Timeout (seconds)
+                </Label>
+                {badge}
+            </div>
             <Input
                 id="user_turn_stop_timeout"
                 type="number"
@@ -119,11 +146,12 @@ export function generalPatch(
     configuration: WorkflowConfigurationState,
     externalPbxIntegrationsEnabled: boolean,
     form: GeneralForm,
+    reverted?: ReadonlySet<string>,
 ): ConfigurationPatch {
     const leaves = (Object.keys(GENERAL_LEAVES) as Array<keyof typeof GENERAL_LEAVES>)
         .filter((key) => externalPbxIntegrationsEnabled || !EXTERNAL_PBX_KEYS.includes(key))
         .map((key) => ({ path: GENERAL_LEAVES[key], value: form[key] }));
-    return buildConfigurationPatch(configuration.effective, configuration.own, leaves);
+    return buildConfigurationPatch(configuration.effective, configuration.own, leaves, reverted);
 }
 
 export const hasGeneralEdits = (patch: ConfigurationPatch, editedName: string | undefined): boolean =>
