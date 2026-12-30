@@ -52,7 +52,7 @@ import {
 import { AnswerSupervisorFields, isVoicemailMessageMissing } from "../components/AnswerSupervisorFields";
 import { EmbedDialog } from "../components/EmbedDialog";
 import type { useWorkflowState } from "../hooks/useWorkflowState";
-import { LabelWithBadge, SwitchWithBadge } from "./components/BadgedControls";
+import { CardTitleWithBadge, LabelWithBadge, SwitchWithBadge } from "./components/BadgedControls";
 import {
     CallDispositionEditor,
     type CallDispositionRow,
@@ -1151,18 +1151,16 @@ function DictionarySection({
     return (
         <Card id="dictionary">
             <CardHeader>
-                <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base">
-                    <span className="flex items-center gap-2">
-                        <BookA className="h-4 w-4" />
-                        Dictionary
-                    </span>
+                <CardTitleWithBadge icon={BookA} badge={
                     <InheritedBadge
                         path={DICTIONARY_LEAF}
                         configuration={configuration}
                         reverted={pendingRevert ? new Set([leafKey(DICTIONARY_LEAF)]) : undefined}
                         onRevert={handleRevert}
                     />
-                </CardTitle>
+                }>
+                    Dictionary
+                </CardTitleWithBadge>
                 <CardDescription>
                     Add words the agent should actively listen for &mdash; company jargon, names,
                     industry terms. May incur extra cost depending on provider.
@@ -1251,11 +1249,7 @@ function VoicemailSection({
     return (
         <Card id="voicemail">
             <CardHeader>
-                <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base">
-                    <span className="flex items-center gap-2">
-                        <PhoneOff className="h-4 w-4" />
-                        Voicemail & Screening
-                    </span>
+                <CardTitleWithBadge icon={PhoneOff} badge={
                     <InheritedBadge
                         path={VOICEMAIL_PATH}
                         configuration={configuration}
@@ -1263,7 +1257,9 @@ function VoicemailSection({
                         onRevert={revert}
                         formatBase={formatVoicemailBase}
                     />
-                </CardTitle>
+                }>
+                    Voicemail & Screening
+                </CardTitleWithBadge>
                 <CardDescription>
                     Choose how the agent handles voicemail and call screening. Applies to outbound calls with separate speech and language models.
                     <span className="mt-2 block">
