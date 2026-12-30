@@ -108,6 +108,13 @@ describe("useWorkflowState configuration provenance", () => {
         expect(mocks.updateWorkflow.mock.calls[0][0].body.workflow_configurations).toEqual({});
     });
 
+    it("stops storing the dictionary when it goes back to the organization's", async () => {
+        const { result } = renderState();
+        await waitFor(() => expect(result.current.configurationState).not.toBeNull());
+        await act(() => result.current.saveDictionary(undefined));
+        expect(mocks.updateWorkflow.mock.calls[0][0].body.workflow_configurations).toStrictEqual({});
+    });
+
     it("renames with a name-only PUT", async () => {
         const { result } = renderState();
         await waitFor(() => expect(result.current.configurationState).not.toBeNull());
