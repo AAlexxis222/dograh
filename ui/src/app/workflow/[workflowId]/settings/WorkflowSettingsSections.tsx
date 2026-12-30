@@ -1233,24 +1233,34 @@ export function TemplateVariablesSection({
 // Section: Dictionary
 // ---------------------------------------------------------------------------
 
+const DICTIONARY_LEAF: LeafPath = ["dictionary"];
+
 function DictionarySection({
-    dictionary,
+    configuration,
     onSave,
 }: {
-    dictionary: string;
-    onSave: (dictionary: string) => Promise<void>;
+    configuration: WorkflowConfigurationState;
+    onSave: (dictionary: string | undefined) => Promise<void>;
 }) {
+    const dictionary = configuration.effective.dictionary ?? "";
     const [dictionaryValue, setDictionaryValue] = useState(dictionary);
+    // Set ⇒ the save stops storing the workflow's own dictionary.
+    const [pendingRevert, setPendingRevert] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
 
-    const isDirty = dictionaryValue !== dictionary;
+    const isDirty = pendingRevert || dictionaryValue !== dictionary;
 
     useUnsavedChanges("dictionary", isDirty);
+
+    const handleRevert = () => {
+        setPendingRevert(true);
+        setDictionaryValue(configuration.base.dictionary ?? "");
+    };
 
     const handleSave = async () => {
         setIsSaving(true);
         try {
-            await onSave(dictionaryValue);
+            await onSave(pendingRevert ? undefined : dictionaryValue);
             toast.success(`Dictionary saved. ${PUBLISH_WORKFLOW_REMINDER}`);
         } catch (error) {
             console.error("Failed to save dictionary:", error);
@@ -1263,9 +1273,17 @@ function DictionarySection({
     return (
         <Card id="dictionary">
             <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-base">
-                    <BookA className="h-4 w-4" />
-                    Dictionary
+                <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base">
+                    <span className="flex items-center gap-2">
+                        <BookA className="h-4 w-4" />
+                        Dictionary
+                    </span>
+                    <InheritedBadge
+                        path={DICTIONARY_LEAF}
+                        configuration={configuration}
+                        reverted={pendingRevert ? new Set([leafKey(DICTIONARY_LEAF)]) : undefined}
+                        onRevert={handleRevert}
+                    />
                 </CardTitle>
                 <CardDescription>
                     Add words the agent should actively listen for &mdash; company jargon, names,
@@ -1276,7 +1294,10 @@ function DictionarySection({
                 <Textarea
                     placeholder="Enter words separated by comma (e.g. billing department, tretinoin)"
                     value={dictionaryValue}
-                    onChange={(e) => setDictionaryValue(e.target.value)}
+                    onChange={(e) => {
+                        setPendingRevert(false);
+                        setDictionaryValue(e.target.value);
+                    }}
                     rows={4}
                     className="resize-none"
                 />
@@ -1301,8 +1322,8 @@ export function ConfiguredDictionarySection({
 }) {
     return (
         <DictionarySection
-            key={sectionKey(configuration, [["dictionary"]])}
-            dictionary={configuration.effective.dictionary ?? ""}
+            key={sectionKey(configuration, [DICTIONARY_LEAF])}
+            configuration={configuration}
             onSave={onSave}
         />
     );
