@@ -1,6 +1,6 @@
 import { type Dispatch, type SetStateAction, useRef, useState } from "react";
 
-import { type ConfigurationPatch, hasPath, leafKey, type LeafPath } from "@/lib/workflowConfigurationLeaves";
+import { applyConfigurationPatch, type ConfigurationPatch, hasPath, leafKey, type LeafPath } from "@/lib/workflowConfigurationLeaves";
 import {
     type AmbientNoiseConfiguration,
     coerceTurnStartStrategy,
@@ -114,7 +114,8 @@ export function useGeneralRevert(configuration: WorkflowConfigurationState, sett
             setter(value);
         },
         revertAudio,
-        isAudioReverted: reverted.has(leafKey(GENERAL_LEAVES.ambientStorageKey)),
+        /** Whether the audio on screen is the workflow's own, stored or just uploaded, rather than the organization's. */
+        hasOwnAudio: (patch: ConfigurationPatch) => hasPath(applyConfigurationPatch(configuration.own, patch), GENERAL_LEAVES.ambientStorageKey),
         /** Called when an upload begins; the result puts the uploaded file in the form. */
         beginAudioUpload: () => {
             const begun = audioReverts.current;

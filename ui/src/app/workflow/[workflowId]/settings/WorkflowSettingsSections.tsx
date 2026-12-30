@@ -301,7 +301,7 @@ function GeneralSection({
     const [externalPbxLeadHeaders, setExternalPbxLeadHeaders] = useState<string[]>(
         effective.external_pbx_lead_headers,
     );
-    const { reverted, edit, badgeOf, revertAudio, isAudioReverted, beginAudioUpload } = useGeneralRevert(configuration, {
+    const { reverted, edit, badgeOf, revertAudio, hasOwnAudio, beginAudioUpload } = useGeneralRevert(configuration, {
         setAmbientNoiseConfig, setMaxCallDuration, setMaxUserIdleTimeout, setUserTurnStopTimeout,
         setSmartTurnStopSecs, setTurnStartStrategy, setTurnStartMinWords, setTurnStopStrategy,
         setContextCompactionEnabled, setTtsCacheEnabled, setCallDispositionRows, setIncludeTranscriptEndTimestamps,
@@ -356,6 +356,7 @@ function GeneralSection({
         externalPbxLeadHeaders: externalPbxLeadHeaders.map((field) => field.trim()),
     }, reverted);
     const badge = badgeOf(patch);
+    const ownAudio = Boolean(ambientNoiseConfig.storage_key) && hasOwnAudio(patch);
     const isDirty = hasGeneralEdits(patch, editedName);
 
     useUnsavedChanges("general", isDirty);
@@ -528,20 +529,16 @@ function GeneralSection({
                                                 <Play className="w-3.5 h-3.5" />
                                             )}
                                         </Button>
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant="ghost"
-                                            className="h-6 w-6 p-0 shrink-0"
-                                            onClick={revertAudio}
-                                        >
-                                            <X className="w-3.5 h-3.5" />
-                                        </Button>
+                                        {ownAudio && (
+                                            <Button type="button" size="sm" variant="ghost" className="h-6 w-6 p-0 shrink-0" onClick={revertAudio}>
+                                                <X className="w-3.5 h-3.5" />
+                                            </Button>
+                                        )}
                                     </div>
                                 )}
 
-                                {/* Also beside the organization's audio while the way back is pending: another file can still take its place. */}
-                                {(!ambientNoiseConfig.storage_key || isAudioReverted) && (
+                                {/* Also beside the organization's audio: a file of the workflow's own can take its place. */}
+                                {!ownAudio && (
                                     <AmbientAudioUpload inputRef={ambientFileInputRef} isUploading={isUploadingAudio} onFile={handleAmbientFileUpload} />
                                 )}
 
