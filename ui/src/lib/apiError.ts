@@ -38,6 +38,13 @@ export function detailFromError(err: unknown, fallback = "Request failed"): stri
     return fallback;
 }
 
+/** A settings save landed, but re-reading the configuration failed: the page still shows what was stored before it. */
+export class SavedNotReloadedError extends Error {
+    constructor() {
+        super("Saved, but reloading the configuration failed; reload the page");
+    }
+}
+
 /**
  * The message of a rejected settings save: it rejects with an Error the hook
  * built (a backend detail, or one of the "not loaded" / "saved but reload

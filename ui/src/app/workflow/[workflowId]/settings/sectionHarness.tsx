@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { UnsavedChangesProvider } from "@/context/UnsavedChangesContext";
 import { applyConfigurationPatch, type ConfigurationPatch, type SparseDocument } from "@/lib/workflowConfigurationLeaves";
@@ -27,9 +27,11 @@ export function SectionHarness({ section, base, initialOwn, save, classifierProm
     classifierPrompt?: string;
 }) {
     const [own, setOwn] = useState(initialOwn);
+    // The same object until something is saved, like the page's.
+    const configuration = useMemo(() => resolveWorkflowConfigurations({ effective: merge(base, own), own, base }), [base, own]);
     return <UnsavedChangesProvider><WorkflowSettingsSections
         workflowId={7} workflowName="Clinic bot" hide={SECTION_IDS.filter((id) => id !== section)}
-        configurationState={resolveWorkflowConfigurations({ effective: merge(base, own), own, base })}
+        configurationState={configuration}
         defaultCallDispositions={[{ code: "lead", description: "Lead" }]} defaultAnswerClassifierPrompt={classifierPrompt} textChatInactivityTimeoutConstraints={null} widgetTextDefaults={null}
         templateContextVariables={{}} saveTemplateContextVariables={async () => {}} saveDictionary={async () => {}}
         saveWorkflowConfigurations={async (patch) => { await save(patch); setOwn(applyConfigurationPatch(own, patch)); }}
