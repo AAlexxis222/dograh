@@ -33,6 +33,12 @@ describe("InheritedBadge", () => {
         expect(screen.getByText(mark)).toBeTruthy();
     });
 
+    it("names an empty organization value in words", () => {
+        render(<InheritedBadge path={["dictionary"]} configuration={{ ...configuration, own: { dictionary: "mine" } }} patch={EMPTY_PATCH} onRevert={vi.fn()} />);
+        expect(screen.getByRole("button").textContent).toBe("Use organization default (empty)");
+        expect(screen.getByText("Custom").title).toBe("Set on this workflow; the organization default is empty.");
+    });
+
     it("renders nothing for leaves that cannot be inherited", () => {
         const { container } = render(<InheritedBadge path={["external_pbx_lead_headers"]} configuration={configuration} patch={EMPTY_PATCH} />);
         expect(container.innerHTML).toBe("");
