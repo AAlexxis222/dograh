@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import math
 import reprlib
 import types
 import typing
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from decimal import Decimal
 from fnmatch import fnmatchcase
@@ -1363,15 +1365,21 @@ def _has_opinion(member: Any, value: Any) -> bool:
 
 
 def _scalar_shape_error(model: Any, value: Any, path: str) -> str | None:
-    """A boolean on a numeric field, or a text outside a closed set.
+    """A boolean on a numeric field, a text outside a closed set, or one that reads as
+    no finite number, which the JSON of a request cannot carry.
 
-    A number written as text passes: the provider's model reads it, and stored
-    documents, which this check sees too, may carry one.
+    Any other number written as text passes: the provider's model reads it, and
+    stored documents, which this check sees too, may carry one.
     """
     if typing.get_origin(model) is Literal and isinstance(value, str):
         return _one_of(path, value, frozenset(typing.get_args(model)))
     if isinstance(value, bool) and model in (int, float, Decimal):
         return f"{path}: wrong type"
+    if model is float and isinstance(value, str):
+        # A text that is no number is left to the model's own validation.
+        with suppress(ValidationError):
+            if not math.isfinite(_adapter(float).validate_python(value)):
+                return f"{path}: must be a finite number"
     return None
 
 
