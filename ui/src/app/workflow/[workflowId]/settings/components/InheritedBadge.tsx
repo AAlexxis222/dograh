@@ -14,6 +14,8 @@ export interface InheritedBadgeProps {
     reverted?: ReadonlySet<string>;
     /** Omitted ⇒ the leaf cannot be inherited ⇒ nothing renders. */
     onRevert?: (path: LeafPath) => void;
+    /** Offers, while a revert is pending, to drop it. */
+    onKeep?: () => void;
     formatBase?: (value: unknown) => string;
 }
 
@@ -27,6 +29,24 @@ const defaultFormatBase = (value: unknown): string => {
     return text.length > MAX_BASE_LABEL_LENGTH ? `${text.slice(0, MAX_BASE_LABEL_LENGTH)}…` : text;
 };
 
+/** The badge with the action it offers beside it. */
+function BadgeWithAction({ badge, onClick, children }: { badge: React.ReactNode; onClick: () => void; children: React.ReactNode }) {
+    return (
+        <span className="flex flex-wrap items-center gap-x-2">
+            {badge}
+            <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="h-auto shrink p-0 text-left text-xs font-normal whitespace-normal"
+                onClick={onClick}
+            >
+                {children}
+            </Button>
+        </span>
+    );
+}
+
 /**
  * Says whether a setting comes from the organization or from this workflow, and
  * offers the way back to the organization value. Provenance is "own has that
@@ -38,23 +58,26 @@ export function InheritedBadge({
     configuration,
     reverted,
     onRevert,
+    onKeep,
     formatBase = defaultFormatBase,
 }: InheritedBadgeProps) {
     if (!onRevert) return null;
 
     const pending = reverted?.has(leafKey(path)) ?? false;
     if (pending || !hasPath(configuration.own, path)) {
-        return (
+        const badge = (
             <Badge variant="outline" className="font-normal text-muted-foreground">
                 {pending ? "Inherited · unsaved" : "Inherited"}
             </Badge>
         );
+        if (!pending || !onKeep) return badge;
+        return <BadgeWithAction badge={badge} onClick={onKeep}>Keep this workflow&apos;s settings</BadgeWithAction>;
     }
 
     const base = getAtPath(configuration.base, path);
     const baseLabel = base === undefined ? "" : ` (${formatBase(base)})`;
     return (
-        <span className="flex flex-wrap items-center gap-x-2">
+        <BadgeWithAction onClick={() => onRevert(path)} badge={
             <Badge
                 variant="secondary"
                 className="font-normal"
@@ -62,15 +85,8 @@ export function InheritedBadge({
             >
                 Custom
             </Badge>
-            <Button
-                type="button"
-                variant="link"
-                size="sm"
-                className="h-auto shrink p-0 text-left text-xs font-normal whitespace-normal"
-                onClick={() => onRevert(path)}
-            >
-                Use organization default{baseLabel}
-            </Button>
-        </span>
+        }>
+            Use organization default{baseLabel}
+        </BadgeWithAction>
     );
 }

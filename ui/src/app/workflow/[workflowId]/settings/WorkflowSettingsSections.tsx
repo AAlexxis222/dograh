@@ -28,6 +28,7 @@ import { useAudioPlayback } from "@/hooks/useAudioPlayback";
 import { saveErrorMessage } from "@/lib/apiError";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import logger from "@/lib/logger";
+import { cn } from "@/lib/utils";
 import {
     type ConfigurationPatch,
     hasPath,
@@ -1216,10 +1217,13 @@ function VoicemailSection({
     const {
         enabled, setEnabled, useWorkflowLlm, setUseWorkflowLlm, provider, setProvider, storedProvider,
         model, setModel, apiKey, setApiKey, systemPrompt, setSystemPrompt, settlePrompt,
-        answerSettings, setAnswerSettings, pendingRevert, reverts, revert, patch,
+        answerSettings, setAnswerSettings, pendingRevert, revert, keepOwn, patch,
     } = useVoicemailForm(configuration, defaultAnswerClassifierPrompt);
     const [isSaving, setIsSaving] = useState(false);
     const isDirty = !isPatchEmpty(patch);
+    // Going back only drops the workflow's block, so it asks for no message.
+    const messageMissing = !pendingRevert && enabled && isVoicemailMessageMissing(answerSettings);
+    const locked = isSaving || pendingRevert;
 
     useUnsavedChanges("voicemail", isDirty);
 
@@ -1246,6 +1250,7 @@ function VoicemailSection({
                         configuration={configuration}
                         reverted={pendingRevert ? new Set([leafKey(VOICEMAIL_PATH)]) : undefined}
                         onRevert={revert}
+                        onKeep={keepOwn}
                         formatBase={formatVoicemailBase}
                     />
                 }>
@@ -1258,7 +1263,7 @@ function VoicemailSection({
                     </span>
                 </CardDescription>
             </CardHeader>
-            <CardContent inert={isSaving} className="space-y-4">
+            <CardContent inert={locked} className={cn("space-y-4", locked && "opacity-50")}>
                 <div className="flex items-center space-x-2 rounded-md border bg-muted/20 p-2">
                     <Switch id="voicemail-enabled" checked={enabled} onCheckedChange={setEnabled} />
                     <Label htmlFor="voicemail-enabled">Enable voicemail and screening handling</Label>
@@ -1266,7 +1271,8 @@ function VoicemailSection({
 
                 {enabled && (
                     <>
-                        <AnswerSupervisorFields key={reverts} value={answerSettings} onChange={setAnswerSettings} />
+                        {/* Re-mounted with the block: it keeps its own text or recording choice. */}
+                        <AnswerSupervisorFields key={String(pendingRevert)} value={answerSettings} onChange={setAnswerSettings} />
                         <details className="rounded-md border p-3">
                             <summary className="cursor-pointer text-sm font-medium">Classification model</summary>
                             <div className="mt-3 space-y-3">
@@ -1325,7 +1331,7 @@ function VoicemailSection({
             </CardContent>
             <CardFooter className="justify-end gap-3 border-t pt-6">
                 {isDirty && <span className="text-xs text-muted-foreground">Unsaved changes</span>}
-                <Button onClick={handleSave} disabled={isSaving || !isDirty || (enabled && isVoicemailMessageMissing(answerSettings))}>
+                <Button onClick={handleSave} disabled={isSaving || !isDirty || messageMissing}>
                     {isSaving ? "Saving..." : "Save Voicemail Settings"}
                 </Button>
             </CardFooter>

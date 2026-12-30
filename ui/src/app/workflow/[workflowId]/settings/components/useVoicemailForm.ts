@@ -57,6 +57,11 @@ function useClassifierPrompt(savedPrompt: string | undefined, builtIn: string, i
             setSystemPrompt(nextPrompt || builtIn);
             setPromptEdited(false);
         },
+        /** Drops an unsaved edit of the box. */
+        resetPrompt: () => {
+            setSystemPrompt(savedPrompt || builtIn);
+            setPromptEdited(false);
+        },
     };
 }
 
@@ -66,31 +71,20 @@ export function useVoicemailForm(configuration: WorkflowConfigurationState, buil
     const organization = configuration.base.voicemail_detection;
     const stored = withDefaults(voicemailDetection);
     const [fields, setFields] = useState(() => readFields(stored));
-    const { systemPrompt, nextPrompt, writePrompt, settlePrompt } = useClassifierPrompt(stored.system_prompt, builtInPrompt, organization?.system_prompt);
-    // Set ⇒ the save drops the workflow's own voicemail block. The whole block,
-    // never a leaf: without a provider in it the server puts the stored key back.
+    const { systemPrompt, nextPrompt, writePrompt, settlePrompt, resetPrompt } = useClassifierPrompt(stored.system_prompt, builtInPrompt, organization?.system_prompt);
+    // Set ⇒ the form shows the organization's block and the save drops the
+    // workflow's own. The whole block, never a leaf: it has one key and one
+    // provider, and the server deletes a stored key whose provider changes.
     const [pendingRevert, setPendingRevert] = useState(false);
-    // Re-mounts the answer fields, which keep their own text or recording choice.
-    const [reverts, setReverts] = useState(0);
 
-    const revert = () => {
-        const inherited = withDefaults(organization);
-        setPendingRevert(true);
-        setReverts((count) => count + 1);
-        setFields(readFields(inherited));
-        writePrompt(inherited.system_prompt || builtInPrompt);
-    };
-
-    // An edit cancels a pending revert. The block then stays stored with its own
-    // key, so the box goes back to that one instead of the organization's.
-    const cancelRevert = () => {
-        if (pendingRevert) setFields((current) => ({ ...current, apiKey: stored.api_key || "" }));
+    const keepOwn = () => {
         setPendingRevert(false);
+        setFields(readFields(stored));
+        resetPrompt();
     };
-    const edit = <K extends keyof VoicemailFields>(field: K) => (value: VoicemailFields[K]) => {
-        cancelRevert();
+
+    const edit = <K extends keyof VoicemailFields>(field: K) => (value: VoicemailFields[K]) =>
         setFields((current) => ({ ...current, [field]: value }));
-    };
 
     const patch: ConfigurationPatch = useMemo(() => {
         if (pendingRevert) return { set: [], unset: [VOICEMAIL_PATH] };
@@ -106,25 +100,24 @@ export function useVoicemailForm(configuration: WorkflowConfigurationState, buil
         }, configuration.own);
     }, [pendingRevert, fields, nextPrompt, voicemailDetection, configuration.own]);
 
+    const inherited = withDefaults(organization);
+    const shown = pendingRevert
+        ? { ...readFields(inherited), systemPrompt: inherited.system_prompt || builtInPrompt, storedProvider: inherited.provider }
+        : { ...fields, systemPrompt, storedProvider: stored.provider };
+
     return {
-        ...fields,
-        systemPrompt,
-        // The organization's provider is offered too: going back shows it.
-        storedProvider: fields.provider === organization?.provider ? fields.provider : stored.provider,
+        ...shown,
         setEnabled: edit("enabled"),
         setUseWorkflowLlm: edit("useWorkflowLlm"),
         setProvider: edit("provider"),
         setModel: edit("model"),
         setApiKey: edit("apiKey"),
         setAnswerSettings: edit("answerSettings"),
-        setSystemPrompt: (text: string) => {
-            cancelRevert();
-            writePrompt(text);
-        },
+        setSystemPrompt: writePrompt,
         settlePrompt,
         pendingRevert,
-        reverts,
-        revert,
+        revert: () => setPendingRevert(true),
+        keepOwn,
         patch,
     };
 }
