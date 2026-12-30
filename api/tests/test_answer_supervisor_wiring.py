@@ -688,6 +688,24 @@ def test_a_detector_takes_the_whole_tuning_that_was_not_written_for_another_mode
     assert (sent["temperature"], sent["top_p"]) == (0.4, 0.5)
 
 
+def test_a_detector_on_another_provider_takes_its_own_section_and_not_the_common_one():
+    def request(llm_tuning):
+        return _classifier_request(
+            {"provider": "groq", "model": "llama-3.3-70b-versatile"},
+            {"provider": "openai", "model": "gpt-5-mini"},
+            llm_tuning,
+            {"voicemail": True},
+        )
+
+    # Written for the conversation's model too, and this one refuses it.
+    common = {"_all": {"settings": {"temperature": 0.4}}}
+    own = {"openai": {"settings": {"seed": 7}, "options": {"verbosity": "low"}}}
+    assert request(common) == request({})
+    sent = request({**common, **own})
+    assert sent == request(own)
+    assert (sent["seed"], sent["verbosity"]) == (7, "low")
+
+
 @pytest.mark.parametrize("role", ["conversation", "extraction", "inference"])
 def test_the_tuned_cap_still_reaches_the_other_roles(role):
     llm = create_llm_service(
