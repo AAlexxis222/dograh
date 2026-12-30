@@ -10,6 +10,7 @@ from loguru import logger
 from api.db import db_client
 from api.enums import WorkflowRunMode
 from api.errors.failure import mark_failure_reported, url_origin
+from api.errors.knob_refusal import CONNECTION_REFUSALS
 from api.errors.masked_secret import MaskedSecretUnmatched
 from api.schemas.answer_supervisor import (
     resolve_answer_supervisor_config,
@@ -173,7 +174,7 @@ def _create_classifier_llm(voicemail_config, *, user_config, correlation_id, tun
         except HTTPException as exc:
             # Some of the factory's refusals carry a plain string.
             refusal = exc.detail if isinstance(exc.detail, dict) else {}
-            if refusal.get("code") != "api_key_missing":
+            if refusal.get("code") not in CONNECTION_REFUSALS:
                 raise
     llm = create_llm_service(
         user_config,

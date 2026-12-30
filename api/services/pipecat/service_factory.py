@@ -20,7 +20,7 @@ from api.errors.failure import (
     classify_exception,
     log_failure,
 )
-from api.errors.knob_refusal import HTTP_STATUS, KnobRefusal
+from api.errors.knob_refusal import HTTP_STATUS, KnobRefusal, http_refusals
 from api.services.configuration.client_urls import (
     elevenlabs_realtime_stt_host,
     elevenlabs_websocket_url,
@@ -1839,6 +1839,7 @@ _LLM_KEY_REQUIRED = frozenset(
 )
 
 
+@http_refusals
 def _require_llm_connection(
     provider: str,
     api_key: str | None,
@@ -1849,6 +1850,7 @@ def _require_llm_connection(
     base_url: str | None,
 ) -> None:
     """Refuse a provider missing a key or an address it cannot be built without."""
+    code = "api_key_missing"
     if provider in _LLM_KEY_REQUIRED:
         required = (("api_key", "API key", api_key),)
     elif provider == ServiceProviders.AWS_BEDROCK.value:
@@ -1864,8 +1866,10 @@ def _require_llm_connection(
         required = (("project_id", "project ID", project_id),)
     # These two have no host of their own.
     elif provider == ServiceProviders.AZURE.value:
+        code = "address_missing"
         required = (("endpoint", "endpoint", endpoint),)
     elif provider == ServiceProviders.SPEACHES.value:
+        code = "address_missing"
         required = (("base_url", "base URL", base_url),)
     else:
         return
@@ -1873,14 +1877,11 @@ def _require_llm_connection(
     name = ServiceProviders(provider).value
     for field, label, value in required:
         if not value:
-            raise HTTPException(
-                status_code=400,
-                detail=KnobRefusal(
-                    code="api_key_missing",
-                    where=f"llm.{name}.{field}",
-                    reason=f"the {name} LLM has no {label}",
-                    hint=f"set the {label} of the {name} connection this agent uses",
-                ).as_detail(),
+            raise KnobRefusal(
+                code=code,
+                where=f"llm.{name}.{field}",
+                reason=f"the {name} LLM has no {label}",
+                hint=f"set the {label} of the {name} connection this agent uses",
             )
 
 
