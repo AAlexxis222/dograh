@@ -541,6 +541,16 @@ async def _wait_for_quiescence(
     )
 
 
+def _bind_agent_to_run(agent, workflow_run, run_definition, run_configs) -> None:
+    """What the final extraction freezes about the agent that spoke."""
+    agent.service_tuning = run_configs.get("service_tuning")
+    agent.workflow_id = workflow_run.workflow_id
+    agent.definition_id = run_definition.id
+    agent.model_configuration_snapshot = dict(
+        workflow_run.model_configuration_snapshot or {}
+    )
+
+
 async def execute_text_chat_pending_turn(
     *,
     workflow_run_id: int,
@@ -768,12 +778,7 @@ async def execute_text_chat_pending_turn(
         # its extraction for the completion worker.
         defer_final_extraction=True,
     )
-    engine.active_agent.service_tuning = run_configs.get("service_tuning")
-    engine.active_agent.workflow_id = workflow.id
-    engine.active_agent.definition_id = run_definition.id
-    engine.active_agent.model_configuration_snapshot = dict(
-        workflow_run.model_configuration_snapshot or {}
-    )
+    _bind_agent_to_run(engine.active_agent, workflow_run, run_definition, run_configs)
     engine._gathered_context = dict(base_checkpoint["gathered_context"])
     capture_processor = _TextChatCaptureProcessor(
         response_window, context, engine, on_event=on_event
@@ -1076,11 +1081,8 @@ async def freeze_text_chat_final_extraction(
             call_dispositions=call_dispositions,
             defer_final_extraction=True,
         )
-        engine.active_agent.service_tuning = run_configs.get("service_tuning")
-        engine.active_agent.workflow_id = workflow_run.workflow_id
-        engine.active_agent.definition_id = run_definition.id
-        engine.active_agent.model_configuration_snapshot = dict(
-            workflow_run.model_configuration_snapshot or {}
+        _bind_agent_to_run(
+            engine.active_agent, workflow_run, run_definition, run_configs
         )
         await engine.freeze_final_extraction_standalone(
             workflow_graph.nodes.get(current_node_id),

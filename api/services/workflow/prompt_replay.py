@@ -337,6 +337,25 @@ def replay_sample_metrics(results):
     return metrics
 
 
+async def _replay_models(organization_id, definition):
+    """The models and the tuning a run of this definition would have."""
+    resolved = await resolve_model_configuration(
+        organization_id,
+        workflow_override=get_workflow_model_override(
+            definition.workflow_configurations or {}
+        ),
+    )
+    if resolved.effective.is_realtime:
+        raise ValueError("Replay currently requires a text LLM configuration")
+    run_configs = await load_effective_workflow_configurations(
+        db_client, organization_id=organization_id, definition_id=definition.id
+    )
+    return (
+        resolved.effective.model_copy(update={"llm_fallback": None}),
+        run_configs.effective.get("service_tuning"),
+    )
+
+
 async def compare_recent_prompts(
     *,
     organization_id,
@@ -352,21 +371,7 @@ async def compare_recent_prompts(
     items = [item for run in runs for item in reconstruct_replay_turns(run, graph)][
         :max_turns
     ]
-    resolved = await resolve_model_configuration(
-        organization_id,
-        workflow_override=get_workflow_model_override(
-            definition.workflow_configurations or {}
-        ),
-    )
-    if resolved.effective.is_realtime:
-        raise ValueError("Replay currently requires a text LLM configuration")
-    replay_config = resolved.effective.model_copy(update={"llm_fallback": None})
-    # The document a run of this definition freezes: a sample answers with it.
-    run_configs = (
-        await load_effective_workflow_configurations(
-            db_client, organization_id=organization_id, definition_id=definition.id
-        )
-    ).effective
+    replay_config, tuning = await _replay_models(organization_id, definition)
     has_recordings = await db_client.has_active_recordings(organization_id)
     functions = {
         node_id: await preview_node_functions(graph.nodes[node_id], organization_id)
@@ -403,7 +408,7 @@ async def compare_recent_prompts(
                     create_llm_service,
                     replay_config,
                     spoken_output=False,
-                    tuning=run_configs.get("service_tuning"),
+                    tuning=tuning,
                     role="conversation",
                 )
                 await llm._update_settings(_sample_settings(llm, prompt.text))
