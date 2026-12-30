@@ -1227,14 +1227,24 @@ def _cartesia_tts_settings(
         "model": config.model,
         "language": language,
     }
+    configured = {}
     if generation_config:
         settings_kwargs["generation_config"] = generation_config
+        configured = generation_config.model_dump(exclude_none=True)
     return build_settings(
         CartesiaTTSSettings,
         settings_kwargs,
-        # _build_msg calls .model_dump() on it (cartesia/tts.py:515-517),
-        # so the tuning document's plain object has to become the model.
-        coerce_settings(plan, {"generation_config": GenerationConfig.model_validate}),
+        # The service dumps it as a model, so the tuning document's plain object
+        # has to become one. It holds speed and volume, which are configured one
+        # by one: a tuned key replaces its own and leaves the others.
+        coerce_settings(
+            plan,
+            {
+                "generation_config": lambda tuned: GenerationConfig.model_validate(
+                    {**configured, **tuned}
+                )
+            },
+        ),
     )
 
 
