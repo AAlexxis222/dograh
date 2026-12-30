@@ -56,6 +56,14 @@ describe("voicemail and screening messages", () => {
         const recorded = { recording_id: null, recording_pk: 4 };
         expect(sent(leaf, { recording_pk: 3 }, recorded)).toEqual([recorded]);
     });
+
+    it.each(["voicemail_message", "screening_message"])("takes a %s with nothing to play for none at all", (leaf) => {
+        const emptied = { text: "", ...NO_RECORDING };
+        for (const before of [undefined, {}, { text: "" }]) expect(sent(leaf, before, emptied)).toEqual([]);
+        for (const before of [{ text: "House" }, { recording_pk: 3 }, { recording_id: "rec-3" }]) {
+            expect(sent(leaf, before, emptied)).toEqual([emptied]);
+        }
+    });
 });
 
 describe("classifier instructions", () => {

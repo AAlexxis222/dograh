@@ -226,6 +226,28 @@ it.each([
     expect(stored()).toEqual({ screening_wait_ms: 9000 });
 });
 
+it("has nothing to save once a message is typed and deleted where there was none", async () => {
+    open({ enabled: true });
+    type("Screening message", "x");
+    expect(screen.queryByText("Custom · unsaved")).not.toBeNull();
+    type("Screening message", "");
+    expect(screen.queryByText(/· unsaved/)).toBeNull();
+    expect(saveButton().disabled).toBe(true);
+    type("Screening wait (seconds)", "9");
+    await pressSave();
+    expect(stored()).toEqual({ screening_wait_ms: 9000 });
+});
+
+it.each([
+    ["the organization's", { text: "House" }, undefined],
+    ["the workflow's", {}, { text: "House" }],
+])("stores the empty text once %s message is emptied", async (_, inherited, own) => {
+    open({ enabled: true, screening_message: inherited }, own && { screening_message: own });
+    type("Screening message", "");
+    await pressSave();
+    expect(stored()).toEqual({ screening_message: { text: "", recording_id: null, recording_pk: null } });
+});
+
 it("shows the organization's recorded message after going back from a written one", () => {
     open({ ...LEAVE_MESSAGE, voicemail_message: { recording_pk: 3 } }, { voicemail_message: WRITTEN });
     const format = () => (screen.getAllByLabelText("Message format")[0] as HTMLSelectElement).value;
