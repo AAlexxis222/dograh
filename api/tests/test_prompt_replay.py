@@ -17,6 +17,7 @@ from api.services.pipecat.realtime_feedback_events import (
     build_ttfb_metric_event,
     build_user_transcription_event,
 )
+from api.services.pipecat.service_factory import DograhGoogleLLMService
 from api.services.workflow import prompt_replay
 from api.services.workflow.prompt_replay import (
     reconstruct_replay_turns,
@@ -393,6 +394,9 @@ async def _replayed(monkeypatch, llm, llm_tuning):
 
 
 def _caps(client):
+    if isinstance(client, DograhGoogleLLMService):
+        sent = client._build_generation_params()
+        return {"max_output_tokens": sent["max_output_tokens"]}
     build = (
         responses_payload
         if isinstance(client, DograhOpenAIResponsesLLMService)
@@ -442,6 +446,14 @@ _RESPONSES = {"llm": {"openai": {"options": {"api": "responses"}}}}
         ("hopper", "llama-3.3-70b", _cap("_all", max_tokens=60), {"max_tokens": 2048}),
         # Untuned, it answers with tools at an effort a tuned call is refused at.
         ("openai", "gpt-6-luna", None, {"max_completion_tokens": 2048}),
+        # Its service has a cap by default, which is not the agent's.
+        ("google", "gemini-2.5-flash", None, {"max_output_tokens": 2048}),
+        (
+            "google",
+            "gemini-2.5-flash",
+            _cap("google", max_tokens=60),
+            {"max_output_tokens": 60},
+        ),
         # Neither of these caps the model that is sampled.
         ("openai", "gpt-4.1", _cap("groq", max_tokens=60), {"max_tokens": 2048}),
         ("openai", "gpt-4.1", _cap("_all", max_tokens=None), {"max_tokens": 2048}),
