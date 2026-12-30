@@ -196,6 +196,25 @@ it("shows the organization's recorded message after going back from a written on
     expect(format()).toBe("audio");
 });
 
+it("offers neither way out while it saves, since the save re-seeds it", async () => {
+    let land: () => void = () => {};
+    save.mockImplementation(() => new Promise<void>((resolve) => { land = resolve; }));
+    open(ORGANIZATION, OWN);
+    type("Classifier instructions", "Contestador");
+    await pressSave();
+    expect((wayBack() as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(wayBack()!);
+    expect(screen.queryByText("Inherited · unsaved")).toBeNull();
+    await act(async () => { land(); });
+    expect((wayBack() as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(wayBack()!);
+    await pressSave();
+    expect((keep() as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { land(); });
+    screen.getByText("Inherited");
+});
+
 it("takes no edits while it saves, since the save re-seeds it", async () => {
     let land: () => void = () => {};
     save.mockReturnValueOnce(new Promise<void>((resolve) => { land = resolve; }));

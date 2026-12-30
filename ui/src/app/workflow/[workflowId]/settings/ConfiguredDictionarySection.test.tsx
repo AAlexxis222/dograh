@@ -96,3 +96,15 @@ it("takes no edits while it saves, since the save re-seeds it", async () => {
     await act(async () => { land(); });
     expect(locked()).toBe(false);
 });
+
+it("offers no way back while it saves, since the save re-seeds it", async () => {
+    let land: () => void = () => {};
+    render(section("net metering", () => new Promise<void>((resolve) => { land = resolve; })));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "tretinoin" } });
+    await pressSave();
+    expect((wayBack() as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(wayBack()!);
+    expect(words()).toBe("tretinoin");
+    await act(async () => { land(); });
+    expect((wayBack() as HTMLButtonElement).disabled).toBe(false);
+});
