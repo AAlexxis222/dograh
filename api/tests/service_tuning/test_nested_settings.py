@@ -129,43 +129,10 @@ _NOT_ONE_OF = "must be one of"
 @pytest.mark.parametrize(
     "path,value,where,error",
     [
-        # A number written as a string, which the ranges skip and the model converts.
-        ("tts.cartesia.generation_config", {"speed": "9"}, ".speed", _WRONG_TYPE),
-        ("tts.cartesia.generation_config", {"volume": "50"}, ".volume", _WRONG_TYPE),
-        (
-            "stt.gladia.pre_processing",
-            {"speech_threshold": "0.5"},
-            ".speech_threshold",
-            _WRONG_TYPE,
-        ),
-        (
-            "llm.google.thinking",
-            {"thinking_budget": "1024"},
-            ".thinking_budget",
-            _WRONG_TYPE,
-        ),
-        (
-            "realtime.google_realtime.context_window_compression",
-            {"trigger_tokens": "1000"},
-            ".trigger_tokens",
-            _WRONG_TYPE,
-        ),
-        (
-            "llm.openrouter.provider",
-            {"preferred_max_latency": "3"},
-            ".preferred_max_latency",
-            _WRONG_TYPE,
-        ),
         (
             "llm.openrouter.provider",
             {"preferred_max_latency": True},
             ".preferred_max_latency",
-            _WRONG_TYPE,
-        ),
-        (
-            "llm.openrouter.provider",
-            {"preferred_max_latency": {"p50": "3"}},
-            ".preferred_max_latency.p50",
             _WRONG_TYPE,
         ),
         (
@@ -225,6 +192,28 @@ def test_a_value_inside_a_nested_object_is_checked_like_a_flat_one(
     )
     assert len(errors) == 1
     assert f"{kind}.{provider}.settings.{name}{where}: {error}" in errors[0]
+
+
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        ("tts.cartesia.generation_config", {"speed": "9", "volume": "50"}),
+        ("stt.gladia.pre_processing", {"speech_threshold": "0.5"}),
+        ("llm.google.thinking", {"thinking_budget": "1024"}),
+        (
+            "realtime.google_realtime.context_window_compression",
+            {"trigger_tokens": "1000"},
+        ),
+        ("llm.openrouter.provider", {"preferred_max_latency": "3"}),
+        ("llm.openrouter.provider", {"preferred_max_latency": {"p50": "3"}}),
+    ],
+)
+def test_a_number_written_as_text_inside_a_nested_object_is_accepted(path, value):
+    # The provider's model reads it, and stored documents may carry one: this
+    # check also runs when the organization defaults are read.
+    kind, provider, name = path.split(".")
+    tuning = {kind: {provider: {"settings": {name: value}}}}
+    assert specs.validate_service_tuning(tuning) == []
 
 
 @pytest.mark.parametrize(

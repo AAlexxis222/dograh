@@ -2,12 +2,19 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from api.routes.organization import router
 from api.schemas.workflow_configurations import (
     MAX_CALL_DURATION_SECONDS,
     WorkflowConfigurationDefaults,
     schema_defaults_document,
 )
+from api.services import (
+    organization_workflow_configuration_defaults as organization_defaults,
+)
+from api.services.auth.depends import get_user_with_selected_organization
 from api.services.configuration.cascade import (
     ORGANIZATION_FORBIDDEN_KEYS,
     PASSTHROUGH_KEYS,
@@ -325,6 +332,64 @@ def test_effective_envelope_carries_warnings_and_the_shared_payload():
     assert set(EffectiveDefaultConfigurationsResponse.model_fields) - set(
         DefaultConfigurationsResponse.model_fields
     ) == {"warnings"}
+
+
+_CARTESIA_SPEED = "service_tuning.tts.cartesia.settings.generation_config.speed"
+
+
+def test_stored_defaults_with_numbers_as_text_are_served(monkeypatch):
+    stored = {
+        "service_tuning": {
+            "stt": {
+                "gladia": {"settings": {"pre_processing": {"speech_threshold": "0.5"}}}
+            },
+            "tts": {"cartesia": {"settings": {"generation_config": {"speed": "9"}}}},
+            "llm": {"google": {"settings": {"thinking": {"thinking_budget": "1024"}}}},
+        }
+    }
+    monkeypatch.setattr(
+        organization_defaults.db_client,
+        "get_configuration_value",
+        AsyncMock(return_value=stored),
+    )
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_user_with_selected_organization] = lambda: (
+        SimpleNamespace(id=1, selected_organization_id=11)
+    )
+    response = TestClient(app).get(
+        "/organizations/workflow-configuration-effective-defaults"
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["warnings"] == [
+        f"{_CARTESIA_SPEED}: 9.0 clamped to 1.5 (source=organization)"
+    ]
+
+
+def _tts_tuned(provider, settings):
+    resolved = _resolve(
+        {}, {"service_tuning": {"tts": {provider: {"settings": settings}}}}
+    )
+    effective = resolved.effective["service_tuning"]["tts"][provider]["settings"]
+    return effective, resolved.warnings
+
+
+def test_a_number_as_text_inside_a_nested_object_is_held_to_its_range():
+    effective, warnings = _tts_tuned("cartesia", {"generation_config": {"speed": "9"}})
+    assert effective == {"generation_config": {"speed": 1.5}}
+    assert warnings == [f"{_CARTESIA_SPEED}: 9.0 clamped to 1.5 (source=workflow)"]
+
+
+@pytest.mark.parametrize(
+    "value", ["1.2", "fast", "", "9x", "1,5", "nan", "true", True, None, [], {}]
+)
+def test_a_nested_value_in_range_or_not_a_number_is_left_as_it_is(value):
+    settings = {"generation_config": {"speed": value}}
+    assert _tts_tuned("cartesia", settings) == (settings, [])
+
+
+def test_a_flat_number_as_text_is_left_as_it_is():
+    assert _tts_tuned("minimax", {"speed": "9"}) == ({"speed": "9"}, [])
 
 
 def test_workflow_effective_layers_are_consistent():

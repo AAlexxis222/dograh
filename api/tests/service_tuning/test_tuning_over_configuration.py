@@ -434,6 +434,10 @@ _CARTESIA_CONFIGURED = {"speed": 1.2, "volume": 0.8}
         # Each value inside is held to its own range.
         ({}, {"speed": 9, "volume": 9}, {"speed": 1.5, "volume": 2.0}),
         ({}, {"speed": 0.1, "volume": 0.1}, {"speed": 0.6, "volume": 0.5}),
+        # The model reads a number written as text, so the range does too.
+        ({}, {"speed": "9", "volume": "0.1"}, {"speed": 1.5, "volume": 0.5}),
+        ({}, {"speed": " 1e1 ", "volume": "inf"}, {"speed": 1.5, "volume": 2.0}),
+        ({}, {"speed": "1.2"}, {"speed": 1.2}),
     ],
 )
 def test_cartesia_generation_config(configured, tuned, sent):
