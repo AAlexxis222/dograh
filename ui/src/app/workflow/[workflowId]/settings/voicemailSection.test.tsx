@@ -1,14 +1,12 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { type ComponentProps, useState } from "react";
+import type { ComponentProps } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import type { LLMConfigSelector } from "@/components/LLMConfigSelector";
-import { UnsavedChangesProvider } from "@/context/UnsavedChangesContext";
 import { createUuid } from "@/lib/uuid";
-import { applyConfigurationPatch, type ConfigurationPatch, type SparseDocument } from "@/lib/workflowConfigurationLeaves";
-import { resolveWorkflowConfigurations } from "@/types/workflow-configurations";
+import type { ConfigurationPatch } from "@/lib/workflowConfigurationLeaves";
 
-import { WorkflowSettingsSections } from "./WorkflowSettingsSections";
+import { SectionHarness } from "./sectionHarness";
 
 type SelectorProps = ComponentProps<typeof LLMConfigSelector>;
 
@@ -25,25 +23,13 @@ vi.mock("@/components/LLMConfigSelector", () => ({
 vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
 
 const save = vi.fn<(patch: ConfigurationPatch) => Promise<void>>();
-const OTHER_SECTIONS = ["general", "models", "variables", "dictionary", "prompt-caching", "deployment", "report", "identity"];
-
-/** The voicemail section of a workflow whose saves land and are read back. */
-function Workflow({ inherited, initialOwn }: { inherited: object; initialOwn: SparseDocument }) {
-    const [own, setOwn] = useState(initialOwn);
-    const base = { voicemail_detection: inherited };
-    const effective = { voicemail_detection: { ...inherited, ...(own.voicemail_detection as object) } };
-    return <UnsavedChangesProvider><WorkflowSettingsSections
-        workflowId={7} workflowName="Clinic bot" hide={OTHER_SECTIONS}
-        configurationState={resolveWorkflowConfigurations({ effective, own, base })}
-        defaultCallDispositions={[]} defaultAnswerClassifierPrompt="Built-in text" textChatInactivityTimeoutConstraints={null} widgetTextDefaults={null}
-        templateContextVariables={{}} saveTemplateContextVariables={vi.fn()} saveDictionary={vi.fn()}
-        saveWorkflowConfigurations={async (patch) => { await save(patch); setOwn(applyConfigurationPatch(own, patch)); }}
-    /></UnsavedChangesProvider>;
-}
 
 /** Opens it on what the organization sets and, when given, the workflow's own block. */
 function open(inherited: object, ownBlock?: object) {
-    render(<Workflow inherited={inherited} initialOwn={ownBlock ? { voicemail_detection: ownBlock } : {}} />);
+    render(<SectionHarness
+        section="voicemail" base={{ voicemail_detection: inherited }} initialOwn={ownBlock ? { voicemail_detection: ownBlock } : {}}
+        save={save} classifierPrompt="Built-in text"
+    />);
 }
 
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
@@ -128,7 +114,10 @@ it("saves a key typed after going back", async () => {
 
 it("shows the organization's recorded message after going back from a written one", () => {
     const message = { enabled: true, voicemail_action: "leave_message" };
-    open({ ...message, voicemail_message: { recording_pk: 3 } }, { voicemail_message: { text: "Call us" } });
+    open(
+        { ...message, voicemail_message: { recording_pk: 3 } },
+        { voicemail_message: { text: "Call us", recording_id: null, recording_pk: null } },
+    );
     const format = () => (screen.getAllByLabelText("Message format")[0] as HTMLSelectElement).value;
     expect(format()).toBe("text");
     fireEvent.click(wayBack()!);

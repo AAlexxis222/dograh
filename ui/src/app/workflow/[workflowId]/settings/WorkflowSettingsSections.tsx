@@ -86,6 +86,8 @@ const NAV_ITEMS = [
     { id: "identity", label: "Agent UUID", icon: Fingerprint },
 ];
 
+export const SECTION_IDS = NAV_ITEMS.map(({ id }) => id);
+
 // ---------------------------------------------------------------------------
 // Section: Report
 // ---------------------------------------------------------------------------

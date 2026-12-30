@@ -1,12 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { UnsavedChangesProvider } from "@/context/UnsavedChangesContext";
-import { applyConfigurationPatch, type ConfigurationPatch, type SparseDocument } from "@/lib/workflowConfigurationLeaves";
-import { resolveWorkflowConfigurations } from "@/types/workflow-configurations";
+import type { ConfigurationPatch, SparseDocument } from "@/lib/workflowConfigurationLeaves";
 
-import { WorkflowSettingsSections } from "./WorkflowSettingsSections";
+import { SectionHarness } from "./sectionHarness";
 
 vi.mock("@/lib/auth", () => ({ useAuth: () => ({ user: null, loading: false }) }));
 vi.mock("@/context/OrgConfigContext", () => ({ useOrgConfig: () => ({ externalPbxIntegrationsEnabled: false }) }));
@@ -21,7 +18,6 @@ vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
 vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true })));
 
 const save = vi.fn<(patch: ConfigurationPatch) => void>();
-const OTHER_SECTIONS = ["models", "variables", "dictionary", "prompt-caching", "voicemail", "deployment", "report", "identity"];
 
 const BASE = {
     ambient_noise_configuration: { enabled: true, volume: 0.3 },
@@ -40,29 +36,8 @@ const BASE = {
     external_pbx_lead_headers: [],
 };
 
-/** The two layers as the API would merge them: objects by key, everything else replaced. */
-const merge = (base: SparseDocument, own: SparseDocument): SparseDocument => Object.fromEntries(
-    [...new Set([...Object.keys(base), ...Object.keys(own)])].map((key) => {
-        const [under, over] = [base[key], own[key]];
-        const isObject = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value);
-        if (isObject(under) && isObject(over)) return [key, { ...(under as object), ...(over as object) }];
-        return [key, over ?? under];
-    }),
-);
-
-/** The general section of a workflow whose saves land and are read back. */
-function Workflow({ base, initialOwn }: { base: SparseDocument; initialOwn: SparseDocument }) {
-    const [own, setOwn] = useState(initialOwn);
-    return <UnsavedChangesProvider><WorkflowSettingsSections
-        workflowId={7} workflowName="Clinic bot" hide={OTHER_SECTIONS}
-        configurationState={resolveWorkflowConfigurations({ effective: merge(base, own), own, base })}
-        defaultCallDispositions={[]} defaultAnswerClassifierPrompt="" textChatInactivityTimeoutConstraints={null} widgetTextDefaults={null}
-        templateContextVariables={{}} saveTemplateContextVariables={vi.fn()} saveDictionary={vi.fn()}
-        saveWorkflowConfigurations={async (patch) => { save(patch); setOwn(applyConfigurationPatch(own, patch)); }}
-    /></UnsavedChangesProvider>;
-}
-
-const open = (own: SparseDocument, base: SparseDocument = {}) => render(<Workflow base={{ ...BASE, ...base }} initialOwn={own} />);
+const open = (own: SparseDocument, base: SparseDocument = {}) =>
+    render(<SectionHarness section="general" base={{ ...BASE, ...base }} initialOwn={own} save={save} />);
 
 const input = (label: RegExp) => screen.getByLabelText(label) as HTMLInputElement;
 const type = (label: RegExp, value: string) => fireEvent.change(input(label), { target: { value } });
