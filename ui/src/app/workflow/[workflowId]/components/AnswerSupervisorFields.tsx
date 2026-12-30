@@ -11,7 +11,7 @@ import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import type { AnswerMessage, AnswerSupervisorSettings } from "@/types/workflow-configurations";
 
-const selectClass = "w-full rounded-md border bg-background p-2 text-sm";
+const selectClass = "w-full rounded-md border bg-background p-2 text-sm disabled:cursor-not-allowed disabled:opacity-50";
 
 export function readAnswerSupervisorSettings(config: AnswerSupervisorSettings): AnswerSupervisorSettings {
     const { listening_window_ms, human_utterance_max_ms,

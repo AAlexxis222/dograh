@@ -1183,7 +1183,6 @@ function VoicemailSection({
     const isDirty = !isPatchEmpty(patch);
     // Going back only drops the workflow's block, so it asks for no message.
     const messageMissing = !pendingRevert && enabled && isVoicemailMessageMissing(answerSettings);
-    const locked = isSaving || pendingRevert;
 
     useUnsavedChanges("voicemail", isDirty);
 
@@ -1225,71 +1224,75 @@ function VoicemailSection({
                     </span>
                 </CardDescription>
             </CardHeader>
-            <CardContent inert={locked} className={cn("space-y-4", locked && "opacity-50")}>
-                <div className="flex items-center space-x-2 rounded-md border bg-muted/20 p-2">
-                    <Switch id="voicemail-enabled" checked={enabled} onCheckedChange={setEnabled} />
-                    <Label htmlFor="voicemail-enabled">Enable voicemail and screening handling</Label>
-                </div>
+            <CardContent inert={isSaving} className={cn(isSaving && "opacity-50")}>
+                {/* Unlike inert, a disabled fieldset still opens its disclosures, so the organization's block can be read.
+                    The Radix selects open on pointerdown, which a browser also sends to a disabled button. */}
+                <fieldset disabled={pendingRevert} className="min-w-0 space-y-4 [&_button:disabled]:pointer-events-none">
+                    <div className="flex items-center space-x-2 rounded-md border bg-muted/20 p-2">
+                        <Switch id="voicemail-enabled" checked={enabled} onCheckedChange={setEnabled} />
+                        <Label htmlFor="voicemail-enabled">Enable voicemail and screening handling</Label>
+                    </div>
 
-                {enabled && (
-                    <>
-                        {/* Re-mounted with the block: it keeps its own text or recording choice. */}
-                        <AnswerSupervisorFields key={String(pendingRevert)} value={answerSettings} onChange={setAnswerSettings} />
-                        <details className="rounded-md border p-3">
-                            <summary className="cursor-pointer text-sm font-medium">Classification model</summary>
-                            <div className="mt-3 space-y-3">
-                                <div className="flex items-center space-x-2 rounded-md border bg-muted/20 p-2">
-                                    <Switch
-                                        id="voicemail-use-workflow-llm"
-                                        checked={useWorkflowLlm}
-                                        onCheckedChange={setUseWorkflowLlm}
-                                    />
-                                    <Label htmlFor="voicemail-use-workflow-llm">Use Workflow LLM</Label>
-                                    <Label className="ml-2 text-xs text-muted-foreground">
-                                        Use the LLM configured in your account settings.
-                                    </Label>
+                    {enabled && (
+                        <>
+                            {/* Re-mounted with the block: it keeps its own text or recording choice. */}
+                            <AnswerSupervisorFields key={String(pendingRevert)} value={answerSettings} onChange={setAnswerSettings} />
+                            <details className="rounded-md border p-3">
+                                <summary className="cursor-pointer text-sm font-medium">Classification model</summary>
+                                <div className="mt-3 space-y-3">
+                                    <div className="flex items-center space-x-2 rounded-md border bg-muted/20 p-2">
+                                        <Switch
+                                            id="voicemail-use-workflow-llm"
+                                            checked={useWorkflowLlm}
+                                            onCheckedChange={setUseWorkflowLlm}
+                                        />
+                                        <Label htmlFor="voicemail-use-workflow-llm">Use Workflow LLM</Label>
+                                        <Label className="ml-2 text-xs text-muted-foreground">
+                                            Use the LLM configured in your account settings.
+                                        </Label>
+                                    </div>
+
+                                    {!useWorkflowLlm && (
+                                        <LLMConfigSelector
+                                            provider={provider}
+                                            storedProvider={storedProvider}
+                                            onProviderChange={setProvider}
+                                            model={model}
+                                            onModelChange={setModel}
+                                            apiKey={apiKey}
+                                            onApiKeyChange={setApiKey}
+                                        />
+                                    )}
+
+                                    <div className="space-y-2">
+                                        <Label htmlFor="voicemail-system-prompt">Classifier instructions</Label>
+                                        <Textarea
+                                            id="voicemail-system-prompt"
+                                            disabled={isSaving}
+                                            rows={6}
+                                            maxLength={8000}
+                                            value={systemPrompt}
+                                            placeholder="Leave blank to use the built-in instructions."
+                                            onChange={e => setSystemPrompt(e.target.value)}
+                                        />
+                                        <p className="text-xs text-muted-foreground">
+                                            These instructions decide whether the answering party is a person, a
+                                            voicemail, a screening service or an IVR menu. Edit them when your
+                                            calls are not in English: describe the greetings and carrier
+                                            announcements your callers actually hear. Leave them unchanged to
+                                            keep following the built-in instructions as they improve; clear the
+                                            box to go back to them. The reply must be a single label —
+                                            CONVERSATION, VOICEMAIL, NO_MESSAGE, SCREENER, SCREENING_WAIT, IVR
+                                            or UNKNOWN. Anything else is read as UNKNOWN, which lets the call
+                                            through to the agent, so instructions that only answer CONVERSATION
+                                            or VOICEMAIL will silently disable screening and IVR handling.
+                                        </p>
+                                    </div>
                                 </div>
-
-                                {!useWorkflowLlm && (
-                                    <LLMConfigSelector
-                                        provider={provider}
-                                        storedProvider={storedProvider}
-                                        onProviderChange={setProvider}
-                                        model={model}
-                                        onModelChange={setModel}
-                                        apiKey={apiKey}
-                                        onApiKeyChange={setApiKey}
-                                    />
-                                )}
-
-                                <div className="space-y-2">
-                                    <Label htmlFor="voicemail-system-prompt">Classifier instructions</Label>
-                                    <Textarea
-                                        id="voicemail-system-prompt"
-                                        disabled={isSaving}
-                                        rows={6}
-                                        maxLength={8000}
-                                        value={systemPrompt}
-                                        placeholder="Leave blank to use the built-in instructions."
-                                        onChange={e => setSystemPrompt(e.target.value)}
-                                    />
-                                    <p className="text-xs text-muted-foreground">
-                                        These instructions decide whether the answering party is a person, a
-                                        voicemail, a screening service or an IVR menu. Edit them when your
-                                        calls are not in English: describe the greetings and carrier
-                                        announcements your callers actually hear. Leave them unchanged to
-                                        keep following the built-in instructions as they improve; clear the
-                                        box to go back to them. The reply must be a single label —
-                                        CONVERSATION, VOICEMAIL, NO_MESSAGE, SCREENER, SCREENING_WAIT, IVR
-                                        or UNKNOWN. Anything else is read as UNKNOWN, which lets the call
-                                        through to the agent, so instructions that only answer CONVERSATION
-                                        or VOICEMAIL will silently disable screening and IVR handling.
-                                    </p>
-                                </div>
-                            </div>
-                        </details>
-                    </>
-                )}
+                            </details>
+                        </>
+                    )}
+                </fieldset>
             </CardContent>
             <CardFooter className="justify-end gap-3 border-t pt-6">
                 {isDirty && <span className="text-xs text-muted-foreground">Unsaved changes</span>}
