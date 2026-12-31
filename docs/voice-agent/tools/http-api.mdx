@@ -152,7 +152,7 @@ When several tools run together, the first called tool with messages supplies th
 
 ### What the agent receives
 
-The agent gets the response's `status_code` and parsed body as `data`. `status` is `success` for responses below 400, and `error` for any 4xx or 5xx response, so a rejected request is never reported to the agent as a success. Timeouts and connection failures also come back with `status: "error"` and an `error` message. So does a response body over 2 MiB, or one that is not complete when the tool's timeout ends.
+The agent gets the response's `status_code` and parsed body as `data`. `status` is `success` for 2xx responses, and `error` for any other, so a rejected or redirected request is never reported to the agent as a success. Timeouts and connection failures also come back with `status: "error"` and an `error` message. So does a response body over 2 MiB, or one that is not complete when the tool's timeout ends. When your server answered but its body is too large or cannot be read, the agent also gets the `status_code`, so it knows the request arrived.
 
 <br/>
 <div style={{ borderBottom: '2px solid #e5e5e5', margin: '20px 0' }}></div>
