@@ -5,7 +5,7 @@ request goes to. ``api.services.security.egress_guard`` re-exports what a caller
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+import zlib
 from typing import Any
 
 import httpx
@@ -14,71 +14,56 @@ _MIB = 1024 * 1024
 MAX_RESPONSE_BYTES = 2 * _MIB
 # For a caller that reads a provider's whole list (its voices, its models), which can be long.
 MAX_LISTING_BYTES = 20 * _MIB
-# The compressions a response may use, one at a time: DEFLATE expands at most 1032 times, so a small piece of input
-# has a small output. Zstandard, brotli and stacked codings have no useful bound, and httpx's decoders take none.
+# The compressions a body may use, one at a time: zlib expands them up to a length it is given. The other ones httpx
+# decodes, and stacked ones, are refused; a name httpx does not know is no compression to it, nor here.
 _BOUNDED_CODINGS = {"gzip", "deflate"}
 _DECODED_CODINGS = _BOUNDED_CODINGS | {"br", "zstd"}
-_COMPRESSED_PIECE_BYTES = 1024  # expands to about 1 MiB at most
+# A server can cut its body into chunks of one byte, and thousands of them arrive in one read of the socket.
+_CHUNKS_PER_TURN = 32
 
 
 class ResponseBodyRefused(httpx.RequestError):
-    """The body is over the limit, or compressed in a way that cannot be held to it, so it was not read.
-
-    ``answered_status`` is the status the server did send, for a caller that only needs that. It is not called
-    ``status_code``: the failure classifier would take the error for an HTTP one of that status.
-    """
-
-    def __init__(self, reason: str, response: httpx.Response):
-        super().__init__(reason, request=response.request)
-        self.answered_status = response.status_code
+    """The body is over the limit, or compressed in a way that cannot be held to it. The message holds none of it."""
 
 
-class ResponseBodyTimeout(httpx.TimeoutException):
-    """The server sent its headers, with ``answered_status`` (see :class:`ResponseBodyRefused`), but not its whole body
-    in time."""
-
-    def __init__(self, message: str, response: httpx.Response):
-        super().__init__(message, request=response.request)
-        self.answered_status = response.status_code
+def _too_large(max_bytes: int) -> ResponseBodyRefused:
+    return ResponseBodyRefused(
+        f"the response body is too large: it is over the limit of {max_bytes // _MIB} MiB"
+    )
 
 
-async def _up_to(
-    max_bytes: int, chunks: AsyncIterator[bytes], response: httpx.Response
-) -> AsyncIterator[bytes]:
-    """``chunks`` as they come; the one that goes over ``max_bytes`` is an error."""
-    received = 0
-    async for chunk in chunks:
-        received += len(chunk)
-        if received > max_bytes:
-            raise ResponseBodyRefused(
-                f"the response body is over the limit of {max_bytes // _MIB} MiB",
-                response,
+class _Inflater:
+    """A gzip or deflate body, expanded piece by piece up to the length the caller gives."""
+
+    def __init__(self, coding: str):
+        self._head = b""
+        self._stream = (
+            zlib.decompressobj(zlib.MAX_WBITS | 16) if coding == "gzip" else None
+        )
+
+    @property
+    def ended(self) -> bool:
+        return self._stream is not None and self._stream.eof
+
+    def expand(self, data: bytes, max_bytes: int) -> bytes:
+        if self._stream is None:
+            # Some servers send deflate without the zlib wrapper, whose first two bytes tell it apart (RFC 1950).
+            data = self._head + data
+            if len(data) < 2:
+                self._head = data
+                return b""
+            wrapped = data[0] & 0x8F == 8 and int.from_bytes(data[:2]) % 31 == 0
+            self._stream = zlib.decompressobj(
+                zlib.MAX_WBITS if wrapped else -zlib.MAX_WBITS
             )
-        yield chunk
+        try:
+            return self._stream.decompress(data, max_bytes)
+        except zlib.error as exc:
+            raise httpx.DecodingError(str(exc)) from exc
 
 
-class _LimitedStream(httpx.AsyncByteStream):
-    """The body as received, up to a limit; a compressed one comes in pieces small enough to expand one by one."""
-
-    def __init__(self, response: httpx.Response, max_bytes: int, compressed: bool):
-        self._inner = response.stream
-        self._chunks = _up_to(max_bytes, aiter(self._inner), response)
-        self._compressed = compressed
-
-    async def __aiter__(self) -> AsyncIterator[bytes]:
-        async for chunk in self._chunks:
-            if not self._compressed:
-                yield chunk
-                continue
-            for start in range(0, len(chunk), _COMPRESSED_PIECE_BYTES):
-                yield chunk[start : start + _COMPRESSED_PIECE_BYTES]
-
-    async def aclose(self) -> None:
-        await self._inner.aclose()
-
-
-def _limit_body(response: httpx.Response, max_bytes: int) -> None:
-    """Hold what any read of ``response`` returns to ``max_bytes``, both as received and expanded."""
+def _inflater(response: httpx.Response, max_bytes: int) -> _Inflater | None:
+    """What expands the body of ``response``, or None when it is not compressed."""
     codings = [
         coding
         for value in response.headers.get_list("content-encoding", split_commas=True)
@@ -87,23 +72,61 @@ def _limit_body(response: httpx.Response, max_bytes: int) -> None:
     if len(codings) > 1 or not _BOUNDED_CODINGS.issuperset(codings):
         raise ResponseBodyRefused(
             f"a response compressed with {', '.join(codings)} cannot be held to the limit of "
-            f"{max_bytes // _MIB} MiB",
-            response,
+            f"{max_bytes // _MIB} MiB"
         )
-    response.stream = _LimitedStream(response, max_bytes, bool(codings))
-    if codings:
-        # Every read of a body (aread, and .content, .text and .json after it) goes through aiter_bytes.
-        expanded = response.aiter_bytes
-        response.aiter_bytes = lambda chunk_size=None: _up_to(
-            max_bytes, expanded(chunk_size), response
-        )
+    return _Inflater(codings[0]) if codings else None
+
+
+async def _read_body(response: httpx.Response, max_bytes: int) -> bytes:
+    """The expanded body of ``response``: at most ``max_bytes``, both as received and expanded.
+
+    The read ends where a compressed body ends, whatever follows it.
+    """
+    body = bytearray()
+    received = chunks = 0
+    inflater = None
+    async for chunk in response.stream:
+        chunks += 1
+        if chunks % _CHUNKS_PER_TURN == 0:
+            await asyncio.sleep(0)
+        if chunk and not received:
+            inflater = _inflater(response, max_bytes)
+        received += len(chunk)
+        if received > max_bytes:
+            raise _too_large(max_bytes)
+        body += inflater.expand(chunk, max_bytes - len(body) + 1) if inflater else chunk
+        if len(body) > max_bytes:
+            raise _too_large(max_bytes)
+        if inflater and inflater.ended:
+            break
+    return bytes(body)
+
+
+async def _with_body(response: httpx.Response, body: bytes) -> httpx.Response:
+    """``response``, already read: its body is ``body``, which is not compressed.
+
+    Its encoding is set here because httpx would take it from the charset the server declares, and Python has codecs
+    (punycode) that take minutes on a body within the limit.
+    """
+    response.headers.pop("content-encoding", None)
+    response.stream = httpx.ByteStream(body)
+    await response.aread()
+    try:
+        body.decode("utf-8")
+        response.encoding = "utf-8"
+    except UnicodeDecodeError:
+        response.encoding = "iso8859-1"
+    return response
 
 
 def limited(client: httpx.AsyncClient, max_response_bytes: int) -> httpx.AsyncClient:
-    """``client``, holding every response to ``max_response_bytes`` and every request to its own timeout as a whole.
+    """``client``, holding every response to ``max_response_bytes`` and every request to its own timeout as a whole:
+    httpx applies its timeout to each read, so a server that drips its answer would hold the task for ever.
 
-    httpx applies its timeout to each read, so a server that drips its answer would hold the task for ever. With
-    ``stream=True``, which no caller uses, the time limit ends at the headers.
+    Every response comes already read, also when the caller asks for a stream (the OpenAI SDK may). An
+    ``httpx.RequestError`` raised once the server sent its headers carries the status they had in ``answered_status``,
+    for a caller that must know the request arrived. It is not called ``status_code``: the failure classifier would
+    take the error for an HTTP one of that status.
 
     Every method of the client goes through ``send``. It is replaced on the instance, not in a subclass: the client
     stays the ``httpx.AsyncClient`` that the callers' tests stand in for.
@@ -122,21 +145,23 @@ def limited(client: httpx.AsyncClient, max_response_bytes: int) -> httpx.AsyncCl
         seconds = request.extensions.get("timeout", {}).get("read")
         response = None
         try:
-            async with asyncio.timeout(seconds):
-                response = await send(request, stream=True, **kwargs)
-                try:
-                    _limit_body(response, max_response_bytes)
-                    if not stream:
-                        await response.aread()
-                except BaseException:
-                    await response.aclose()
-                    raise
-                return response
-        except TimeoutError as exc:
-            message = f"no complete answer within {seconds} s"
-            if response is None:
-                raise httpx.TimeoutException(message, request=request) from exc
-            raise ResponseBodyTimeout(message, response) from exc
+            try:
+                async with asyncio.timeout(seconds):
+                    response = await send(request, stream=True, **kwargs)
+                    try:
+                        body = await _read_body(response, max_response_bytes)
+                    finally:
+                        await response.stream.aclose()
+            except TimeoutError as exc:
+                raise httpx.TimeoutException(
+                    f"no complete answer within {seconds} s", request=request
+                ) from exc
+        except httpx.RequestError as exc:
+            if response is not None:
+                exc.request = request
+                exc.answered_status = response.status_code
+            raise
+        return await _with_body(response, body)
 
     client.send = limited_send
     return client

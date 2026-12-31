@@ -47,7 +47,6 @@ from api.services.security.egress_guard import (
     EgressTarget,
     RefusalKind,
     ResponseBodyRefused,
-    ResponseBodyTimeout,
     guard_egress,
 )
 from api.tasks.function_names import FunctionNames
@@ -340,8 +339,8 @@ async def _send(
     headers: dict[str, str],
     timeout: float,
 ) -> httpx.Response:
-    """The receiver's answer. When its body is refused or late its status still decides: the receiver got the payload,
-    and sending it again after a 2xx would deliver it twice."""
+    """The receiver's answer. When its body cannot be read its status still decides: the receiver got the payload, and
+    sending it again after a 2xx would deliver it twice."""
     try:
         async with target.httpx_client() as client:
             return await client.request(
@@ -351,8 +350,19 @@ async def _send(
                 headers=headers,
                 timeout=timeout,
             )
-    except (ResponseBodyRefused, ResponseBodyTimeout) as e:
-        return httpx.Response(e.answered_status, text=str(e), request=e.request)
+    except httpx.RequestError as e:
+        status = getattr(e, "answered_status", None)
+        if status is None:
+            raise
+        # Only these two write their own text; a protocol error may repeat a piece of the body.
+        ours = isinstance(e, (ResponseBodyRefused, httpx.TimeoutException))
+        reason = f"{type(e).__name__}: {e}" if ours else type(e).__name__
+        if httpx.codes.is_success(status):
+            logger.warning(
+                f"Webhook '{delivery.webhook_name}' delivery {delivery.id} was accepted "
+                f"({status}), but its answer could not be read: {reason}"
+            )
+        return httpx.Response(status, text=reason, request=e.request)
 
 
 async def deliver_webhook(_ctx, delivery_id: int) -> None:
