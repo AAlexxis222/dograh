@@ -160,6 +160,13 @@ def test_masks_credentials_in_any_shape(text, leaked):
     assert out.split()[0] == text.split()[0]  # surrounding text survives
 
 
+def test_masks_userinfo_after_the_longest_scheme_read():
+    value = secrets.token_hex(8)
+    out = redact(f"db {'a' * 64}://guest:{value}@host/", secrets=())
+    assert value not in out
+    assert out.startswith("db ")
+
+
 def test_keeps_urls_without_userinfo():
     text = "GET https://example.com/path@foo and redis://cache:6379/0"
     assert redact(text, secrets=()) == text
