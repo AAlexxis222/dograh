@@ -20,6 +20,7 @@ from api.services.pipecat.service_factory import (
     create_llm_service,
     create_llm_service_from_provider,
 )
+from api.services.pipecat.service_urls import is_openai_host
 from api.services.security.egress_guard import build_resolving_service_hosts
 from api.tests.service_tuning._transport import (
     chat_payload,
@@ -381,6 +382,21 @@ def test_a_fallback_that_refuses_the_tuning_is_built_without_it(
     assert warning.endswith(f"left out: {left_out}")
     # Names only: a tuned value may be the client's own.
     assert "0.4" not in warning and "xhigh" not in warning
+
+
+@pytest.mark.parametrize(
+    "base_url, is_openai",
+    [
+        (None, True),
+        ("https://API.openai.com:443/v1", True),
+        ("https://eu.api.openai.com/v1", True),
+        ("https://notapi.openai.com/v1", False),
+        ("https://api.openai.com.example.com/v1", False),
+        ("https://proxy.example.com/api.openai.com", False),
+    ],
+)
+def test_only_openais_own_hosts_count_as_openai(base_url, is_openai):
+    assert is_openai_host(base_url) is is_openai
 
 
 def test_a_fallback_that_answers_no_turns_with_tools_stays_over_chat():

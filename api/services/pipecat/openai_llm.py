@@ -140,11 +140,13 @@ def _refuse_temperature(model: str, api: str) -> None:
     reason = f"llm temperature is not accepted by {model} over {_API_LABELS[api]}"
     if api == "chat_completions":
         # Today's text and status, pinned by the chat tests ("exponer ≠
-        # cambiar"); it predates the B0-28 shape.
+        # cambiar"); it predates the B0-28 shape, which goes as the cause.
+        where = "llm.*.settings.temperature"
+        hint = f"remove {where} or choose another model"
         raise HTTPException(
-            status_code=400,
-            detail=f"{reason}; remove llm.*.settings.temperature or choose "
-            "another model",
+            status_code=400, detail=f"{reason}; {hint}"
+        ) from KnobRefusal(
+            code="knob_out_of_range", where=where, reason=reason, hint=hint
         )
     raise KnobRefusal(
         code="knob_out_of_range",

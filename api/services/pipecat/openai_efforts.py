@@ -267,6 +267,18 @@ def wire_params(
     return params
 
 
+def _takes_tools_by_chat(row: EffortRow, effort: str | None) -> bool:
+    return row.tools_by_chat == "any" or (
+        row.tools_by_chat != "never" and effort == "none"
+    )
+
+
+def takes_tools_by_chat(model: str) -> bool:
+    """Whether ``model`` takes function tools over chat/completions at its own effort."""
+    row = row_for(model)
+    return _takes_tools_by_chat(row, row.chat_default.get("reasoning_effort"))
+
+
 def check_tools_by_chat(model: str, effort: str | None) -> None:
     """Raise where ``model`` takes no tools over chat/completions with ``effort``.
 
@@ -274,9 +286,10 @@ def check_tools_by_chat(model: str, effort: str | None) -> None:
     run fails at start instead of on every turn. Where the limit has no source
     for the release it only warns.
     """
-    rule = row_for(model).tools_by_chat
-    if rule == "any" or (rule != "never" and effort == "none"):
+    row = row_for(model)
+    if _takes_tools_by_chat(row, effort):
         return
+    rule = row.tools_by_chat
     if rule == "warn_without_effort_none":
         logger.warning(
             f"service_tuning: {_EFFORT} is {effort!r} for model {model}: over "

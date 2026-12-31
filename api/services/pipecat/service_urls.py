@@ -158,6 +158,16 @@ def openai_realtime_stt_base_url(base_url: str) -> str:
     )
 
 
+def is_openai_host(base_url: str | None) -> bool:
+    """Whether an OpenAI connection goes to OpenAI itself; no address is its own.
+
+    OpenAI's regional hosts are subdomains of its main one.
+    """
+    if not base_url:
+        return True
+    return f".{endpoint_host(base_url)}".endswith(".api.openai.com")
+
+
 def endpoint_host(url: str) -> str | None:
     """What a creation log line may say about an endpoint: its host.
 
