@@ -10,7 +10,6 @@ from loguru import logger
 from api.db import db_client
 from api.enums import WorkflowRunMode
 from api.errors.failure import mark_failure_reported, url_origin
-from api.errors.masked_secret import MaskedSecretUnmatched
 from api.schemas.answer_supervisor import (
     resolve_answer_supervisor_config,
     resolve_listening_window_ms,
@@ -52,6 +51,7 @@ from api.services.pipecat.agent_runtime_factory import (
 from api.services.pipecat.audio_config import AudioConfig, create_audio_config
 from api.services.pipecat.audio_mixer import scope_ambient_noise_to_org
 from api.services.pipecat.call_opening import OpeningInputGate
+from api.services.pipecat.call_start_models import resolve_run_model_configuration
 from api.services.pipecat.classifier_llm import create_classifier_llm
 from api.services.pipecat.event_handlers import (
     register_audio_data_handler,
@@ -111,7 +111,6 @@ from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.pipecat_engine import PipecatEngine
 from api.services.workflow.voz_bug_18 import resolve_turn_start
 from api.services.workflow.workflow_graph import WorkflowGraph
-from api.services.workflow_run_failure import mark_workflow_run_failed
 from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -405,41 +404,6 @@ def _create_realtime_user_turn_config(provider: str, model: str | None = None):
     return local_vad_turn_config(enable_interruptions=True)
 
 
-async def _resolve_run_model_configuration(
-    workflow_run_id: int,
-    organization_id: int | None,
-    run_configs: dict,
-    workflow_run,
-):
-    """The model setup pinned on the run, with the current credentials of its connections.
-
-    The run-start check resolved it already; a catalog edit since then can make this resolve refuse a moved
-    destination, a deleted connection or an invalid snapshot (VOZ-AC-B0-31). The run then ends by name before any
-    service is built, and the refusal propagates as before. Its text names the code and the reason, never a value or
-    a URL. Any other failure (the database) propagates without marking the run."""
-    # Imported here so tests can patch it on its source module.
-    from api.services.configuration.run_model_configuration import (
-        get_effective_ai_model_configuration_for_run,
-    )
-
-    try:
-        return await get_effective_ai_model_configuration_for_run(
-            organization_id=organization_id,
-            workflow_configurations=run_configs,
-            workflow_run=workflow_run,
-        )
-    except MaskedSecretUnmatched as e:
-        await mark_workflow_run_failed(
-            workflow_run_id, f"{e.code}: {e.reason} ({e.where})"
-        )
-        raise
-    except HTTPException as e:
-        await mark_workflow_run_failed(
-            workflow_run_id, f"invalid_model_configuration: {e.detail}"
-        )
-        raise
-
-
 @asynccontextmanager
 async def _call_lifetime(workflow_run_id: int) -> AsyncIterator[None]:
     """The lifetime of one call on this worker. It is registered before any async setup, so deploy drains see calls
@@ -557,7 +521,7 @@ async def _run_pipeline_telephony_impl(
     ambient_noise_config = scope_ambient_noise_to_org(
         run_configs.get("ambient_noise_configuration"), workflow.organization_id
     )
-    user_config = await _resolve_run_model_configuration(
+    user_config = await resolve_run_model_configuration(
         workflow_run_id, workflow.organization_id, run_configs, workflow_run
     )
     is_realtime = bool(user_config.is_realtime and user_config.realtime is not None)
@@ -671,7 +635,7 @@ async def _run_pipeline_smallwebrtc_impl(
         run_configs.get("ambient_noise_configuration"),
         workflow.organization_id if workflow else None,
     )
-    user_config = await _resolve_run_model_configuration(
+    user_config = await resolve_run_model_configuration(
         workflow_run_id,
         workflow.organization_id if workflow else None,
         run_configs,
@@ -838,7 +802,7 @@ async def _run_pipeline_impl(
     # Resolve model overrides from the version onto global org config (skip
     # when the caller already resolved it).
     if resolved_user_config is None:
-        user_config = await _resolve_run_model_configuration(
+        user_config = await resolve_run_model_configuration(
             workflow_run_id, workflow.organization_id, run_configs, workflow_run
         )
     else:

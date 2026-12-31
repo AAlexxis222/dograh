@@ -21,6 +21,7 @@ from api.errors.masked_secret import (
     SecretDestinationChanged,
 )
 from api.services.configuration import model_connections
+from api.services.pipecat import call_start_models
 from api.services.pipecat import run_pipeline as run_pipeline_module
 from api.services.workflow import text_chat_session_service
 from api.tests.test_model_connections import catalog as catalog_fixture
@@ -109,7 +110,7 @@ def _stub_pipeline_db(monkeypatch):
     mark_failed = AsyncMock()
     # raising=False: before the fix the module has no such name, and the test must fail on the assertion, not here.
     monkeypatch.setattr(
-        run_pipeline_module, "mark_workflow_run_failed", mark_failed, raising=False
+        call_start_models, "mark_workflow_run_failed", mark_failed, raising=False
     )
     return workflow_run, mark_failed
 
