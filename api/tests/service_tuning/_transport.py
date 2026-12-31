@@ -209,10 +209,10 @@ def _fake_transport(service, events=()):
     return sent
 
 
-async def one_responses_turn(service, events=()):
+async def one_responses_turn(service, events=(), history=()):
     sent = _fake_transport(service, events)
     await service._process_context(
-        LLMContext(messages=[{"role": "user", "content": "hola"}])
+        LLMContext(messages=[*history, {"role": "user", "content": "hola"}])
     )
     return sent[0]
 

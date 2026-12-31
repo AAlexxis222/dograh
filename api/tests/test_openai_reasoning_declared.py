@@ -7,6 +7,7 @@ today so the refactor exposes the behaviour instead of changing it.
 """
 
 import re
+import secrets
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -17,12 +18,14 @@ from openai.types.responses import (
     ResponseFunctionToolCall,
     ResponseOutputItemAddedEvent,
     ResponseOutputItemDoneEvent,
+    ResponseReasoningItem,
     ResponseTextDeltaEvent,
 )
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     FunctionCallsFromLLMInfoFrame,
+    LLMMessagesAppendFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.llm_service import LLMService
@@ -808,6 +811,80 @@ def test_pipecats_own_table_is_switched_off():
     llm = _built_without_the_factory("gpt-6-luna")
     OpenAIResponsesHttpLLMService._maybe_apply_thinking_default(llm, params)
     assert params == {}
+
+
+# --- encrypted reasoning stays with the account that can read it --------------
+
+
+async def _reasoning_of_a_turn(llm):
+    """What a turn of ``llm`` that reasoned adds to the shared history."""
+    item = ResponseReasoningItem(
+        id="rs_1", type="reasoning", summary=[], encrypted_content="opaque"
+    )
+    done = ResponseOutputItemDoneEvent.model_construct(
+        type="response.output_item.done", item=item
+    )
+    await one_responses_turn(llm, [done])
+    frames = [call.args[0] for call in llm.push_frame.call_args_list]
+    (added,) = [f.messages for f in frames if isinstance(f, LLMMessagesAppendFrame)]
+    return added
+
+
+@pytest.mark.parametrize(
+    "target, same_connection",
+    [
+        ({"model": "gpt-5.4"}, True),
+        ({"model": "gpt-5.6"}, True),
+        ({"api_key": secrets.token_hex(8)}, False),
+        ({"base_url": "https://eu.api.openai.com/v1"}, False),
+    ],
+    ids=["rebuilt", "another_model", "another_account", "another_address"],
+)
+async def test_encrypted_reasoning_reaches_only_the_connection_that_made_it(
+    target, same_connection
+):
+    primary = {
+        "provider": "openai",
+        "model": "gpt-5.4",
+        "api_key": secrets.token_hex(8),
+    }
+    rules = [{"condition": {"type": "error"}, "target": {**primary, **target}}]
+    llm = create_llm_service(
+        EffectiveAIModelConfiguration.model_validate(
+            {"llm": primary, "llm_fallback": {"rules": rules}}
+        ),
+        tuning=responses_tuning(),
+    )
+    one, other = llm._services
+    call = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": ""}}
+    spoken = [
+        {"role": "assistant", "content": "Un momento."},
+        {"role": "assistant", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+    ]
+    for maker, reader, carried in (
+        (one, one, True),
+        (one, other, same_connection),
+        (other, one, same_connection),
+    ):
+        reasoning = await _reasoning_of_a_turn(maker)
+        assert primary["api_key"] not in reasoning[0].llm
+        sent = await one_responses_turn(reader, history=[*reasoning, *spoken])
+        kinds = [item.get("type", item.get("role")) for item in sent["input"]]
+        assert ("reasoning" in kinds) is carried
+        assert {"assistant", "function_call", "function_call_output"} <= set(kinds)
+
+
+def test_no_address_and_openais_own_are_the_same_connection():
+    key = secrets.token_hex(8)
+    settings = DograhOpenAIResponsesLLMService.Settings(model="gpt-5.4")
+    ids = {
+        DograhOpenAIResponsesLLMService(api_key=key, settings=settings, **address)
+        .get_llm_adapter()
+        .id_for_llm_specific_messages
+        for address in ({}, {"base_url": "https://api.openai.com/v1"})
+    }
+    assert len(ids) == 1
 
 
 # --- node-transition deferral, ported from the chat service ------------------
