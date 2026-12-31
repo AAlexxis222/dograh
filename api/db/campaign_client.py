@@ -114,9 +114,10 @@ class CampaignClient(BaseDBClient):
             WorkflowRunModel.created_at,
         )
         stale = and_(
-            WorkflowRunModel.gathered_context["call_initiation_uncertain"]
-            .as_boolean()
-            .is_(True),
+            # As text: a workflow variable may have this name and any value, and a
+            # failed cast would stop the scan for every organization.
+            WorkflowRunModel.gathered_context["call_initiation_uncertain"].as_string()
+            == "true",
             WorkflowRunModel.state == WorkflowRunState.INITIALIZED.value,
             WorkflowRunModel.is_completed.is_not(True),
             uncertain_at <= stale_before,
