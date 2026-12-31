@@ -80,7 +80,7 @@ LOCAL = {
     "absorber_wait_and_hold_secs": [],
     "vad": SileroVADAnalyzer,
     "realtime_service_mode": False,
-    "greeting_bound": True,
+    "greeting_bound_to_user": [True],
 }
 SERVER_TURNS = {
     **LOCAL,
@@ -94,7 +94,7 @@ REALTIME = {
     "input_path": REALTIME_INPUT,
     "vad": type(None),
     "realtime_service_mode": True,
-    "greeting_bound": False,
+    "greeting_bound_to_user": [],
 }
 
 # (model configuration over the helpers' default, run configuration, expected wiring)
@@ -163,10 +163,21 @@ def stored_run(monkeypatch):
     return run
 
 
-async def _start_call(run, models: dict, run_configurations: dict) -> list:
-    """Start the call, stop it once its pipeline is up, and return the call's processors."""
+async def _start_call(run, models: dict, run_configurations: dict) -> tuple[list, list]:
+    """Start the call and stop it once its pipeline is up.
+
+    Returns the call's processors and the aggregators its greeting was bound to.
+    """
     captured_task: list = []
-    with patch_run_pipeline_externals(captured_task):
+    with (
+        patch_run_pipeline_externals(captured_task),
+        patch.object(
+            GreetingController,
+            "bind",
+            autospec=True,
+            side_effect=GreetingController.bind,
+        ) as bind_greeting,
+    ):
         run_task = asyncio.create_task(
             _run_pipeline(
                 transport=MockTransport(
@@ -190,15 +201,15 @@ async def _start_call(run, models: dict, run_configurations: dict) -> list:
         await asyncio.wait_for(run_task, timeout=5.0)
     # The worker wraps the call's pipeline, and each pipeline adds its own source and sink.
     [call_pipeline] = task.pipeline.processors[1:-1]
-    return call_pipeline.processors[1:-1]
+    greeted = [call.args[1] for call in bind_greeting.call_args_list]
+    return call_pipeline.processors[1:-1], greeted
 
 
-def _observed_wiring(processors: list) -> dict:
+def _observed_wiring(processors: list, greeted: list) -> dict:
     [user] = [p for p in processors if isinstance(p, LLMUserAggregator)]
     types = [type(p) for p in processors]
     # The greeting swaps the strategies of the running controller; the params keep the configured ones.
     params = user._params
-    greeting_handlers = user._event_handlers["on_before_process_frame"].handlers
     return {
         "start": [type(s) for s in params.user_turn_strategies.start],
         "start_interrupts": {
@@ -216,15 +227,12 @@ def _observed_wiring(processors: list) -> dict:
         ],
         "vad": type(params.vad_analyzer),
         "realtime_service_mode": user._realtime_service_mode,
-        "greeting_bound": any(
-            isinstance(getattr(h, "__self__", None), GreetingController)
-            for h in greeting_handlers
-        ),
+        "greeting_bound_to_user": [aggregator is user for aggregator in greeted],
     }
 
 
 @pytest.mark.parametrize("case", CASES)
 async def test_each_turn_mode_wires_its_own_listening(stored_run, case):
     models, run_configurations, expected = CASES[case]
-    processors = await _start_call(stored_run, models, run_configurations)
-    assert _observed_wiring(processors) == expected
+    processors, greeted = await _start_call(stored_run, models, run_configurations)
+    assert _observed_wiring(processors, greeted) == expected
