@@ -630,7 +630,8 @@ async def test_responses_sends_top_p_with_effort_none():
         ("gpt-6-sol", {"reasoning": {"effort": "low"}}),
     ],
 )
-def test_chat_refuses_a_model_that_cannot_take_tools_there(model, options):
+@pytest.mark.parametrize("role", [None, "conversation", "inference"])
+def test_chat_refuses_a_model_that_cannot_take_tools_there(model, options, role):
     # The service_tuning row reaches the LLM that carries the workflow's tools.
     with pytest.raises(HTTPException) as info:
         create_llm_service_from_provider(
@@ -638,6 +639,7 @@ def test_chat_refuses_a_model_that_cannot_take_tools_there(model, options):
             model=model,
             api_key="k",
             tuning={"llm": {"openai": {"options": options}}},
+            role=role,
         )
     detail = info.value.detail
     assert info.value.status_code == 400 and detail["code"] == "knob_out_of_range"

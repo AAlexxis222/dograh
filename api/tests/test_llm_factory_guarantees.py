@@ -554,6 +554,24 @@ async def test_a_cold_host_and_a_refused_tuning_build_with_one_warning(
     assert len(warnings) == 1
 
 
+def test_a_refusal_of_the_connection_ends_the_build_over_responses(
+    monkeypatch, warnings
+):
+    lost = HTTPException(status_code=400, detail="the host could not be resolved")
+    # The primary and the target that refuses its tuning pass the check, the target
+    # built again does not. A third build of it would pass.
+    connection = Mock(side_effect=[None, None, lost, None])
+    monkeypatch.setattr(service_factory, "_require_llm_connection", connection)
+    refusal = _built_or_refusal(
+        _with_fallback(_openai(), _openai(model="gpt-6-luna")),
+        tuning=_TEMPERATURE,
+        role="conversation",
+    )
+    assert refusal == lost.detail
+    assert connection.call_count == 3
+    assert not [w for w in warnings if "left out" in w]
+
+
 def test_the_primary_still_refuses_its_own_tuning_by_name():
     refusal = _built_or_refusal(
         _with_fallback(_openai(model="gpt-5-mini"), _openai()), tuning=_TEMPERATURE
