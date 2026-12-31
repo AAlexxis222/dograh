@@ -712,7 +712,9 @@ def test_a_detector_on_another_provider_takes_its_own_section_and_not_the_common
     [{"provider": "groq", "model": "llama-3.3-70b-versatile"}, None],
     ids=["another_provider", "no_workflow_llm"],
 )
-def test_a_detector_that_refuses_its_providers_section_is_built_without_it(workflow):
+def test_a_detector_that_refuses_its_providers_section_is_built_without_it(
+    workflow, warnings
+):
     def request(llm_tuning):
         return _classifier_request(
             workflow,
@@ -721,12 +723,7 @@ def test_a_detector_that_refuses_its_providers_section_is_built_without_it(workf
             {"voicemail": True},
         )
 
-    warnings = []
-    sink = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING")
-    try:
-        sent = request({"openai": {"settings": {"temperature": 0.4, "seed": 7}}})
-    finally:
-        logger.remove(sink)
+    sent = request({"openai": {"settings": {"temperature": 0.4, "seed": 7}}})
     assert sent == request({})
     (warning,) = warnings
     assert "voicemail LLM openai/gpt-5-mini" in warning

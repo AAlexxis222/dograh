@@ -7,7 +7,6 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
-from loguru import logger
 from openai import NOT_GIVEN, OpenAIError
 
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
@@ -213,14 +212,6 @@ async def test_a_cold_fallback_host_does_not_build_the_primary_twice(
     )
     assert isinstance(llm, FallbackLLMProcessor)
     assert build.call_count == 2  # the primary and its target, once each
-
-
-@pytest.fixture
-def warnings():
-    records = []
-    sink = logger.add(lambda m: records.append(m.record["message"]), level="WARNING")
-    yield records
-    logger.remove(sink)
 
 
 @pytest.fixture
