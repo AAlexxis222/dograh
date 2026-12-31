@@ -11,9 +11,7 @@ from typing import Any
 import httpx
 
 _MIB = 1024 * 1024
-MAX_RESPONSE_BYTES = 2 * _MIB
-# For a caller that reads a provider's whole list (its voices, its models), which can be long.
-MAX_LISTING_BYTES = 20 * _MIB
+_MAX_BYTES = 2 * _MIB
 # The compressions a body may use, one at a time: zlib expands them up to a length it is given. The other ones httpx
 # decodes, and stacked ones, are refused; a name httpx does not know is no compression to it, nor here.
 _BOUNDED_CODINGS = {"gzip", "deflate"}
@@ -26,9 +24,9 @@ class ResponseBodyRefused(httpx.RequestError):
     """The body is over the limit, or compressed in a way that cannot be held to it. The message holds none of it."""
 
 
-def _too_large(max_bytes: int) -> ResponseBodyRefused:
+def _too_large() -> ResponseBodyRefused:
     return ResponseBodyRefused(
-        f"the response body is too large: it is over the limit of {max_bytes // _MIB} MiB"
+        f"the response body is too large: it is over the limit of {_MAX_BYTES // _MIB} MiB"
     )
 
 
@@ -62,7 +60,7 @@ class _Inflater:
             raise httpx.DecodingError(str(exc)) from exc
 
 
-def _inflater(response: httpx.Response, max_bytes: int) -> _Inflater | None:
+def _inflater(response: httpx.Response) -> _Inflater | None:
     """What expands the body of ``response``, or None when it is not compressed."""
     codings = [
         coding
@@ -72,13 +70,13 @@ def _inflater(response: httpx.Response, max_bytes: int) -> _Inflater | None:
     if len(codings) > 1 or not _BOUNDED_CODINGS.issuperset(codings):
         raise ResponseBodyRefused(
             f"a response compressed with {', '.join(codings)} cannot be held to the limit of "
-            f"{max_bytes // _MIB} MiB"
+            f"{_MAX_BYTES // _MIB} MiB"
         )
     return _Inflater(codings[0]) if codings else None
 
 
-async def _read_body(response: httpx.Response, max_bytes: int) -> bytes:
-    """The expanded body of ``response``: at most ``max_bytes``, both as received and expanded.
+async def _read_body(response: httpx.Response) -> bytes:
+    """The expanded body of ``response``: at most ``_MAX_BYTES``, both as received and expanded.
 
     The read ends where a compressed body ends, whatever follows it.
     """
@@ -90,13 +88,15 @@ async def _read_body(response: httpx.Response, max_bytes: int) -> bytes:
         if chunks % _CHUNKS_PER_TURN == 0:
             await asyncio.sleep(0)
         if chunk and not received:
-            inflater = _inflater(response, max_bytes)
+            inflater = _inflater(response)
         received += len(chunk)
-        if received > max_bytes:
-            raise _too_large(max_bytes)
-        body += inflater.expand(chunk, max_bytes - len(body) + 1) if inflater else chunk
-        if len(body) > max_bytes:
-            raise _too_large(max_bytes)
+        if received > _MAX_BYTES:
+            raise _too_large()
+        body += (
+            inflater.expand(chunk, _MAX_BYTES - len(body) + 1) if inflater else chunk
+        )
+        if len(body) > _MAX_BYTES:
+            raise _too_large()
         if inflater and inflater.ended:
             break
     return bytes(body)
@@ -119,8 +119,8 @@ async def _with_body(response: httpx.Response, body: bytes) -> httpx.Response:
     return response
 
 
-def limited(client: httpx.AsyncClient, max_response_bytes: int) -> httpx.AsyncClient:
-    """``client``, holding every response to ``max_response_bytes`` and every request to its own timeout as a whole:
+def limited(client: httpx.AsyncClient) -> httpx.AsyncClient:
+    """``client``, holding every response to ``_MAX_BYTES`` and every request to its own timeout as a whole:
     httpx applies its timeout to each read, so a server that drips its answer would hold the task for ever.
 
     Every response comes already read, also when the caller asks for a stream (the OpenAI SDK may). An
@@ -149,7 +149,7 @@ def limited(client: httpx.AsyncClient, max_response_bytes: int) -> httpx.AsyncCl
                 async with asyncio.timeout(seconds):
                     response = await send(request, stream=True, **kwargs)
                     try:
-                        body = await _read_body(response, max_response_bytes)
+                        body = await _read_body(response)
                     finally:
                         await response.stream.aclose()
             except TimeoutError as exc:

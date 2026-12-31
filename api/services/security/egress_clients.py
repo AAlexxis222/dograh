@@ -17,7 +17,7 @@ import websockets
 import websockets.asyncio.client
 from aiohttp.abc import AbstractResolver, ResolveResult
 
-from api.services.security.response_limits import MAX_RESPONSE_BYTES, limited
+from api.services.security.response_limits import limited
 
 
 def ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -158,9 +158,7 @@ class EgressTarget:
     host: str | None = None
     address: str | None = None
 
-    def httpx_client(
-        self, *, max_response_bytes: int = MAX_RESPONSE_BYTES, **kwargs: Any
-    ) -> httpx.AsyncClient:
+    def httpx_client(self, **kwargs: Any) -> httpx.AsyncClient:
         """An httpx client that never follows redirects (a 3xx would go to a URL the guard has not checked) and
         limits what the server may answer, guard on or off (see ``response_limits``)."""
         if self.address is None:
@@ -172,7 +170,7 @@ class EgressTarget:
                 transport=_PinnedHttpxTransport(self.host, self.address),
                 **kwargs,
             )
-        return limited(client, max_response_bytes)
+        return limited(client)
 
     def httpx2_client(
         self, *, limits: httpx2.Limits | None = None, **kwargs: Any

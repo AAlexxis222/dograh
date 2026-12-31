@@ -12,7 +12,7 @@ miss never looks up: it raises ``ServiceHostUnresolved``, and async callers buil
 a private destination passes only when the operator lists it in URL_GUARD_PBX_ALLOWLIST, and the connection is pinned
 to the address that was checked (``EgressTarget.aiohttp_session`` / ``websocket_connect``, no redirect followed).
 The pinned clients themselves live in ``egress_clients`` and the limits on what a server answers in ``response_limits``;
-``EgressTarget``, ``MAX_LISTING_BYTES`` and ``ResponseBodyRefused`` are re-exported here.
+``EgressTarget`` and ``ResponseBodyRefused`` are re-exported here.
 """
 
 import asyncio
@@ -39,7 +39,6 @@ from api.services.security.egress_flag import (
     url_guard_enforced,
 )
 from api.services.security.response_limits import (  # noqa: F401 (re-exported)
-    MAX_LISTING_BYTES,
     ResponseBodyRefused,
 )
 from api.utils import url_security
