@@ -21,7 +21,12 @@ from loguru import logger
 from api.services.configuration import voice_catalog, voice_catalog_adapters
 from api.services.configuration.check_validity import UserConfigurationValidator
 from api.services.pipecat.pre_call_fetch import execute_pre_call_fetch_result
-from api.services.security.egress_guard import EgressTarget, ResponseBodyRefused
+from api.services.security import response_limits
+from api.services.security.egress_guard import (
+    EgressTarget,
+    ResponseBodyRefused,
+    answered_status,
+)
 from api.services.workflow.tools.custom_tool import execute_http_tool
 from api.services.workflow.tools.transfer_resolver import (
     TransferResolutionError,
@@ -258,7 +263,7 @@ async def test_a_response_asked_for_as_a_stream_comes_already_read(target):
 
 
 async def test_a_body_in_one_byte_chunks_does_not_hold_the_event_loop(get, monkeypatch):
-    sent = b"a" * 40_000
+    sent = b"a" * 15_000
     async with _serving(_chunked(sent, size=1)) as server, _another_task() as other:
         bodies = _watch_body(monkeypatch, clock=lambda: other.turns)
         assert (await get(server)).content == sent
@@ -266,6 +271,28 @@ async def test_a_body_in_one_byte_chunks_does_not_hold_the_event_loop(get, monke
     assert len(body.taken_at) == len(sent)
     chunks_in_one_turn = Counter(body.taken_at).most_common(1)[0][1]
     assert chunks_in_one_turn <= 100 and other.longest_wait < 0.4
+
+
+async def test_the_reader_rests_between_turns(get, monkeypatch):
+    """The key check reads in a worker thread: a turn of its own loop alone would keep the interpreter from the
+    main loop, so the pause has to last."""
+    pauses = []
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+        await asyncio.sleep(seconds)
+
+    clock = SimpleNamespace(sleep=sleep, timeout=asyncio.timeout)
+    monkeypatch.setattr(response_limits, "asyncio", clock)
+    async with _serving(_chunked(b"a" * 1000, size=1)) as server:
+        await get(server)
+    assert len(pauses) > 5 and min(pauses) > 0
+
+
+async def test_a_body_in_too_many_chunks_is_refused(get):
+    async with _serving(_chunked(b"a" * 20_001, size=1)) as server:
+        with pytest.raises(ResponseBodyRefused, match="20000 chunks"):
+            await get(server)
 
 
 # --- the text of a body ---
@@ -441,7 +468,7 @@ async def test_an_error_after_the_headers_carries_the_status(get, parts, error):
     async with _serving(parts, pause=0.1) as server:
         with pytest.raises(error) as raised:
             await get(server, timeout=0.5)
-    assert raised.value.answered_status == 201
+    assert answered_status(raised.value) == 201
     assert raised.value.request.url.path == "/x"
 
 
@@ -451,7 +478,7 @@ async def test_an_error_before_the_headers_carries_no_status(get, answers):
     async with _serving(slow, pause=0.1) as server:
         with pytest.raises(httpx.RequestError) as raised:
             await get(server, timeout=0.5)
-    assert not hasattr(raised.value, "answered_status")
+    assert answered_status(raised.value) is None
 
 
 # --- what each caller does ---
@@ -503,8 +530,19 @@ async def test_a_tool_call_does_not_pay_for_the_declared_charset(guard_off):
     assert other.longest_wait < 0.4
 
 
-async def test_a_tool_call_with_a_dripping_answer_times_out(guard_off):
-    async with _serving([_head(), *[b"x"] * 20], pause=0.1) as server:
+async def test_a_tool_call_with_a_dripping_answer_says_it_arrived(guard_off):
+    async with _serving([_head(status=201), *[b"x"] * 20], pause=0.1) as server:
+        result = await _call_tool(server, timeout_ms=500)
+    assert result == {
+        "status": "error",
+        "status_code": 201,
+        "error": "The server answered the request, but its answer was not complete within 0.5 seconds",
+    }
+
+
+async def test_a_tool_call_without_an_answer_in_time_says_only_that(guard_off):
+    slow = [b"HTTP/1.1 200 Answer\r\nX-Slow: ", *[b"x"] * 20]
+    async with _serving(slow, pause=0.1) as server:
         result = await _call_tool(server, timeout_ms=500)
     assert result == {
         "status": "error",
@@ -776,6 +814,24 @@ async def test_the_names_of_a_rime_language_are_a_list(guard_off, monkeypatch, b
         detail = await _refused_listing(monkeypatch, server, "rime")
     assert detail == "Could not load voices from Rime. Try again."
     assert built == []
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        b"[" * 100_000,
+        json.dumps(
+            {"voices": [], "has_more": True, "next_page_token": "t" * 100_000}
+        ).encode(),
+    ],
+    ids=["nested", "long-cursor"],
+)
+async def test_a_page_that_cannot_be_used_is_a_failed_listing(
+    guard_off, monkeypatch, page
+):
+    async with _serving(_answer(page)) as server:
+        detail = await _refused_listing(monkeypatch, server)
+    assert detail == "Could not load voices from ElevenLabs. Try again."
 
 
 async def test_a_listing_does_not_read_past_the_end_of_a_compressed_page(
