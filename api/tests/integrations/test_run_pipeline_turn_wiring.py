@@ -221,11 +221,17 @@ async def _start_call(run, models: dict, run_configurations: dict) -> tuple[list
                 run_configurations=run_configurations,
             )
         )
-        task = await wait_for_captured_worker(captured_task, run_task)
-        async with asyncio.timeout(5):
-            await start_is_over.wait()
-        await task.cancel()
-        await asyncio.wait_for(run_task, timeout=5.0)
+        try:
+            task = await wait_for_captured_worker(captured_task, run_task)
+            async with asyncio.timeout(5):
+                await start_is_over.wait()
+            await task.cancel()
+            await asyncio.wait_for(run_task, timeout=5.0)
+        finally:
+            # A finished call ignores this. One that did not start must not outlive the
+            # test: it would keep running without these patches.
+            run_task.cancel()
+            await asyncio.wait([run_task], timeout=5.0)
     assert EndTaskReason.PIPELINE_ERROR.value not in ended_with, (
         "the call ended itself with a pipeline error"
     )
