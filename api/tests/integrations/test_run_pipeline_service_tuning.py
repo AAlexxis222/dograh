@@ -22,7 +22,7 @@ from api.tests.integrations._run_pipeline_helpers import (
     PassthroughProcessor,
     create_workflow_run_rows,
     patch_run_pipeline_externals,
-    wait_for_captured_worker,
+    started_call,
 )
 from api.tests.integrations.test_run_pipeline import WORKFLOW_DEFINITION
 from pipecat.tests import MockLLMService, MockTTSService
@@ -109,22 +109,18 @@ async def _run_until(
             audio_out_end_silence_secs=0,
         )
     )
-    run_task = asyncio.create_task(
-        _run_pipeline(
-            transport=transport,
-            workflow_id=workflow.id,
-            workflow_run_id=workflow_run.id,
-            user_id=user.id,
-            audio_config=create_audio_config(WorkflowRunMode.SMALLWEBRTC.value),
-            user_provider_id=user.provider_id,
-            workflow_run=loaded_run,
-        )
+    call = _run_pipeline(
+        transport=transport,
+        workflow_id=workflow.id,
+        workflow_run_id=workflow_run.id,
+        user_id=user.id,
+        audio_config=create_audio_config(WorkflowRunMode.SMALLWEBRTC.value),
+        user_provider_id=user.provider_id,
+        workflow_run=loaded_run,
     )
-    worker = await wait_for_captured_worker(captured_task, run_task)
-    # The first agent is built once the pipeline is up and the caller connected.
-    await asyncio.wait_for(done, timeout=5.0)
-    await worker.cancel()
-    await asyncio.wait_for(run_task, timeout=5.0)
+    async with started_call(captured_task, call):
+        # The first agent is built once the pipeline is up and the caller connected.
+        await asyncio.wait_for(done, timeout=5.0)
 
 
 @pytest.mark.asyncio

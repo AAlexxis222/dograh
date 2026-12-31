@@ -20,8 +20,8 @@ Provided here:
   caller. Optional ``llm`` / ``tts`` arguments inject preconfigured
   mocks; otherwise blank ``MockLLMService`` / ``MockTTSService``
   instances are constructed per-call.
-- ``wait_for_captured_worker``: waits until the call's captured worker has
-  started, raising the call's own error if it fails before that.
+- ``started_call``: async context manager that runs the call, yields its
+  captured worker once started and stops the call on every way out.
 - ``create_workflow_run_rows``: helper that creates the org / user /
   user-configuration / workflow / workflow-run rows for an integration
   test, resolving and freezing the effective configuration on the run the
@@ -30,7 +30,8 @@ Provided here:
 """
 
 import asyncio
-from contextlib import ExitStack, contextmanager
+from collections.abc import AsyncIterator, Coroutine
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -216,25 +217,35 @@ def patch_run_pipeline_externals(
         yield
 
 
-async def wait_for_captured_worker(
-    captured_task: list, run_task: asyncio.Task
-) -> PipelineWorker:
-    """Wait until the call's worker is built and started, and return it.
+@asynccontextmanager
+async def started_call(
+    captured_task: list, call: Coroutine
+) -> AsyncIterator[PipelineWorker]:
+    """Run the call, yield its worker once started and stop the call on the way out.
 
     Args:
         captured_task: The list given to ``patch_run_pipeline_externals``.
-        run_task: The task running the call. A call that fails before its
+        call: The coroutine that runs the call. A call that fails before its
             worker starts raises its own error here.
     """
-    async with asyncio.timeout(10):
-        while not captured_task and not run_task.done():
-            await asyncio.sleep(0.01)
-    if not captured_task:
-        run_task.result()
-    assert len(captured_task) == 1, "the call did not build exactly one worker"
-    [worker] = captured_task
-    await wait_for_pipeline_worker_started(worker, run_task=run_task)
-    return worker
+    run_task = asyncio.create_task(call)
+    try:
+        async with asyncio.timeout(10):
+            while not captured_task and not run_task.done():
+                await asyncio.sleep(0.01)
+        if not captured_task:
+            run_task.result()
+        assert len(captured_task) == 1, "the call did not build exactly one worker"
+        [worker] = captured_task
+        await wait_for_pipeline_worker_started(worker, run_task=run_task)
+        yield worker
+        await worker.cancel()
+        await asyncio.wait_for(run_task, timeout=5.0)
+    finally:
+        # A finished call ignores this. One that did not start or stop must not outlive
+        # the test: it would keep running without the test's patches.
+        run_task.cancel()
+        await asyncio.wait([run_task], timeout=5.0)
 
 
 async def create_workflow_run_rows(
@@ -327,6 +338,6 @@ __all__ = [
     "MockRealtimeLLMService",
     "NoopFeedbackObserver",
     "patch_run_pipeline_externals",
-    "wait_for_captured_worker",
+    "started_call",
     "create_workflow_run_rows",
 ]

@@ -51,7 +51,7 @@ from api.tests.integrations._run_pipeline_helpers import (
     USER_CONFIGURATION,
     PassthroughProcessor,
     patch_run_pipeline_externals,
-    wait_for_captured_worker,
+    started_call,
 )
 from api.tests.integrations.test_run_pipeline import WORKFLOW_DEFINITION
 
@@ -234,35 +234,25 @@ async def _start_call(run, models: dict, run_configurations: dict) -> tuple[list
         ),
         patch.object(PipecatEngine, "end_call_with_reason", record_end),
     ):
-        run_task = asyncio.create_task(
-            _run_pipeline(
-                transport=MockTransport(
-                    TransportParams(audio_in_enabled=True, audio_out_enabled=True)
-                ),
-                workflow_id=run.workflow_id,
-                workflow_run_id=run.id,
-                user_id=7,
-                audio_config=create_audio_config(WorkflowRunMode.SMALLWEBRTC.value),
-                user_provider_id="test-user",
-                workflow_run=run,
-                resolved_user_config=EffectiveAIModelConfiguration.model_validate(
-                    {**USER_CONFIGURATION, **models}
-                ),
-                organization_id=5,
-                run_configurations=run_configurations,
-            )
+        call = _run_pipeline(
+            transport=MockTransport(
+                TransportParams(audio_in_enabled=True, audio_out_enabled=True)
+            ),
+            workflow_id=run.workflow_id,
+            workflow_run_id=run.id,
+            user_id=7,
+            audio_config=create_audio_config(WorkflowRunMode.SMALLWEBRTC.value),
+            user_provider_id="test-user",
+            workflow_run=run,
+            resolved_user_config=EffectiveAIModelConfiguration.model_validate(
+                {**USER_CONFIGURATION, **models}
+            ),
+            organization_id=5,
+            run_configurations=run_configurations,
         )
-        try:
-            task = await wait_for_captured_worker(captured_task, run_task)
+        async with started_call(captured_task, call) as task:
             async with asyncio.timeout(5):
                 await start_is_over.wait()
-            await task.cancel()
-            await asyncio.wait_for(run_task, timeout=5.0)
-        finally:
-            # A finished call ignores this. One that did not start must not outlive the
-            # test: it would keep running without these patches.
-            run_task.cancel()
-            await asyncio.wait([run_task], timeout=5.0)
     assert EndTaskReason.PIPELINE_ERROR.value not in ended_with, (
         "the call ended itself with a pipeline error"
     )
