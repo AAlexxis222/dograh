@@ -15,6 +15,10 @@ from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregator
 from pipecat.tests.mock_transport import MockTransport
 from pipecat.transports.base_transport import TransportParams
+from pipecat.turns.user_mute import (
+    CallbackUserMuteStrategy,
+    FunctionCallUserMuteStrategy,
+)
 from pipecat.turns.user_start import (
     ExternalUserTurnStartStrategy,
     MinWordsUserTurnStartStrategy,
@@ -82,6 +86,12 @@ LOCAL = {
     "input_path": CASCADE_INPUT,
     "absorber_wait_and_hold_secs": [],
     "vad": SileroVADAnalyzer,
+    "vad_stop_secs": 0.2,
+    # The same in every mode.
+    "interrupt_asks_engine": True,
+    "mute": [FunctionCallUserMuteStrategy, CallbackUserMuteStrategy],
+    "idle_timeout": 0,  # The call monitor owns the idle reminders.
+    "empty_user_turn": None,
     "realtime_service_mode": False,
     "greeting_bound_to_user": [True],
 }
@@ -97,6 +107,7 @@ REALTIME = {
     "stop_timeout": 5.0,
     "input_path": REALTIME_INPUT,
     "vad": type(None),
+    "vad_stop_secs": None,
     "realtime_service_mode": True,
     "greeting_bound_to_user": [],
 }
@@ -178,6 +189,9 @@ def stored_run(monkeypatch):
     return run
 
 
+ENGINE_ANSWER = object()  # What the engine answers when asked about an interruption.
+
+
 async def _start_call(run, models: dict, run_configurations: dict) -> tuple[list, list]:
     """Start the call and stop it once its start is over.
 
@@ -214,6 +228,9 @@ async def _start_call(run, models: dict, run_configurations: dict) -> tuple[list
             side_effect=GreetingController.bind,
         ) as bind_greeting,
         patch.object(PipecatEngine, last_step, finish_start),
+        patch.object(
+            PipecatEngine, "should_interrupt_user_turn", lambda _engine: ENGINE_ANSWER
+        ),
         patch.object(PipecatEngine, "end_call_with_reason", record_end),
     ):
         run_task = asyncio.create_task(
@@ -278,6 +295,12 @@ def _observed_wiring(processors: list, greeted: list) -> dict:
             if isinstance(p, TurnSignalAbsorberProcessor)
         ],
         "vad": type(params.vad_analyzer),
+        "vad_stop_secs": params.vad_analyzer and params.vad_analyzer.params.stop_secs,
+        "interrupt_asks_engine": params.should_interrupt is not None
+        and params.should_interrupt() is ENGINE_ANSWER,
+        "mute": [type(s) for s in params.user_mute_strategies],
+        "idle_timeout": params.user_idle_timeout,
+        "empty_user_turn": params.empty_user_turn,
         "realtime_service_mode": user._realtime_service_mode,
         "greeting_bound_to_user": [aggregator is user for aggregator in greeted],
     }
