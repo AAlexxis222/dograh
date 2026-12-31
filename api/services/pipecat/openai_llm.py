@@ -59,6 +59,8 @@ OPENAI_CHAT_WIRES = frozenset(
 OPENAI_BUILD_WIRES = frozenset(
     {ServiceProviders.OPENAI.value, ServiceProviders.ATLASCLOUD.value}
 )
+# The LLMs that send no tools, which no limit on tools concerns.
+_ROLES_WITHOUT_TOOLS = frozenset({"extraction", "voicemail", "qa"})
 _API_LABELS = {"chat_completions": "chat/completions", "responses": "the Responses API"}
 # Declared on ``OpenAILLMSettings`` but never read by the Responses service
 # (responses/llm.py:378-390 sends only temperature, top_p and the cap).
@@ -287,13 +289,14 @@ def build_openai_llm(
     base = {"model": model, **_temperature_of(model, effort, temperature)}
     if api == "responses":
         return _responses_llm(api_key, model, wire, plan, base, kwargs)
-    # The service_tuning row reaches the LLM that carries the workflow's
-    # tools; tool-less builds (voicemail classifier, extraction, QA) get no
-    # row unless their scope opts in, so they are not checked here. Only
-    # ``llm.openai`` declares the options the refusal's hint names, so the
+    # Only ``llm.openai`` declares the options the refusal's hint names, so the
     # other wires (Atlas Cloud included) keep today's per-turn behaviour.
     tuned = plan != EMPTY_PLAN
-    if provider == ServiceProviders.OPENAI.value and (tuned or role == "conversation"):
+    if (
+        provider == ServiceProviders.OPENAI.value
+        and role not in _ROLES_WITHOUT_TOOLS
+        and (tuned or role == "conversation")
+    ):
         try:
             check_tools_by_chat(model, effort)
         except KnobRefusal as limit:
