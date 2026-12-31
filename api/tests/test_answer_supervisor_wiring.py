@@ -13,7 +13,7 @@ from pipecat.turns.user_mute import (
 from api.errors.knob_refusal import KnobRefusal
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import REGISTRY, ServiceType
-from api.services.pipecat import run_pipeline
+from api.services.pipecat import classifier_llm, run_pipeline
 from api.services.pipecat.event_handlers import register_event_handlers
 from api.services.pipecat.pre_call_fetch import PreCallFetchResult
 from api.services.pipecat.run_pipeline import _create_user_mute_strategies
@@ -320,10 +320,10 @@ async def test_saved_detector_settings_build_a_private_classifier_with_saved_ins
     workflow_factory = Mock(return_value=llm)
     provider_factory = Mock(return_value=llm)
     monkeypatch.setattr(
-        "api.services.pipecat.run_pipeline.create_llm_service", workflow_factory
+        "api.services.pipecat.classifier_llm.create_llm_service", workflow_factory
     )
     monkeypatch.setattr(
-        "api.services.pipecat.run_pipeline.create_llm_service_from_provider",
+        "api.services.pipecat.classifier_llm.create_llm_service_from_provider",
         provider_factory,
     )
     context = LLMContext([{"role": "system", "content": "Workflow instructions"}])
@@ -399,7 +399,7 @@ async def test_a_workflow_without_saved_instructions_uses_the_built_in_prompt(
 
     llm = SimpleNamespace(run_inference=AsyncMock(return_value="SCREENER"))
     monkeypatch.setattr(
-        "api.services.pipecat.run_pipeline.create_llm_service", Mock(return_value=llm)
+        "api.services.pipecat.classifier_llm.create_llm_service", Mock(return_value=llm)
     )
     supervisor = _create_answer_supervisor(
         {"enabled": True, "use_workflow_llm": True},
@@ -428,9 +428,11 @@ def test_unsupported_or_disabled_calls_do_not_create_a_classifier(
     from api.services.pipecat.run_pipeline import _create_answer_supervisor
 
     factory = Mock()
-    monkeypatch.setattr("api.services.pipecat.run_pipeline.create_llm_service", factory)
     monkeypatch.setattr(
-        "api.services.pipecat.run_pipeline.create_llm_service_from_provider", factory
+        "api.services.pipecat.classifier_llm.create_llm_service", factory
+    )
+    monkeypatch.setattr(
+        "api.services.pipecat.classifier_llm.create_llm_service_from_provider", factory
     )
     supervisor = _create_answer_supervisor(
         {"enabled": enabled},
@@ -454,7 +456,7 @@ def pipeline_warnings():
     sink = logger.add(
         lambda message: records.append(message.record["message"]),
         level="WARNING",
-        filter=run_pipeline.__name__,
+        filter=classifier_llm.__name__,
     )
     yield records
     logger.remove(sink)
@@ -505,7 +507,7 @@ async def test_an_own_provider_missing_a_setting_it_needs_leaves_the_workflows_l
     llm = SimpleNamespace(run_inference=AsyncMock(return_value="SCREENER"))
     # The first build meets a host that is not resolved yet and is run again.
     workflow_factory = Mock(side_effect=[ServiceHostUnresolved("llm.test", 443), llm])
-    monkeypatch.setattr(run_pipeline, "create_llm_service", workflow_factory)
+    monkeypatch.setattr(classifier_llm, "create_llm_service", workflow_factory)
     user_config = object()
 
     with pytest.raises(ServiceHostUnresolved):
@@ -552,10 +554,10 @@ def test_a_workflow_llm_without_a_key_is_still_refused_by_name(pipeline_warnings
 )
 def test_any_other_failure_of_an_own_provider_still_stops_the_build(monkeypatch, error):
     monkeypatch.setattr(
-        run_pipeline, "create_llm_service_from_provider", Mock(side_effect=error)
+        classifier_llm, "create_llm_service_from_provider", Mock(side_effect=error)
     )
     workflow_factory = Mock()
-    monkeypatch.setattr(run_pipeline, "create_llm_service", workflow_factory)
+    monkeypatch.setattr(classifier_llm, "create_llm_service", workflow_factory)
     with pytest.raises(type(error)) as info:
         _supervisor_with_own_provider("openai", secrets.token_hex(8), None)
     assert info.value is error
@@ -599,7 +601,7 @@ async def test_the_classifier_sends_its_own_cap_and_no_tuned_one(
         "scope": {"voicemail": True},
     }
     voicemail = {"use_workflow_llm": not own_provider, "api_key": secrets.token_hex(8)}
-    llm = run_pipeline._create_classifier_llm(
+    llm = classifier_llm.create_classifier_llm(
         voicemail,
         user_config=_openai_configuration(),
         correlation_id=None,
@@ -630,7 +632,7 @@ def _classifier_request(workflow, detector, llm_tuning, scope):
     """The request of a detector with a provider of its own, or its refusal."""
     configured = workflow and {"api_key": secrets.token_hex(8), **workflow}
     try:
-        llm = run_pipeline._create_classifier_llm(
+        llm = classifier_llm.create_classifier_llm(
             {"use_workflow_llm": False, "api_key": secrets.token_hex(8), **detector},
             user_config=EffectiveAIModelConfiguration.model_validate(
                 {"llm": configured}
@@ -675,7 +677,7 @@ def test_a_detector_model_of_its_own_runs_whatever_the_conversation_is_tuned_wit
 
 
 async def test_openai_does_not_store_what_a_detector_model_of_its_own_hears():
-    llm = run_pipeline._create_classifier_llm(
+    llm = classifier_llm.create_classifier_llm(
         {
             "use_workflow_llm": False,
             "provider": "openai",

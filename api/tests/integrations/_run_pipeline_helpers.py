@@ -152,6 +152,12 @@ def patch_run_pipeline_externals(
         )
         stack.enter_context(
             patch(
+                "api.services.pipecat.classifier_llm.create_llm_service",
+                _llm_factory,
+            )
+        )
+        stack.enter_context(
+            patch(
                 "api.services.pipecat.agent_runtime_factory.create_llm_service",
                 _llm_factory,
             )
