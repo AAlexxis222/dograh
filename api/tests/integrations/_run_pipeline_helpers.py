@@ -12,6 +12,7 @@ Provided here:
 - ``USER_CONFIGURATION``: a minimal user-configuration dict with valid
   provider/model values; the keys themselves are dummy.
 - ``PassthroughProcessor``: an STT stand-in that forwards frames as-is.
+- ``MockRealtimeLLMService``: a speech-to-speech stand-in.
 - ``NoopFeedbackObserver``: a ``RealtimeFeedbackObserver`` stand-in with
   no WebSocket / clock-task side effects.
 - ``patch_run_pipeline_externals``: ``contextmanager`` that applies the
@@ -19,6 +20,8 @@ Provided here:
   caller. Optional ``llm`` / ``tts`` arguments inject preconfigured
   mocks; otherwise blank ``MockLLMService`` / ``MockTTSService``
   instances are constructed per-call.
+- ``started_call``: async context manager that runs the call, yields its
+  captured worker once started and stops the call on every way out.
 - ``create_workflow_run_rows``: helper that creates the org / user /
   user-configuration / workflow / workflow-run rows for an integration
   test, resolving and freezing the effective configuration on the run the
@@ -26,16 +29,20 @@ Provided here:
   fixture so the workflow definition stays local to the test.
 """
 
-from contextlib import ExitStack, contextmanager
+import asyncio
+from collections.abc import AsyncIterator, Coroutine
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from pipecat.frames.frames import Frame
 from pipecat.observers.base_observer import BaseObserver
+from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from api.db.models import OrganizationModel, UserModel
 from api.enums import WorkflowRunMode
+from api.services.pipecat.worker_runner import wait_for_pipeline_worker_started
 from pipecat.tests import MockLLMService, MockTTSService
 
 USER_CONFIGURATION: dict[str, Any] = {
@@ -65,6 +72,13 @@ class PassthroughProcessor(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         await self.push_frame(frame, direction)
+
+
+class MockRealtimeLLMService(MockLLMService):
+    """Stand-in for a speech-to-speech service: it takes the caller's audio at once."""
+
+    async def wait_for_input_ready(self) -> None:
+        pass
 
 
 class NoopFeedbackObserver(BaseObserver):
@@ -150,6 +164,12 @@ def patch_run_pipeline_externals(
         )
         stack.enter_context(
             patch(
+                "api.services.pipecat.run_pipeline.create_realtime_llm_service",
+                lambda *_args, **_kwargs: MockRealtimeLLMService(api_key="test"),
+            )
+        )
+        stack.enter_context(
+            patch(
                 "api.services.pipecat.run_pipeline.create_stt_service",
                 lambda *_args, **_kwargs: PassthroughProcessor(),
             )
@@ -195,6 +215,37 @@ def patch_run_pipeline_externals(
             )
         )
         yield
+
+
+@asynccontextmanager
+async def started_call(
+    captured_task: list, call: Coroutine
+) -> AsyncIterator[PipelineWorker]:
+    """Run the call, yield its worker once started and stop the call on the way out.
+
+    Args:
+        captured_task: The list given to ``patch_run_pipeline_externals``.
+        call: The coroutine that runs the call. A call that fails before its
+            worker starts raises its own error here.
+    """
+    run_task = asyncio.create_task(call)
+    try:
+        async with asyncio.timeout(10):
+            while not captured_task and not run_task.done():
+                await asyncio.sleep(0.01)
+        if not captured_task:
+            run_task.result()
+        assert len(captured_task) == 1, "the call did not build exactly one worker"
+        [worker] = captured_task
+        await wait_for_pipeline_worker_started(worker, run_task=run_task)
+        yield worker
+        await worker.cancel()
+        await asyncio.wait_for(run_task, timeout=5.0)
+    finally:
+        # A finished call ignores this. One that did not start or stop must not outlive
+        # the test: it would keep running without the test's patches.
+        run_task.cancel()
+        await asyncio.wait([run_task], timeout=5.0)
 
 
 async def create_workflow_run_rows(
@@ -284,7 +335,9 @@ async def create_workflow_run_rows(
 __all__ = [
     "USER_CONFIGURATION",
     "PassthroughProcessor",
+    "MockRealtimeLLMService",
     "NoopFeedbackObserver",
     "patch_run_pipeline_externals",
+    "started_call",
     "create_workflow_run_rows",
 ]
