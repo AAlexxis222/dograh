@@ -356,6 +356,14 @@ async def test_what_follows_the_end_of_a_compressed_body_is_not_read(
     assert other.longest_wait < 0.4
 
 
+async def test_a_compressed_body_that_expands_to_nothing_is_limited_as_received(get):
+    empty_block = b"\x00\x00\x00\xff\xff"  # DEFLATE, stored, no bytes
+    body = empty_block * (LIMIT // len(empty_block) + 1)
+    async with _serving(_answer(body, "Content-Encoding: deflate")) as server:
+        with pytest.raises(ResponseBodyRefused, match="2 MiB"):
+            await get(server)
+
+
 @pytest.mark.parametrize(
     ("codings", "body"),
     [
@@ -600,6 +608,7 @@ async def test_a_webhook_accepted_with_an_unread_body_is_delivered_once(
     db.schedule_webhook_delivery_retry.assert_not_called()
     db.mark_webhook_delivery_dead_letter.assert_not_called()
     assert len(server.requests) == 1
+    assert ("\r\ncontent-length: " in server.requests[0]) is (method == "POST")
     [warning] = warnings_logged
     assert "delivery 1 " in warning and "200" in warning
     assert MARK.decode() not in warning
