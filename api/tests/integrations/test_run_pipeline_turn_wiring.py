@@ -41,11 +41,11 @@ from api.services.pipecat.termination_funnel_processor import (
 )
 from api.services.pipecat.turns.absorber import TurnSignalAbsorberProcessor
 from api.services.pipecat.turns.hybrid_user_aggregator import HybridUserAggregator
-from api.services.pipecat.worker_runner import wait_for_pipeline_worker_started
 from api.tests.integrations._run_pipeline_helpers import (
     USER_CONFIGURATION,
     PassthroughProcessor,
     patch_run_pipeline_externals,
+    wait_for_captured_worker,
 )
 from api.tests.integrations.test_run_pipeline import WORKFLOW_DEFINITION
 
@@ -186,13 +186,7 @@ async def _start_call(run, models: dict, run_configurations: dict) -> list:
                 run_configurations=run_configurations,
             )
         )
-        async with asyncio.timeout(10):
-            while not captured_task and not run_task.done():
-                await asyncio.sleep(0.01)
-        if not captured_task:
-            run_task.result()
-        [task] = captured_task
-        await wait_for_pipeline_worker_started(task, run_task=run_task)
+        task = await wait_for_captured_worker(captured_task, run_task)
         await task.cancel()
         await asyncio.wait_for(run_task, timeout=5.0)
     # The worker wraps the call's pipeline, and each pipeline adds its own source and sink.

@@ -19,6 +19,8 @@ Provided here:
   caller. Optional ``llm`` / ``tts`` arguments inject preconfigured
   mocks; otherwise blank ``MockLLMService`` / ``MockTTSService``
   instances are constructed per-call.
+- ``wait_for_captured_worker``: waits until the call's captured worker has
+  started, raising the call's own error if it fails before that.
 - ``create_workflow_run_rows``: helper that creates the org / user /
   user-configuration / workflow / workflow-run rows for an integration
   test, resolving and freezing the effective configuration on the run the
@@ -26,16 +28,19 @@ Provided here:
   fixture so the workflow definition stays local to the test.
 """
 
+import asyncio
 from contextlib import ExitStack, contextmanager
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from pipecat.frames.frames import Frame
 from pipecat.observers.base_observer import BaseObserver
+from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from api.db.models import OrganizationModel, UserModel
 from api.enums import WorkflowRunMode
+from api.services.pipecat.worker_runner import wait_for_pipeline_worker_started
 from pipecat.tests import MockLLMService, MockTTSService
 
 USER_CONFIGURATION: dict[str, Any] = {
@@ -197,6 +202,27 @@ def patch_run_pipeline_externals(
         yield
 
 
+async def wait_for_captured_worker(
+    captured_task: list, run_task: asyncio.Task
+) -> PipelineWorker:
+    """Wait until the call's worker is built and started, and return it.
+
+    Args:
+        captured_task: The list given to ``patch_run_pipeline_externals``.
+        run_task: The task running the call. A call that fails before its
+            worker starts raises its own error here.
+    """
+    async with asyncio.timeout(10):
+        while not captured_task and not run_task.done():
+            await asyncio.sleep(0.01)
+    if not captured_task:
+        run_task.result()
+    assert len(captured_task) == 1, "the call did not build exactly one worker"
+    [worker] = captured_task
+    await wait_for_pipeline_worker_started(worker, run_task=run_task)
+    return worker
+
+
 async def create_workflow_run_rows(
     db_session,
     async_session,
@@ -286,5 +312,6 @@ __all__ = [
     "PassthroughProcessor",
     "NoopFeedbackObserver",
     "patch_run_pipeline_externals",
+    "wait_for_captured_worker",
     "create_workflow_run_rows",
 ]

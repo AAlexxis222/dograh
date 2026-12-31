@@ -17,12 +17,12 @@ from api.services.pipecat import run_pipeline as run_pipeline_module
 from api.services.pipecat.agent_runtime_factory import AgentRuntimeFactory
 from api.services.pipecat.audio_config import create_audio_config
 from api.services.pipecat.run_pipeline import _run_pipeline
-from api.services.pipecat.worker_runner import wait_for_pipeline_worker_started
 from api.services.workflow.pipecat_engine import PipecatEngine
 from api.tests.integrations._run_pipeline_helpers import (
     PassthroughProcessor,
     create_workflow_run_rows,
     patch_run_pipeline_externals,
+    wait_for_captured_worker,
 )
 from api.tests.integrations.test_run_pipeline import WORKFLOW_DEFINITION
 from pipecat.tests import MockLLMService, MockTTSService
@@ -120,19 +120,10 @@ async def _run_until(
             workflow_run=loaded_run,
         )
     )
-    for _ in range(60):
-        if captured_task or run_task.done():
-            break
-        await asyncio.sleep(0.05)
-    if run_task.done() and not captured_task:
-        run_task.result()
-    assert captured_task, "create_pipeline_task was never invoked"
-    await wait_for_pipeline_worker_started(
-        captured_task[0], timeout=3.0, run_task=run_task
-    )
+    worker = await wait_for_captured_worker(captured_task, run_task)
     # The first agent is built once the pipeline is up and the caller connected.
     await asyncio.wait_for(done, timeout=5.0)
-    await captured_task[0].cancel()
+    await worker.cancel()
     await asyncio.wait_for(run_task, timeout=5.0)
 
 
