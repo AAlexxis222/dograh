@@ -357,7 +357,7 @@ async def test_saved_detector_settings_build_a_private_classifier_with_saved_ins
                 api_key="test-key",
                 usage_context="voicemail_detection",
                 tuning=None,
-                tuning_of_another="voicemail",
+                drop_refused_tuning_for="voicemail",
             )
             workflow_factory.assert_not_called()
         # A completed ambiguous machine turn reaches the private inference path.

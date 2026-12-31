@@ -191,7 +191,7 @@ def _create_classifier_llm(voicemail_config, *, user_config, correlation_id, tun
                 api_key=voicemail_config.get("api_key", ""),
                 usage_context="voicemail_detection",
                 tuning=_own_classifier_tuning(tuning, workflow_llm, provider, model),
-                tuning_of_another="voicemail",
+                drop_refused_tuning_for="voicemail",
             )
         except HTTPException as exc:
             # Some of the factory's refusals carry a plain string.

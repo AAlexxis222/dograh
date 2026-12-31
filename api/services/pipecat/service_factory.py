@@ -1909,22 +1909,27 @@ def _openrouter_llm_settings(
 
 
 def _without_a_refused_tuning(build):
-    """Let an LLM start without a tuning that was written for another model.
+    """Let an LLM start without a tuning that its model refuses.
 
-    ``tuning_of_another`` says which LLM this is, for the log, where the tuning was
-    written for a model other than its own. If the build refuses it, the service is
-    built with what ``tuning_for_another_model`` leaves. A refusal that is not about
-    the tuning is met again there, and raised as it is.
+    ``drop_refused_tuning_for`` allows it, and says who the LLM is, for the log; without
+    it the refusal is raised. The service is then built with what
+    ``tuning_for_another_model`` leaves. A refusal that is not about the tuning is met
+    again there, and raised as it is.
     """
 
     @wraps(build)
     def wrapped(
-        provider, model, *args, tuning=None, tuning_of_another: str | None = None, **kw
+        provider,
+        model,
+        *args,
+        tuning=None,
+        drop_refused_tuning_for: str | None = None,
+        **kw,
     ):
         try:
             return build(provider, model, *args, tuning=tuning, **kw)
         except HTTPException as exc:
-            if not (tuning and tuning_of_another):
+            if not (tuning and drop_refused_tuning_for):
                 raise
             refusal = exc.detail
         kept = tuning_for_another_model(tuning)
@@ -1932,7 +1937,7 @@ def _without_a_refused_tuning(build):
         # After the build, which runs again when it meets a host not resolved yet.
         # A configuration carries the enum member, whose f-string is not its value.
         name = ServiceProviders(provider).value
-        warn_tuning_refused(tuning_of_another, name, model, tuning, kept, refusal)
+        warn_tuning_refused(drop_refused_tuning_for, name, model, tuning, kept, refusal)
         return service
 
     return wrapped
@@ -1975,6 +1980,9 @@ def create_llm_service_from_provider(
             ``None`` builds the defaults below unchanged.
         role: Which LLM instance this is, where the caller names it. An untuned
             ``conversation`` is warned of a model that takes no tools as sent.
+        drop_refused_tuning_for: Who the LLM is, for the log, where it may start
+            without a tuning it refuses. Not in the signature: the decorator
+            ``_without_a_refused_tuning`` reads it.
     """
     # Vertex builds its endpoint from the location, so it is part of what this
     # service is, not a separate event. Resolved here to keep it on one line.
@@ -2560,7 +2568,7 @@ def create_llm_service(
                 spoken_output=spoken_output,
                 tuning=tuning,
                 role=role,
-                tuning_of_another=f"{role or 'conversation'} fallback",
+                drop_refused_tuning_for=f"{role or 'conversation'} fallback",
             )
         routes.append(
             FallbackRoute(condition=rule.condition, service=services[identity])
@@ -2577,7 +2585,7 @@ def _create_single_llm_service(
     spoken_output: bool = True,
     tuning: dict | None = None,
     role: LLMRole | None = None,
-    tuning_of_another: str | None = None,
+    drop_refused_tuning_for: str | None = None,
 ):
     """Create and return appropriate LLM service based on user configuration.
 
@@ -2586,7 +2594,7 @@ def _create_single_llm_service(
         role: Which LLM instance this is. ``llm`` tuning reaches the
             conversation LLM always and the secondary instances only when
             ``service_tuning.scope`` opts them in.
-        tuning_of_another: See ``_without_a_refused_tuning``.
+        drop_refused_tuning_for: See ``_without_a_refused_tuning``.
     """
     provider = user_config.llm.provider
     model = user_config.llm.model
@@ -2629,7 +2637,7 @@ def _create_single_llm_service(
         usage_context=usage_context,
         tuning=llm_document_for_role(tuning, role or "conversation"),
         role=role,
-        tuning_of_another=tuning_of_another,
+        drop_refused_tuning_for=drop_refused_tuning_for,
         temperature=getattr(user_config.llm, "temperature", NOT_GIVEN),
         enable_direct_mode=enable_direct_mode,
         **kwargs,
