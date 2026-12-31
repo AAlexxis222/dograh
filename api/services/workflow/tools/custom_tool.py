@@ -610,6 +610,17 @@ async def execute_http_tool(
             organization_id=organization_id,
             tool_name=tool.name,
         )
+        status_code = getattr(e, "answered_status", None)
+        if status_code is not None:
+            # The server got the request: the model must not take it for one that never arrived and repeat it.
+            return build_result(
+                {
+                    "status": "error",
+                    "status_code": status_code,
+                    "error": "The server answered the request, but its answer could not be read: "
+                    f"{exception_text(e)}",
+                }
+            )
         return build_result(
             {
                 "status": "error",
