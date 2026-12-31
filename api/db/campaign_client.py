@@ -1,4 +1,3 @@
-import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional
@@ -7,7 +6,7 @@ from sqlalchemy import DateTime, and_, case, cast, func, or_, text, update
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload
 
-from api.db.base_client import BaseDBClient
+from api.db.base_client import BaseDBClient, json_serializer
 from api.db.filters import apply_workflow_run_filters, get_workflow_run_order_clause
 from api.db.models import (
     CampaignModel,
@@ -1111,7 +1110,9 @@ class CampaignClient(BaseDBClient):
                     "WHERE id = :campaign_id"
                 ),
                 {
-                    "entry": json.dumps([entry]),
+                    # Hand-serialized, so the engine's serializer does not see
+                    # it; jsonb rejects a NUL in a message or its details.
+                    "entry": json_serializer([entry]),
                     "now": datetime.now(UTC),
                     "campaign_id": campaign_id,
                 },
