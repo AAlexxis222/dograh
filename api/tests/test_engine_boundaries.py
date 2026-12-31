@@ -1,10 +1,13 @@
 """Architecture guard for the import boundaries of the turn engines.
 
 Turn engines must be buildable in parallel, so none may depend on a provider, on
-the call runtime or on another engine.
+the call runtime or on another engine. Turn code therefore imports only what is
+listed here as allowed: everything else counts as one of the first two.
 """
 
 import ast
+import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -18,12 +21,15 @@ SERVICE_FACTORY = PIPECAT / "service_factory.py"
 TESTS = Path("api/tests")
 
 REALTIME = "api.services.pipecat.realtime"
-PROVIDERS_AND_CALL_RUNTIME = (
-    "pipecat.services",
-    "api.services.pipecat.service_factory",
-    "api.services.pipecat.run_pipeline",
-    REALTIME,
+# What turn code may import besides the standard library.
+TURN_CODE_ALLOWED = (
+    "loguru",
+    "pipecat",
+    "api.schemas",
+    "api.services.pipecat.turns",
+    "api.services.pipecat.engines",
 )
+PIPECAT_PROVIDERS = "pipecat.services"  # The part of pipecat that is not allowed.
 
 
 def _imported_names(source: str, path: Path):
@@ -49,17 +55,30 @@ def _is_within(name: str, module: str) -> bool:
     return name == module or name.startswith(f"{module}.")
 
 
-def _violations(source: str, path: Path, forbidden: tuple[str, ...]) -> list[str]:
+def _is_within_any(name: str, modules: tuple[str, ...]) -> bool:
+    return any(_is_within(name, module) for module in modules)
+
+
+def _violations(
+    source: str, path: Path, is_forbidden: Callable[[str], bool]
+) -> list[str]:
     return [
         f"{path.as_posix()}:{line}: {name}"
         for line, name in _imported_names(source, path)
-        if any(_is_within(name, module) for module in forbidden)
+        if is_forbidden(name)
     ]
+
+
+def _is_foreign_to_turn_code(name: str) -> bool:
+    if _is_within(name, PIPECAT_PROVIDERS):
+        return True
+    standard = name.split(".")[0] in sys.stdlib_module_names
+    return not standard and not _is_within_any(name, TURN_CODE_ALLOWED)
 
 
 def provider_violations(source: str, path: Path) -> list[str]:
     """Rule for a file of `turns/` or `engines/`."""
-    return _violations(source, path, PROVIDERS_AND_CALL_RUNTIME)
+    return _violations(source, path, _is_foreign_to_turn_code)
 
 
 def cross_engine_violations(source: str, path: Path, engines: set[str]) -> list[str]:
@@ -67,14 +86,14 @@ def cross_engine_violations(source: str, path: Path, engines: set[str]) -> list[
     own = path.relative_to(ENGINES).parts[0]
     package = ".".join(ENGINES.parts)
     others = tuple(f"{package}.{engine}" for engine in engines - {own})
-    return _violations(source, path, others)
+    return _violations(source, path, lambda name: _is_within_any(name, others))
 
 
 def realtime_violations(source: str, path: Path) -> list[str]:
     """Rule for any file of the API that is not a test."""
     if path == SERVICE_FACTORY or path.is_relative_to(REALTIME_DIR):
         return []
-    return _violations(source, path, (REALTIME,))
+    return _violations(source, path, lambda name: _is_within(name, REALTIME))
 
 
 def _python_files(directory: Path) -> list[Path]:
@@ -144,10 +163,28 @@ def test_only_the_service_factory_imports_realtime():
         "def build():\n    import api.services.pipecat.run_pipeline",
         "from ..service_factory import create_llm_service",
         "from api.services.pipecat import realtime",
+        "from api.services.pipecat import murf_tts",
+        "from api.services.pipecat.pipeline_builder import build_pipeline",
+        "import openai",
     ],
 )
 def test_provider_rule_sees_a_forbidden_import(source):
     assert provider_violations(source, TURNS / "probe.py")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import asyncio",
+        "from loguru import logger",
+        "from pipecat.frames.frames import Frame",
+        "from api.schemas.turn_configuration import TurnConfiguration",
+        "from .frames import TranscriptionReplaceFrame",
+        "from api.services.pipecat.engines import contract",
+    ],
+)
+def test_provider_rule_lets_an_allowed_import_through(source):
+    assert provider_violations(source, TURNS / "probe.py") == []
 
 
 @pytest.mark.parametrize(
