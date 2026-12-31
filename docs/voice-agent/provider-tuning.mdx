@@ -286,16 +286,24 @@ another model, only OpenRouter's `provider` reaches it, because the rest was wri
 conversation's model. A QA node that names its own provider stays untuned.
 
 Inside that `provider`, `only`, `order` with `allow_fallbacks: false`, `quantizations` and `max_price` are
-chosen for the conversation's model, and they can leave another model, in a QA node or in voicemail
-detection, with no provider to serve it.
+chosen for the conversation's model, and they can leave another model, a fallback model or one in a QA node
+or in voicemail detection, with no provider to serve it.
 
 The `llm` tuning also reaches the fallback models of an LLM it applies to. A fallback model, or a
 voicemail detector with a model of its own, that refuses one of the settings does not stop the call: it
-is built without the tuning, except for OpenRouter's `provider`, and one warning in the run log names
-the setting refused and the ones left out. The conversation's own model still fails the run start by
-name. Built that way, an OpenAI model tuned with `api: "responses"` goes over chat completions, without
-the `store: false` that every Responses request sends: whether OpenAI stores the completion then depends
-on the API call logging setting of the OpenAI project.
+is built without the tuning. The conversation's own model still fails the run start by name. For each
+model built that way, one line in the run log, besides the usual warnings of a build, names the setting it
+refused first and the ones left out. It keeps only two things:
+
+- OpenRouter's `provider`.
+- `api: "responses"`, on OpenAI's own host. If the model cannot use that API, it goes over chat completions
+  with the `store: false` that every Responses request sends. On any other host it goes over chat
+  completions without that field.
+
+A `gpt-6` fallback of the conversation on OpenAI's own host also moves to the Responses API, whatever `api`
+says, because over chat completions it takes no tools at its default effort. Over the Responses API a
+model that reasons runs at `medium` effort. The output cap is left out like the rest, because the room an
+answer needs depends on how much the model reasons.
 
 `realtime` tuning is separate: it configures the speech-to-speech session itself, and `scope` does
 not reach it.
