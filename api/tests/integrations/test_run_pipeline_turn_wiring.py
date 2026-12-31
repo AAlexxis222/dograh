@@ -1,7 +1,8 @@
 """What ``_run_pipeline`` wires to decide when the agent listens and speaks.
 
-One started call per turn mode. Everything asserted is read from the captured
-pipeline, never from the functions that assemble it, so the assembly can move
+One started call per turn mode and per setting that changes its turns. Everything
+asserted is read from the captured pipeline or from what the call asks of the
+engine, never from the functions that assemble it, so the assembly can move
 without touching this file.
 """
 
