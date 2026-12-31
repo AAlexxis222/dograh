@@ -43,7 +43,11 @@ def _without_lock(commands: list[str]) -> list[str]:
 def test_every_install_passes_the_lock():
     files = [ROOT / "api" / "Dockerfile"]
     for folder in (ROOT / ".devcontainer", ROOT / "scripts"):
-        files += [path for path in folder.rglob("*") if path.is_file()]
+        files += [
+            path
+            for path in folder.rglob("*")
+            if path.is_file() and "__pycache__" not in path.parts
+        ]
     installs = {
         path.relative_to(ROOT).as_posix(): commands
         for path in files
