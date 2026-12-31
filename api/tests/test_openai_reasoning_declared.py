@@ -633,7 +633,7 @@ async def test_responses_sends_top_p_with_effort_none():
         ("gpt-6-sol", {"reasoning": {"effort": "low"}}),
     ],
 )
-@pytest.mark.parametrize("role", [None, "conversation", "inference"])
+@pytest.mark.parametrize("role", [None, "conversation"])
 def test_chat_refuses_a_model_that_cannot_take_tools_there(model, options, role):
     # The service_tuning row reaches the LLM that carries the workflow's tools.
     with pytest.raises(HTTPException) as info:
@@ -651,6 +651,56 @@ def test_chat_refuses_a_model_that_cannot_take_tools_there(model, options, role)
     # astra and 6.1-sol take no tools by chat at any effort ("never"), so the
     # hint must not offer effort none; luna and sol take them only with none.
     assert ("to none" in detail["hint"]) is (model in ("gpt-6-luna", "gpt-6-sol"))
+
+
+_SAMPLING = {"top_p": 0.5, "frequency_penalty": 0.3, "presence_penalty": 0.2}
+
+
+def _chat_llm(model, settings, *, provider="openai", effort=None, role="extraction"):
+    llm = {"_all": {"settings": settings}}
+    if effort:
+        llm["openai"] = {"options": {"reasoning": {"effort": effort}}}
+    return create_llm_service_from_provider(
+        provider=provider, model=model, api_key="k", tuning={"llm": llm}, role=role
+    )
+
+
+@pytest.mark.parametrize("role", ["extraction", "voicemail", "qa", "inference"])
+@pytest.mark.parametrize("setting", sorted(_SAMPLING))
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6-astra"])
+def test_chat_refuses_a_sampling_setting_next_to_an_effort_on_gpt6(
+    model, setting, role
+):
+    # These roles send no tools, so the limit on tools no longer stops them first.
+    with pytest.raises(HTTPException) as info:
+        _chat_llm(model, {setting: _SAMPLING[setting], "seed": 7}, role=role)
+    detail = info.value.detail
+    assert info.value.status_code == 400 and detail["code"] == "knob_out_of_range"
+    assert detail["where"] == f"llm.openai.settings.{setting}"
+    assert model in detail["reason"] and "'medium'" in detail["reason"]
+    # astra always reasons, so the hint must not offer effort none.
+    assert ("to none" in detail["hint"]) is (model == "gpt-6-luna")
+
+
+def test_the_conversations_gpt6_is_still_refused_for_its_tools_first():
+    with pytest.raises(HTTPException) as info:
+        _chat_llm("gpt-6-luna", _SAMPLING, role="conversation")
+    assert info.value.detail["where"] == "llm.openai.options.api"
+
+
+@pytest.mark.parametrize(
+    "model, provider, effort",
+    [
+        ("gpt-6-luna", "openai", "none"),
+        ("gpt-5-mini", "openai", None),
+        ("gpt-5.4", "openai", "low"),
+        ("gpt-6-luna", "atlascloud", None),
+    ],
+    ids=["gpt6_effort_none", "gpt5", "numbered_gpt5", "atlascloud"],
+)
+def test_chat_sends_the_sampling_settings_everywhere_else(model, provider, effort):
+    sent = chat_payload(_chat_llm(model, _SAMPLING, provider=provider, effort=effort))
+    assert {name: sent[name] for name in _SAMPLING} == _SAMPLING
 
 
 def test_atlascloud_keeps_todays_per_turn_behaviour_for_tools_over_chat():

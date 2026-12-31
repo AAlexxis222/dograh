@@ -505,7 +505,7 @@ def test_the_conversations_own_model_is_not_moved_with_its_fallback(warnings):
     assert "gpt-6-luna takes no tools" in warning
 
 
-@pytest.mark.parametrize("role", ["extraction", "voicemail", "qa"])
+@pytest.mark.parametrize("role", ["extraction", "voicemail", "qa", "inference"])
 def test_a_fallback_that_sends_no_tools_keeps_its_tuning(warnings, role):
     llm = create_llm_service(
         _with_fallback(_openai(), _openai(model="gpt-6-luna")),
@@ -520,6 +520,25 @@ def test_a_fallback_that_sends_no_tools_keeps_its_tuning(warnings, role):
     cap = NOT_GIVEN if role == "voicemail" else 80
     assert (sent["seed"], sent["max_completion_tokens"]) == (7, cap)
     assert warnings == []
+
+
+@pytest.mark.parametrize("role", ["extraction", "voicemail", "qa", "inference"])
+def test_a_fallback_that_sends_no_tools_starts_without_a_top_p_it_refuses(
+    warnings, role
+):
+    llm = create_llm_service(
+        _with_fallback(_openai(), _openai(model="gpt-6-luna")),
+        tuning={
+            "llm": {"_all": {"settings": {"seed": 7, "top_p": 0.5}}},
+            "scope": {role: True},
+        },
+        role=role,
+    )
+    first, backup = (chat_payload(service) for service in llm._services)
+    assert first["top_p"] == 0.5
+    assert (backup["top_p"], backup["seed"]) == (NOT_GIVEN, NOT_GIVEN)
+    (warning,) = [w for w in warnings if "refuses the tuning" in w]
+    assert "llm.openai.settings.top_p" in warning
 
 
 @pytest.mark.parametrize("role", ["conversation", "extraction", None])
