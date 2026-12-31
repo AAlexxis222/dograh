@@ -22,7 +22,12 @@ from api.services.pipecat.termination_funnel_processor import TerminationFunnelP
 from api.services.security.egress_guard import ServiceHostUnresolved
 from api.services.workflow import answer_classification_service
 from api.services.workflow.pipecat_engine import PipecatEngine
-from api.tests.service_tuning._transport import chat_payload, llm_payload
+from api.tests.service_tuning._transport import (
+    chat_payload,
+    chat_requests,
+    llm_payload,
+    responses_tuning,
+)
 
 
 @pytest.mark.parametrize(
@@ -666,6 +671,33 @@ def test_a_detector_model_of_its_own_runs_whatever_the_conversation_is_tuned_wit
     # The provider's preferences are all that the flag adds to the request.
     routing = {"extra_body": _ZDR} if provider == "openrouter" else {}
     assert request({"voicemail": True}) == {**request({}), **routing}
+
+
+async def test_openai_does_not_store_what_a_detector_model_of_its_own_hears():
+    llm = run_pipeline._create_classifier_llm(
+        {
+            "use_workflow_llm": False,
+            "provider": "openai",
+            "model": "gpt-4.1-mini",
+            "api_key": secrets.token_hex(8),
+        },
+        user_config=_openai_configuration(),
+        correlation_id=None,
+        tuning={**responses_tuning(), "scope": {"voicemail": True}},
+    )
+    for request in await chat_requests(llm):
+        assert request.get("store") is False
+
+
+def test_a_detector_that_sends_no_tools_keeps_its_providers_section(warnings):
+    sent = _classifier_request(
+        None,
+        {"provider": "openai", "model": "gpt-6-luna"},
+        {"openai": {"settings": {"seed": 7}}},
+        {"voicemail": True},
+    )
+    assert sent["seed"] == 7
+    assert warnings == []
 
 
 @pytest.mark.parametrize(

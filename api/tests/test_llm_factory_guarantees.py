@@ -7,11 +7,12 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
+from loguru import logger
 from openai import NOT_GIVEN, OpenAIError
 
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import REGISTRY, ServiceType
-from api.services.pipecat import service_factory
+from api.services.pipecat import service_factory, service_tuning_specs
 from api.services.pipecat.fallback_llm import FallbackLLMProcessor
 from api.services.pipecat.openai_llm import OpenAILLMService
 from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
@@ -24,6 +25,7 @@ from api.services.pipecat.service_urls import is_openai_host
 from api.services.security.egress_guard import build_resolving_service_hosts
 from api.tests.service_tuning._transport import (
     chat_payload,
+    chat_requests,
     llm_payload,
     responses_tuning,
 )
@@ -420,6 +422,121 @@ def test_a_fallback_that_answers_no_turns_with_tools_stays_over_chat():
         role="extraction",
     )
     assert isinstance(llm._services[1], OpenAILLMService)
+
+
+@pytest.mark.parametrize(
+    "tuning",
+    [
+        None,
+        {"llm": {"openrouter": {"settings": _ZDR}}},
+        {"llm": {"openai": {}}},
+        {"llm": {"openai": {"settings": {}}}},
+    ],
+    ids=["none", "another_provider", "empty_section", "empty_settings"],
+)
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6-astra"])
+def test_an_untuned_fallback_that_takes_no_tools_over_chat_goes_over_responses(
+    model, tuning
+):
+    target = _openai(model=model)
+    logged = []
+    sink = logger.add(lambda m: logged.append(m.record), level="INFO")
+    try:
+        llm = create_llm_service(
+            _with_fallback(_openai(), target), tuning=tuning, role="conversation"
+        )
+    finally:
+        logger.remove(sink)
+    primary, backup = llm._services
+    assert isinstance(primary, OpenAILLMService)
+    assert isinstance(backup, DograhOpenAIResponsesLLMService)
+    reference = create_llm_service(
+        EffectiveAIModelConfiguration.model_validate({"llm": target}),
+        tuning=responses_tuning(),
+    )
+    assert llm_payload(backup) == llm_payload(reference)
+    (said,) = [r for r in logged if "Responses API" in r["message"]]
+    assert said["level"].name == "INFO"
+    assert f"conversation fallback LLM openai/{model}" in said["message"]
+    assert not [r for r in logged if r["level"].no >= logger.level("WARNING").no]
+
+
+@pytest.mark.parametrize(
+    "target, role, gate",
+    [
+        ({"model": "gpt-6-luna", **_PROXY}, "conversation", True),
+        ({"model": "gpt-6-luna"}, "extraction", True),
+        ({"model": "gpt-6-luna"}, "conversation", False),
+        ({"model": "gpt-5.4"}, "conversation", True),
+        ({"model": "gpt-4.1"}, "conversation", True),
+    ],
+    ids=["another_host", "another_role", "responses_off", "gpt-5.4", "gpt-4.1"],
+)
+def test_any_other_untuned_fallback_stays_over_chat(monkeypatch, target, role, gate):
+    monkeypatch.setattr(service_tuning_specs, "RESPONSES_API_AVAILABLE", gate)
+    llm = create_llm_service(_with_fallback(_openai(), _openai(**target)), role=role)
+    assert isinstance(llm._services[1], OpenAILLMService)
+
+
+def test_the_conversations_own_model_is_not_moved_with_its_fallback(warnings):
+    model = _openai(model="gpt-6-luna")
+    llm = create_llm_service(_with_fallback(model, _openai()), role="conversation")
+    assert isinstance(llm._services[0], OpenAILLMService)
+    (warning,) = warnings
+    assert "gpt-6-luna takes no tools" in warning
+
+
+@pytest.mark.parametrize("role", ["extraction", "voicemail", "qa"])
+def test_a_fallback_that_sends_no_tools_keeps_its_tuning(warnings, role):
+    llm = create_llm_service(
+        _with_fallback(_openai(), _openai(model="gpt-6-luna")),
+        tuning={
+            "llm": {"_all": {"settings": {"seed": 7, "max_tokens": 80}}},
+            "scope": {role: True},
+        },
+        role=role,
+    )
+    sent = chat_payload(llm._services[1])
+    # The detector caps its own answer.
+    cap = NOT_GIVEN if role == "voicemail" else 80
+    assert (sent["seed"], sent["max_completion_tokens"]) == (7, cap)
+    assert warnings == []
+
+
+@pytest.mark.parametrize("role", ["conversation", "extraction", None])
+@pytest.mark.parametrize(
+    "provider, connection, said",
+    [
+        ("openai", {}, {"store": False}),
+        ("openai", {"base_url": "https://eu.api.openai.com/v1"}, {"store": False}),
+        ("openai", _PROXY, {}),
+        ("atlascloud", {}, {}),
+        ("atlascloud", {"base_url": "https://api.openai.com/v1"}, {}),
+        ("openrouter", {}, {}),
+        ("azure", {"endpoint": "https://example.openai.azure.com"}, {}),
+        ("dograh", {}, {}),
+    ],
+    ids=[
+        "openai",
+        "openai_regional_host",
+        "openai_another_host",
+        "atlascloud",
+        "atlascloud_openai_host",
+        "openrouter",
+        "azure",
+        "dograh",
+    ],
+)
+async def test_only_openais_own_host_is_told_not_to_store_a_chat(
+    provider, connection, said, role
+):
+    llm = create_llm_service_from_provider(
+        provider, "gpt-4.1", secrets.token_hex(8), role=role, **connection
+    )
+    for request in await chat_requests(llm):
+        extra_body = request.get("extra_body") or {}
+        assert {k: request[k] for k in request if k == "store"} == said
+        assert "store" not in extra_body
 
 
 async def test_a_cold_host_and_a_refused_tuning_build_with_one_warning(

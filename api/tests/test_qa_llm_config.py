@@ -20,7 +20,11 @@ from api.services.pipecat.service_factory import (
     create_llm_service_with_model_override,
 )
 from api.services.workflow.qa.llm_config import create_qa_llm_service
-from api.tests.service_tuning._transport import chat_payload
+from api.tests.service_tuning._transport import (
+    chat_payload,
+    chat_requests,
+    responses_tuning,
+)
 
 _CONFIG_FN = (
     "api.services.workflow.qa.llm_config.get_effective_ai_model_configuration_for_run"
@@ -340,6 +344,20 @@ async def test_a_qa_model_of_its_own_runs_whatever_the_conversation_is_tuned_wit
     # The provider's preferences are all that the flag adds to the request.
     routing = {"extra_body": _ZDR} if "openrouter" in llm_tuning else {}
     assert await request({"qa": True}) == {**await request({}), **routing}
+
+
+async def test_openai_does_not_store_the_transcript_a_qa_model_of_its_own_reads():
+    config = EffectiveAIModelConfiguration(
+        llm=OpenAILLMConfiguration(api_key=token_hex(8), model="gpt-5.4")
+    )
+    tuning = {**responses_tuning(), "scope": {"qa": True}}
+    run = _workflow_run(effective_configurations={"service_tuning": tuning})
+    with patch(_CONFIG_FN, AsyncMock(return_value=config)):
+        llm, _ = await create_qa_llm_service(
+            _qa(qa_use_workflow_llm=True, qa_model="gpt-4.1"), run
+        )
+    for request in await chat_requests(llm):
+        assert request.get("store") is False
 
 
 @pytest.mark.asyncio

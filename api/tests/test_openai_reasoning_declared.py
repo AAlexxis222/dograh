@@ -831,17 +831,24 @@ async def _reasoning_of_a_turn(llm):
 
 
 @pytest.mark.parametrize(
-    "target, same_connection",
+    "target, same_maker",
     [
         ({"model": "gpt-5.4"}, True),
-        ({"model": "gpt-5.6"}, True),
+        ({"model": "gpt-5.6"}, False),
+        ({"model": "gpt-4.1"}, False),
         ({"api_key": secrets.token_hex(8)}, False),
         ({"base_url": "https://eu.api.openai.com/v1"}, False),
     ],
-    ids=["rebuilt", "another_model", "another_account", "another_address"],
+    ids=[
+        "rebuilt",
+        "another_model",
+        "a_model_that_does_not_reason",
+        "another_account",
+        "another_address",
+    ],
 )
-async def test_encrypted_reasoning_reaches_only_the_connection_that_made_it(
-    target, same_connection
+async def test_encrypted_reasoning_reaches_only_the_model_and_connection_that_made_it(
+    target, same_maker, warnings
 ):
     primary = {
         "provider": "openai",
@@ -864,8 +871,8 @@ async def test_encrypted_reasoning_reaches_only_the_connection_that_made_it(
     ]
     for maker, reader, carried in (
         (one, one, True),
-        (one, other, same_connection),
-        (other, one, same_connection),
+        (one, other, same_maker),
+        (other, one, same_maker),
     ):
         reasoning = await _reasoning_of_a_turn(maker)
         assert primary["api_key"] not in reasoning[0].llm
@@ -873,6 +880,8 @@ async def test_encrypted_reasoning_reaches_only_the_connection_that_made_it(
         kinds = [item.get("type", item.get("role")) for item in sent["input"]]
         assert ("reasoning" in kinds) is carried
         assert {"assistant", "function_call", "function_call_output"} <= set(kinds)
+    # Leaving it out is expected, so it is not logged as an error.
+    assert not [w for w in warnings if "incompatible" in w]
 
 
 def test_no_address_and_openais_own_are_the_same_connection():

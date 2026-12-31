@@ -184,6 +184,25 @@ def responses_tuning(**options):
     return {"llm": {"openai": {"options": {"api": "responses", **options}}}}
 
 
+async def chat_requests(service) -> list[dict[str, Any]]:
+    """What a chat/completions LLM sends for a streamed turn and for a one-shot answer."""
+    sent: list[dict] = []
+    message = SimpleNamespace(content="ok")
+
+    async def create(**params):
+        sent.append(params)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+
+    service._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    context = LLMContext(messages=[{"role": "user", "content": "hola"}])
+    await service.get_chat_completions(context)
+    await service.run_inference(context)
+    assert [request["stream"] for request in sent] == [True, False]
+    return sent
+
+
 def _fake_transport(service, events=()):
     """Replace the HTTP client: capture each request, stream ``events`` back.
 
