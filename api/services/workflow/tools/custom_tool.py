@@ -24,7 +24,11 @@ from api.services.security.credential_origin import (
     auth_header_for,
     headers_beside_credential,
 )
-from api.services.security.egress_guard import ToolUrlBlocked, guard_egress
+from api.services.security.egress_guard import (
+    ToolUrlBlocked,
+    answered_status,
+    guard_egress,
+)
 from api.utils.template_renderer import (
     get_nested_value,
     render_template,
@@ -593,6 +597,17 @@ async def execute_http_tool(
             organization_id=organization_id,
             tool_name=tool.name,
         )
+        status_code = answered_status(e)
+        if status_code is not None:
+            # As below: the server got the request.
+            return build_result(
+                {
+                    "status": "error",
+                    "status_code": status_code,
+                    "error": "The server answered the request, but its answer was not complete "
+                    f"within {timeout_seconds} seconds",
+                }
+            )
         return build_result(
             {
                 "status": "error",
@@ -610,7 +625,7 @@ async def execute_http_tool(
             organization_id=organization_id,
             tool_name=tool.name,
         )
-        status_code = getattr(e, "answered_status", None)
+        status_code = answered_status(e)
         if status_code is not None:
             # The server got the request: the model must not take it for one that never arrived and repeat it.
             return build_result(

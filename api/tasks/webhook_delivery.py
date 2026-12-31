@@ -47,6 +47,7 @@ from api.services.security.egress_guard import (
     EgressTarget,
     RefusalKind,
     ResponseBodyRefused,
+    answered_status,
     guard_egress,
 )
 from api.tasks.function_names import FunctionNames
@@ -351,7 +352,7 @@ async def _send(
                 timeout=timeout,
             )
     except httpx.RequestError as e:
-        status = getattr(e, "answered_status", None)
+        status = answered_status(e)
         if status is None:
             raise
         # Only these two write their own text; a protocol error may repeat a piece of the body.

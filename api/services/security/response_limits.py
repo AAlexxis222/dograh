@@ -16,12 +16,23 @@ _MAX_BYTES = 2 * _MIB
 # decodes, and stacked ones, are refused; a name httpx does not know is no compression to it, nor here.
 _BOUNDED_CODINGS = {"gzip", "deflate"}
 _DECODED_CODINGS = _BOUNDED_CODINGS | {"br", "zstd"}
-# A server can cut its body into chunks of one byte, and thousands of them arrive in one read of the socket.
+# A server can cut its body into chunks of one byte, and thousands of them arrive in one read of the socket. The rest
+# between turns has a length because a reader may run in a worker thread (the key check): with none, that thread keeps
+# taking the interpreter from the main loop.
 _CHUNKS_PER_TURN = 32
+_REST_SECONDS = 0.001
+_MAX_CHUNKS = 20_000
 
 
 class ResponseBodyRefused(httpx.RequestError):
     """The body is over the limit, or compressed in a way that cannot be held to it. The message holds none of it."""
+
+
+def answered_status(exc: httpx.RequestError) -> int | None:
+    """The status the server had sent when ``exc`` happened, or None when it had sent none: with a status, the server
+    got the request. Not an attribute called ``status_code``: the failure classifier would take the error for an HTTP
+    one of that status."""
+    return getattr(exc, "answered_status", None)
 
 
 def _too_large() -> ResponseBodyRefused:
@@ -86,7 +97,11 @@ async def _read_body(response: httpx.Response) -> bytes:
     async for chunk in response.stream:
         chunks += 1
         if chunks % _CHUNKS_PER_TURN == 0:
-            await asyncio.sleep(0)
+            await asyncio.sleep(_REST_SECONDS)
+        if chunks > _MAX_CHUNKS:
+            raise ResponseBodyRefused(
+                f"the response body comes in too many pieces: over the limit of {_MAX_CHUNKS} chunks"
+            )
         if chunk and not received:
             inflater = _inflater(response)
         received += len(chunk)
@@ -123,10 +138,8 @@ def limited(client: httpx.AsyncClient) -> httpx.AsyncClient:
     """``client``, holding every response to ``_MAX_BYTES`` and every request to its own timeout as a whole:
     httpx applies its timeout to each read, so a server that drips its answer would hold the task for ever.
 
-    Every response comes already read, also when the caller asks for a stream (the OpenAI SDK may). An
-    ``httpx.RequestError`` raised once the server sent its headers carries the status they had in ``answered_status``,
-    for a caller that must know the request arrived. It is not called ``status_code``: the failure classifier would
-    take the error for an HTTP one of that status.
+    Every response comes already read, also when the caller asks for a stream (the OpenAI SDK may). A caller that must
+    know whether the request arrived asks ``answered_status`` about the ``httpx.RequestError`` it gets.
 
     Every method of the client goes through ``send``. It is replaced on the instance, not in a subclass: the client
     stays the ``httpx.AsyncClient`` that the callers' tests stand in for.

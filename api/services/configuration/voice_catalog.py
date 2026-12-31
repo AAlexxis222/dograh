@@ -132,7 +132,15 @@ async def get_connection_voices(
         ) from None
     except httpx.HTTPStatusError as exc:
         raise _status_refused(name, provider, exc.response.status_code) from None
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+    except (
+        httpx.HTTPError,
+        httpx.InvalidURL,  # a cursor too long for a URL
+        RecursionError,  # JSON nested too deep
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ):
         # Provider bodies/request exceptions can contain credentials or account
         # details. Never return or log them.
         raise _listing_failed(name) from None
