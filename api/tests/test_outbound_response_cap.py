@@ -393,16 +393,36 @@ async def test_a_webhook_refused_with_a_huge_body_follows_its_status(
     assert db.mark_webhook_delivery_dead_letter.call_args.args[-1] == 404
 
 
-async def test_a_webhook_whose_answer_drips_is_retried_as_a_timeout(
-    guard_off, monkeypatch
-):
+@pytest.fixture
+def short_delivery_timeout(monkeypatch):
     monkeypatch.setitem(
         webhook_delivery.DEFAULT_WEBHOOK_DELIVERY_CONFIG, "timeout_seconds", 0.5
     )
+
+
+async def test_a_webhook_accepted_with_a_dripping_body_is_delivered_once(
+    guard_off, monkeypatch, short_delivery_timeout
+):
     async with _serving([_head(), *[b"x"] * 20], pause=0.1) as server:
         db = await _deliver(monkeypatch, server)
+    db.mark_webhook_delivery_succeeded.assert_awaited_once_with(1, 1, 200)
+    db.schedule_webhook_delivery_retry.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("head", "status"),
+    [(_head(status=503), 503), (b"HTTP/1.1 200 Answer\r\nX-Slow: ", None)],
+    ids=["503-body", "headers"],
+)
+async def test_a_webhook_not_accepted_in_time_is_retried(
+    guard_off, monkeypatch, short_delivery_timeout, head, status
+):
+    async with _serving([head, *[b"x"] * 20], pause=0.1) as server:
+        db = await _deliver(monkeypatch, server)
+    db.mark_webhook_delivery_succeeded.assert_not_called()
     retry = db.schedule_webhook_delivery_retry.call_args.kwargs
-    assert retry["last_status_code"] is None and "Timeout" in retry["last_error"]
+    assert retry["last_status_code"] == status
+    assert "no complete answer within 0.5 s" in retry["last_error"]
 
 
 @pytest.mark.parametrize(("size", "listed"), [(3 * MIB, True), (21 * MIB, False)])
@@ -438,8 +458,10 @@ async def test_a_voice_list_may_reach_20_mib(monkeypatch, size, listed):
             assert error.value.status_code == 502
 
 
-@pytest.mark.parametrize(("size", "valid"), [(1000, True), (LIMIT + 1, False)])
-async def test_a_key_check_keeps_the_default_limit(size, valid):
+@pytest.mark.parametrize(
+    ("size", "valid"), [(1000, True), (3 * MIB, True), (21 * MIB, False)]
+)
+async def test_a_key_check_may_read_a_list_of_20_mib(size, valid):
     body = json.dumps({"object": "list", "data": []}).encode().ljust(size)
     async with _serving(_answer(body, "Content-Type: application/json")) as server:
         check = UserConfigurationValidator()._list_openai_models(
