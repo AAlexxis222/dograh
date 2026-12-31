@@ -28,6 +28,7 @@ from api.services.configuration.registry import (
     ServiceProviders,
 )
 from api.services.mps_service_key_client import mps_service_key_client
+from api.services.security.egress_clients import MAX_LISTING_BYTES
 from api.services.security.egress_guard import EgressTarget, check_service_url
 
 AuthContext = TypedDict(
@@ -411,7 +412,9 @@ class UserConfigurationValidator:
             client_kwargs["base_url"] = base_url
         if target is not None and target.address is not None:
             # Pinned, redirects off: the SDK neither resolves the name again nor follows a 3xx elsewhere.
-            client_kwargs["http_client"] = target.httpx_client()
+            client_kwargs["http_client"] = target.httpx_client(
+                max_response_bytes=MAX_LISTING_BYTES
+            )
         client = openai.AsyncOpenAI(**client_kwargs)
         try:
             async with client, asyncio.timeout(_KEY_CHECK_TIMEOUT_SECONDS):

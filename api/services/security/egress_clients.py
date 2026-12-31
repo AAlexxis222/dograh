@@ -150,6 +150,8 @@ class _PinnedHttpx2Transport(_PinnedTransportBase, httpx2.AsyncBaseTransport):
 
 _MIB = 1024 * 1024
 _MAX_RESPONSE_BYTES = 2 * _MIB
+# For a caller that reads a provider's whole list (its voices, its models), which can be long.
+MAX_LISTING_BYTES = 20 * _MIB
 # The compressions a response may use, one at a time: DEFLATE expands at most 1032 times, so a small piece of input
 # has a small output. Zstandard, brotli and stacked codings have no useful bound, and httpx's decoders take none.
 _BOUNDED_CODINGS = {"gzip", "deflate"}
@@ -166,6 +168,15 @@ class ResponseTooLarge(httpx.RequestError):
 
     def __init__(self, reason: str, response: httpx.Response):
         super().__init__(reason, request=response.request)
+        self.answered_status = response.status_code
+
+
+class ResponseBodyTimeout(httpx.TimeoutException):
+    """The server sent its headers, with ``answered_status`` (see :class:`ResponseTooLarge`), but not its whole body
+    in time."""
+
+    def __init__(self, message: str, response: httpx.Response):
+        super().__init__(message, request=response.request)
         self.answered_status = response.status_code
 
 
@@ -247,6 +258,7 @@ def _limited(client: httpx.AsyncClient, max_response_bytes: int) -> httpx.AsyncC
         }:
             request.headers["accept-encoding"] = "gzip, deflate"
         seconds = request.extensions.get("timeout", {}).get("read")
+        response = None
         try:
             async with asyncio.timeout(seconds):
                 response = await send(request, stream=True, **kwargs)
@@ -259,9 +271,10 @@ def _limited(client: httpx.AsyncClient, max_response_bytes: int) -> httpx.AsyncC
                     raise
                 return response
         except TimeoutError as exc:
-            raise httpx.TimeoutException(
-                f"no complete answer within {seconds} s", request=request
-            ) from exc
+            message = f"no complete answer within {seconds} s"
+            if response is None:
+                raise httpx.TimeoutException(message, request=request) from exc
+            raise ResponseBodyTimeout(message, response) from exc
 
     client.send = limited_send
     return client

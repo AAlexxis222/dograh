@@ -42,7 +42,11 @@ from api.services.security.credential_origin import (
     auth_header_for,
     headers_beside_credential,
 )
-from api.services.security.egress_clients import EgressTarget, ResponseTooLarge
+from api.services.security.egress_clients import (
+    EgressTarget,
+    ResponseBodyTimeout,
+    ResponseTooLarge,
+)
 from api.services.security.egress_guard import EgressBlocked, RefusalKind, guard_egress
 from api.tasks.function_names import FunctionNames
 
@@ -334,7 +338,7 @@ async def _send(
     headers: dict[str, str],
     timeout: float,
 ) -> httpx.Response:
-    """The receiver's answer. When its body is refused its status still decides: the receiver got the payload,
+    """The receiver's answer. When its body is refused or late its status still decides: the receiver got the payload,
     and sending it again after a 2xx would deliver it twice."""
     try:
         async with target.httpx_client() as client:
@@ -352,7 +356,7 @@ async def _send(
                 headers=headers,
                 timeout=timeout,
             )
-    except ResponseTooLarge as e:
+    except (ResponseTooLarge, ResponseBodyTimeout) as e:
         return httpx.Response(e.answered_status, text=str(e), request=e.request)
 
 
