@@ -9,6 +9,8 @@ import h11
 import pytest
 from h11 import _abnf, _readers
 
+from api.utils import h11_linear
+
 # Space, tab, a letter (also a hex digit, so it can be a chunk size), the two
 # delimiters, CR, LF, NUL and a byte over 0x7f.
 _SYMBOLS = (b" ", b"\t", b"a", b":", b";", b"\r", b"\n", b"\0", b"\x80")
@@ -46,9 +48,17 @@ def test_accepts_and_rejects_the_same_as_h11(name):
     assert accepted > 1_000
 
 
-def test_refuses_another_h11_version(monkeypatch):
-    module = importlib.import_module("api.utils.h11_linear")
-    monkeypatch.setattr(h11, "__version__", "0.17.0")
+def test_h11_is_the_version_these_patterns_replace():
+    assert h11.__version__ == h11_linear.PATCHED_VERSION, (
+        "Check whether this h11 has the linear patterns (python-hyper/h11 pull request 233): "
+        "if it does, delete api/utils/h11_linear.py and its import in api/__init__.py; if not, "
+        "compare both patterns with h11/_abnf.py and h11/_readers.py and name the new version."
+    )
 
-    with pytest.raises(ImportError, match=r"h11 0\.17\.0.*h11_linear"):
-        importlib.reload(module)
+
+def test_another_h11_version_is_left_alone(monkeypatch):
+    monkeypatch.setattr(h11, "__version__", "0.17.0")
+    monkeypatch.setattr(_readers, "header_field_re", "theirs")
+    monkeypatch.setattr(_readers, "chunk_header_re", "theirs")
+    importlib.reload(h11_linear)
+    assert (_readers.header_field_re, _readers.chunk_header_re) == ("theirs", "theirs")
