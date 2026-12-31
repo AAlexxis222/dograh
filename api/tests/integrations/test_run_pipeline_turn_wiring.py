@@ -77,6 +77,7 @@ LOCAL = {
     "start": [TranscriptionUserTurnStartStrategy, VADUserTurnStartStrategy],
     "start_interrupts": {True},
     "stop": [SpeechTimeoutUserTurnStopStrategy],
+    "stop_waits_for_transcript": [True],
     "stop_timeout": 5.0,
     "input_path": CASCADE_INPUT,
     "absorber_wait_and_hold_secs": [],
@@ -92,6 +93,7 @@ SERVER_TURNS = {
 }
 REALTIME = {
     **SERVER_TURNS,
+    "stop_waits_for_transcript": [False],
     "stop_timeout": 5.0,
     "input_path": REALTIME_INPUT,
     "vad": type(None),
@@ -113,6 +115,17 @@ CASES = {
         {**LOCAL, "stop": [TurnAnalyzerUserTurnStopStrategy]},
     ),
     "flux": (FLUX, {}, SERVER_TURNS),
+    # A word threshold on barge-in leaves the end of the turn to the provider.
+    "min_words_flux": (
+        FLUX,
+        {"turn_start_strategy": "min_words"},
+        {**SERVER_TURNS, "start": [MinWordsUserTurnStartStrategy]},
+    ),
+    "configured_stop_timeout": (
+        {},
+        {"user_turn_stop_timeout": 12.5},
+        {**LOCAL, "stop_timeout": 12.5},
+    ),
     "hybrid": (
         FLUX,
         {"turn": {"source": "local", "hybrid": {"wait_ms": 200, "hold_ms": 900}}},
@@ -252,6 +265,9 @@ def _observed_wiring(processors: list, greeted: list) -> dict:
             s._enable_interruptions for s in params.user_turn_strategies.start
         },
         "stop": [type(s) for s in params.user_turn_strategies.stop],
+        "stop_waits_for_transcript": [
+            s.wait_for_transcript for s in params.user_turn_strategies.stop
+        ],
         "stop_timeout": params.user_turn_stop_timeout,
         "input_path": types[
             types.index(TerminationFunnelProcessor) : processors.index(user) + 1
