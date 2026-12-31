@@ -7,7 +7,7 @@ from api.errors.masked_secret import MaskedSecretUnmatched
 from api.services.workflow_run_failure import mark_workflow_run_failed
 
 
-async def resolve_run_model_configuration(
+async def resolve_call_start_models(
     workflow_run_id: int,
     organization_id: int | None,
     run_configs: dict,

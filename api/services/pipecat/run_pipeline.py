@@ -51,7 +51,7 @@ from api.services.pipecat.agent_runtime_factory import (
 from api.services.pipecat.audio_config import AudioConfig, create_audio_config
 from api.services.pipecat.audio_mixer import scope_ambient_noise_to_org
 from api.services.pipecat.call_opening import OpeningInputGate
-from api.services.pipecat.call_start_models import resolve_run_model_configuration
+from api.services.pipecat.call_start_models import resolve_call_start_models
 from api.services.pipecat.classifier_llm import create_classifier_llm
 from api.services.pipecat.event_handlers import (
     register_audio_data_handler,
@@ -521,7 +521,7 @@ async def _run_pipeline_telephony_impl(
     ambient_noise_config = scope_ambient_noise_to_org(
         run_configs.get("ambient_noise_configuration"), workflow.organization_id
     )
-    user_config = await resolve_run_model_configuration(
+    user_config = await resolve_call_start_models(
         workflow_run_id, workflow.organization_id, run_configs, workflow_run
     )
     is_realtime = bool(user_config.is_realtime and user_config.realtime is not None)
@@ -635,7 +635,7 @@ async def _run_pipeline_smallwebrtc_impl(
         run_configs.get("ambient_noise_configuration"),
         workflow.organization_id if workflow else None,
     )
-    user_config = await resolve_run_model_configuration(
+    user_config = await resolve_call_start_models(
         workflow_run_id,
         workflow.organization_id if workflow else None,
         run_configs,
@@ -802,7 +802,7 @@ async def _run_pipeline_impl(
     # Resolve model overrides from the version onto global org config (skip
     # when the caller already resolved it).
     if resolved_user_config is None:
-        user_config = await resolve_run_model_configuration(
+        user_config = await resolve_call_start_models(
             workflow_run_id, workflow.organization_id, run_configs, workflow_run
         )
     else:
