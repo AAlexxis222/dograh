@@ -21,6 +21,10 @@ from api.services.security.egress_guard import (
 )
 
 
+# A provider's list of voices can be longer than the default limit of a response.
+_MAX_LISTING_BYTES = 20 * 1024 * 1024
+
+
 def _listing_failed(name: str) -> HTTPException:
     """The answer to a listing that got no usable reply from the provider: the same request may work later."""
     return HTTPException(
@@ -89,7 +93,9 @@ async def get_connection_voices(
     try:
         async with (
             asyncio.timeout(30),
-            target.httpx_client(timeout=10) as client,
+            target.httpx_client(
+                timeout=10, max_response_bytes=_MAX_LISTING_BYTES
+            ) as client,
         ):
             voices = await catalog.voices(
                 client, VoiceQuery(model, language, q, gender, accent)

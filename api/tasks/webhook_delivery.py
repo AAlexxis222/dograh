@@ -42,6 +42,7 @@ from api.services.security.credential_origin import (
     auth_header_for,
     headers_beside_credential,
 )
+from api.services.security.egress_clients import EgressTarget, ResponseTooLarge
 from api.services.security.egress_guard import EgressBlocked, RefusalKind, guard_egress
 from api.tasks.function_names import FunctionNames
 
@@ -326,6 +327,35 @@ async def _handle_refusal(
     )
 
 
+async def _send(
+    target: EgressTarget,
+    delivery: WebhookDeliveryModel,
+    method: str,
+    headers: dict[str, str],
+    timeout: float,
+) -> httpx.Response:
+    """The receiver's answer. When its body is refused its status still decides: the receiver got the payload,
+    and sending it again after a 2xx would deliver it twice."""
+    try:
+        async with target.httpx_client() as client:
+            if method in ("POST", "PUT", "PATCH"):
+                return await client.request(
+                    method=method,
+                    url=delivery.endpoint_url,
+                    json=delivery.payload,
+                    headers=headers,
+                    timeout=timeout,
+                )
+            return await client.request(  # GET, DELETE
+                method=method,
+                url=delivery.endpoint_url,
+                headers=headers,
+                timeout=timeout,
+            )
+    except ResponseTooLarge as e:
+        return httpx.Response(e.answered_status, text=str(e), request=e.request)
+
+
 async def deliver_webhook(_ctx, delivery_id: int) -> None:
     """Send one webhook delivery attempt and record the outcome.
 
@@ -366,23 +396,7 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
             headers=headers,
         )
 
-        async with target.httpx_client() as client:
-            if method in ("POST", "PUT", "PATCH"):
-                response = await client.request(
-                    method=method,
-                    url=delivery.endpoint_url,
-                    json=delivery.payload,
-                    headers=headers,
-                    timeout=timeout,
-                )
-            else:  # GET, DELETE
-                response = await client.request(
-                    method=method,
-                    url=delivery.endpoint_url,
-                    headers=headers,
-                    timeout=timeout,
-                )
-
+        response = await _send(target, delivery, method, headers, timeout)
         response.raise_for_status()
     except EgressBlocked as e:
         await _handle_refusal(delivery, attempt, e, _url_refused_failure(e))
