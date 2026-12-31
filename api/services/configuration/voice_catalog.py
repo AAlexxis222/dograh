@@ -38,6 +38,26 @@ def _url_refused(name: str, exc: ValueError) -> HTTPException:
     return HTTPException(status_code=400, detail=f"Invalid {name} connection base URL")
 
 
+def _status_refused(name: str, provider: str, status_code: int) -> HTTPException:
+    """The answer to a listing the provider turned down with ``status_code``."""
+    if status_code in {401, 403}:
+        permission = (
+            "Voices read permission"
+            if provider == "elevenlabs"
+            else "voice catalog permissions"
+        )
+        return HTTPException(
+            status_code=400,
+            detail=f"{name} could not list voices. Check the connection's API key and its {permission}.",
+        )
+    if status_code == 429:
+        return HTTPException(
+            status_code=429,
+            detail=f"{name} voice requests are rate limited. Try again shortly.",
+        )
+    return _listing_failed(name)
+
+
 async def get_connection_voices(
     provider: str,
     organization_id: int,
@@ -111,22 +131,7 @@ async def get_connection_voices(
             status_code=502, detail=f"Could not load voices from {name}: {exc}."
         ) from None
     except httpx.HTTPStatusError as exc:
-        if exc.response.status_code in {401, 403}:
-            permission = (
-                "Voices read permission"
-                if provider == "elevenlabs"
-                else "voice catalog permissions"
-            )
-            raise HTTPException(
-                status_code=400,
-                detail=f"{name} could not list voices. Check the connection's API key and its {permission}.",
-            ) from None
-        if exc.response.status_code == 429:
-            raise HTTPException(
-                status_code=429,
-                detail=f"{name} voice requests are rate limited. Try again shortly.",
-            ) from None
-        raise _listing_failed(name) from None
+        raise _status_refused(name, provider, exc.response.status_code) from None
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
         # Provider bodies/request exceptions can contain credentials or account
         # details. Never return or log them.
