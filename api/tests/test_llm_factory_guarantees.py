@@ -384,6 +384,20 @@ def test_a_fallback_that_refuses_the_tuning_is_built_without_it(
     assert "0.4" not in warning and "xhigh" not in warning
 
 
+def test_the_common_section_does_not_reach_a_fallback_that_refuses_it():
+    target = _openai(model="gpt-6-luna")
+    llm = create_llm_service(
+        _with_fallback(_openai(), target),
+        tuning={"llm": {"_all": {"settings": {"max_tokens": 80}}}},
+        role="conversation",
+    )
+    reference = create_llm_service(
+        EffectiveAIModelConfiguration.model_validate({"llm": target}),
+        tuning=responses_tuning(),
+    )
+    assert llm_payload(llm._services[1]) == llm_payload(reference)
+
+
 @pytest.mark.parametrize(
     "base_url, is_openai",
     [
