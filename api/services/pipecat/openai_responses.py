@@ -11,8 +11,9 @@ a workflow (VOZ-BUG-03):
   so it does not cut the reply; a batch with other tools runs whole and at
   once. The Responses service runs every call at once; here they go through
   the same shared code as chat.
-- A reply's encrypted reasoning goes into the history that a fallback shares, and
-  only the account that made it can read it. Here it is marked with its connection.
+- A reply's encrypted reasoning goes into the history that a fallback shares, but only
+  the account that made it can read it, and OpenAI refuses it in a request to a model
+  that does not reason. Here it is marked with its connection and its model.
 """
 
 import hashlib
@@ -20,6 +21,7 @@ import json
 from collections.abc import Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Any
 
 from api.services.pipecat.openai_efforts import row_for
 from pipecat.adapters.llm.services.open_ai_responses_adapter import (
@@ -30,10 +32,11 @@ from pipecat.frames.frames import (
     Frame,
     FunctionCallsFromLLMInfoFrame,
 )
-from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_context import LLMContext, LLMSpecificMessage
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.llm_service import FunctionCallFromLLM
 from pipecat.services.openai.responses.llm import OpenAIResponsesHttpLLMService
+from pipecat.services.settings import LLMSettings
 from pipecat.utils.text.alnum_utils import has_alnum
 from pipecat.utils.types import assert_given
 
@@ -51,17 +54,28 @@ _response: ContextVar[_Response | None] = ContextVar("_response", default=None)
 
 
 class DograhOpenAIResponsesAdapter(OpenAIResponsesLLMAdapter):
-    """Keep opaque messages out of the requests of another connection.
+    """Keep opaque messages out of the requests of another connection or model.
 
     Pipecat leaves out of a request the opaque messages whose id is not the adapter's;
-    text and tool history reach every connection.
+    text and tool history reach every one.
     """
 
     connection_scope: str | None = None
+    settings: LLMSettings | None = None
 
     @property
     def id_for_llm_specific_messages(self) -> str:
-        return f"{super().id_for_llm_specific_messages}/{self.connection_scope}"
+        # Read on every use: the settings of a live service can change its model.
+        model = self.settings.model if self.settings else ""
+        return f"{super().id_for_llm_specific_messages}/{self.connection_scope}/{model}"
+
+    def create_llm_specific_message(
+        self, message: Any, *, is_metadata: bool = False
+    ) -> LLMSpecificMessage:
+        """Mark reasoning as data that another reader leaves out without an error."""
+        return super().create_llm_specific_message(
+            message, is_metadata=is_metadata or message.get("type") == "reasoning"
+        )
 
 
 class DograhOpenAIResponsesLLMService(OpenAIResponsesHttpLLMService):
@@ -73,9 +87,11 @@ class DograhOpenAIResponsesLLMService(OpenAIResponsesHttpLLMService):
         # because the id is stored with the history. A connection with several keys
         # takes one at random per build: a rebuild may lose reasoning, never a turn.
         connection = [self._client.api_key, str(self._client.base_url)]
-        self.get_llm_adapter().connection_scope = hashlib.sha256(
+        adapter = self.get_llm_adapter()
+        adapter.connection_scope = hashlib.sha256(
             json.dumps(connection).encode()
         ).hexdigest()
+        adapter.settings = self._settings
         # The override below decides on every request. Only pipecat's own hook
         # reads this flag: it keeps pipecat's table off should the hook be
         # renamed again and the override stop applying.

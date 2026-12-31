@@ -886,6 +886,16 @@ async def test_encrypted_reasoning_reaches_only_the_model_and_connection_that_ma
     assert not [w for w in warnings if "incompatible" in w]
 
 
+async def test_a_live_service_that_changes_model_does_not_send_its_old_reasoning():
+    llm = create_llm_service_from_provider(
+        "openai", "gpt-5.4", secrets.token_hex(8), tuning=responses_tuning()
+    )
+    reasoning = await _reasoning_of_a_turn(llm)
+    await llm._update_settings(type(llm._settings)(model="gpt-4.1"))
+    sent = await one_responses_turn(llm, history=reasoning)
+    assert [item["role"] for item in sent["input"]] == ["user"]
+
+
 def test_no_address_and_openais_own_are_the_same_connection():
     key = secrets.token_hex(8)
     settings = DograhOpenAIResponsesLLMService.Settings(model="gpt-5.4")
