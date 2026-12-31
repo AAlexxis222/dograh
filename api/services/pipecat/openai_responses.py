@@ -1,6 +1,6 @@
 """OpenAI Responses LLM with declared reasoning and deferred node transitions.
 
-Two gaps keep pipecat's Responses service from replacing chat/completions in
+Three gaps keep pipecat's Responses service from replacing chat/completions in
 a workflow (VOZ-BUG-03):
 
 - With no ``reasoning`` configured it picks the effort from its own table
@@ -11,13 +11,20 @@ a workflow (VOZ-BUG-03):
   so it does not cut the reply; a batch with other tools runs whole and at
   once. The Responses service runs every call at once; here they go through
   the same shared code as chat.
+- A reply's encrypted reasoning goes into the history that a fallback shares, and
+  only the account that made it can read it. Here it is marked with its connection.
 """
 
+import hashlib
+import json
 from collections.abc import Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 
 from api.services.pipecat.openai_efforts import row_for
+from pipecat.adapters.llm.services.open_ai_responses_adapter import (
+    OpenAIResponsesLLMAdapter,
+)
 from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     Frame,
@@ -43,9 +50,32 @@ class _Response:
 _response: ContextVar[_Response | None] = ContextVar("_response", default=None)
 
 
+class DograhOpenAIResponsesAdapter(OpenAIResponsesLLMAdapter):
+    """Keep opaque messages out of the requests of another connection.
+
+    Pipecat leaves out of a request the opaque messages whose id is not the adapter's;
+    text and tool history reach every connection.
+    """
+
+    connection_scope: str | None = None
+
+    @property
+    def id_for_llm_specific_messages(self) -> str:
+        return f"{super().id_for_llm_specific_messages}/{self.connection_scope}"
+
+
 class DograhOpenAIResponsesLLMService(OpenAIResponsesHttpLLMService):
+    adapter_class = DograhOpenAIResponsesAdapter
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        # Read from the client, which has filled in the default address. A hash,
+        # because the id is stored with the history. A connection with several keys
+        # takes one at random per build: a rebuild may lose reasoning, never a turn.
+        connection = [self._client.api_key, str(self._client.base_url)]
+        self.get_llm_adapter().connection_scope = hashlib.sha256(
+            json.dumps(connection).encode()
+        ).hexdigest()
         # The override below decides on every request. Only pipecat's own hook
         # reads this flag: it keeps pipecat's table off should the hook be
         # renamed again and the override stop applying.
