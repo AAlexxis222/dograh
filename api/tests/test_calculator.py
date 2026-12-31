@@ -1,7 +1,9 @@
 """Arithmetic and resource limits for the built-in workflow calculator."""
 
 import asyncio
+import inspect
 import operator
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -35,12 +37,13 @@ def test_calculator_preserves_arithmetic(expression, expected):
     assert safe_calculator(expression) == expected
 
 
-def test_power_is_checked_before_computing_the_outer_result(monkeypatch):
+@pytest.mark.parametrize("base", ["2", "(-2)"])
+def test_power_is_checked_before_computing_the_outer_result(monkeypatch, base):
     # Use a small boundary case so even a regression is safe to run in CI.
     power = Mock(wraps=operator.pow)
     monkeypatch.setattr(operator, "pow", power)
     with pytest.raises(ValueError, match="too large"):
-        safe_calculator("2 ** (2 ** 10)")
+        safe_calculator(f"{base} ** (2 ** 10)")
     power.assert_called_once_with(2, 10)
 
 
@@ -69,13 +72,30 @@ def test_oversized_intermediates_are_rejected(expression):
         safe_calculator(expression)
 
 
-def test_input_length_and_nesting_are_bounded():
+def test_input_length_is_bounded():
     at_limit = "1".ljust(MAX_EXPRESSION_LENGTH)
     assert safe_calculator(at_limit) == 1
     with pytest.raises(ValueError, match="characters"):
         safe_calculator(at_limit + " ")
+
+
+def test_a_sum_as_long_as_the_limit_is_computed():
+    assert safe_calculator("+".join(["1"] * 250)) == 250
+
+
+def test_running_out_of_stack_is_a_refusal():
+    def at_depth(frames):
+        return at_depth(frames - 1) if frames else safe_calculator("-" * 499 + "1")
+
+    room = sys.getrecursionlimit() - len(inspect.stack(0))
     with pytest.raises(ValueError, match="nested"):
-        safe_calculator("-" * 80 + "1")
+        at_depth(room - 300)
+
+
+@pytest.mark.parametrize("expression", ["(" * 193 + "1 $", "([" * 95 + "1 $"])
+def test_an_expression_the_parser_gives_up_on_is_a_refusal(expression):
+    with pytest.raises(ValueError, match="Invalid"):
+        safe_calculator(expression)
 
 
 @pytest.mark.parametrize(
@@ -117,12 +137,12 @@ async def test_registered_calculator_can_continue_after_a_rejection(mock_engine)
     name, handler = mock_engine.active_agent.llm.register_function.call_args.args
     assert name == "safe_calculator"
 
-    async def call(call_id, expression):
+    async def call(call_id, arguments):
         callback = AsyncMock()
         params = SimpleNamespace(
             function_name=name,
             tool_call_id=call_id,
-            arguments={"expression": expression},
+            arguments=arguments,
             result_callback=callback,
         )
         async with asyncio.timeout(2):
@@ -130,7 +150,12 @@ async def test_registered_calculator_can_continue_after_a_rejection(mock_engine)
         callback.assert_awaited_once()
         return callback.await_args.args[0]
 
-    assert await call("oversize", "2 ** 1024") == {
+    assert await call("oversize", {"expression": "2 ** 1024"}) == {
         "error": "Calculator result is too large."
     }
-    assert await call("normal", "25 * 4") == {"expression": "25 * 4", "result": 100}
+    # A plain refusal; a tool that failed would also carry a status.
+    assert set(await call("not-an-object", [])) == {"error"}
+    assert await call("normal", {"expression": "25 * 4"}) == {
+        "expression": "25 * 4",
+        "result": 100,
+    }
