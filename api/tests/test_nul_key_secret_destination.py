@@ -4,13 +4,13 @@ import json
 from secrets import token_hex
 from unittest.mock import AsyncMock
 
-from api.db.base_client import json_serializer
 from api.services.configuration.masking import mask_workflow_definition
 from api.tests.support.secret_destination import (
     EVIL,
     _workflow_client,
     _workflow_route,
 )
+from api.utils.postgres_json import json_serializer
 
 
 def test_a_nul_key_does_not_redirect_a_restored_webhook_header():
