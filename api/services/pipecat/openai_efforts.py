@@ -57,10 +57,11 @@ class EffortRow:
     chat_default: Mapping[str, str]  # today's chat/completions extras
     temperature: Rule
     tools_by_chat: ToolsRule
-    top_p: Rule  # over Responses; chat/completions sends it as it did before
+    top_p: Rule  # over chat/completions only the rows with ``chat_effort_checked`` apply it
     apis: frozenset[str] = field(default=_BOTH_APIS)
     # Whether chat/completions checks an explicit effort against ``allowed``:
-    # rows that existed before the matrix send it verbatim, as they did.
+    # rows that existed before the matrix send it verbatim, as they did. Such a
+    # row also refuses there the sampling settings it does not take next to it.
     chat_effort_checked: bool = False
     # Whether chat/completions takes the completion cap only as
     # ``max_completion_tokens``, so a tuned ``max_tokens`` is translated.
@@ -193,10 +194,18 @@ def chat_wire_effort(model: str) -> str | None:
     return row_for(model).api_default
 
 
+def _travels(rule: Rule, effort: str | None) -> bool:
+    return rule == "any" or (rule == "only_with_effort_none" and effort == "none")
+
+
 def takes_temperature(model: str, effort: str | None) -> bool:
     """Whether ``model`` accepts a temperature next to ``effort``."""
-    rule = row_for(model).temperature
-    return rule == "any" or (rule == "only_with_effort_none" and effort == "none")
+    return _travels(row_for(model).temperature, effort)
+
+
+def takes_top_p(model: str, effort: str | None) -> bool:
+    """Whether ``model`` accepts a ``top_p`` next to ``effort``."""
+    return _travels(row_for(model).top_p, effort)
 
 
 def wire_params(

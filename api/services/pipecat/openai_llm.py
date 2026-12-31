@@ -28,6 +28,7 @@ from api.services.pipecat.openai_efforts import (
     reasons,
     row_for,
     takes_temperature,
+    takes_top_p,
     wire_params,
 )
 from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
@@ -60,11 +61,14 @@ OPENAI_BUILD_WIRES = frozenset(
     {ServiceProviders.OPENAI.value, ServiceProviders.ATLASCLOUD.value}
 )
 # The LLMs that send no tools, which no limit on tools concerns.
-_ROLES_WITHOUT_TOOLS = frozenset({"extraction", "voicemail", "qa"})
+_ROLES_WITHOUT_TOOLS = frozenset({"extraction", "voicemail", "qa", "inference"})
 _API_LABELS = {"chat_completions": "chat/completions", "responses": "the Responses API"}
 # Declared on ``OpenAILLMSettings`` but never read by the Responses service
 # (responses/llm.py:378-390 sends only temperature, top_p and the cap).
 _RESPONSES_UNREAD = frozenset({"frequency_penalty", "presence_penalty", "seed"})
+# What a model that reasons does not take. OpenAI's guide to gpt-6 names top_p; the
+# penalties are reported by third parties, on gpt-5.
+_SAMPLING = frozenset({"top_p", "frequency_penalty", "presence_penalty"})
 
 
 # Defined here and not in the factory, which imports this module.
@@ -118,11 +122,9 @@ def _reject_top_p_on_responses(
 ) -> None:
     """``top_p`` travels over Responses only where the row's rule lets it
     (UV-51d); anything else 400s every turn."""
-    if "top_p" not in plan.settings:
+    if "top_p" not in plan.settings or takes_top_p(model, effort):
         return
     rule = row_for(model).top_p
-    if rule == "any" or (rule == "only_with_effort_none" and effort == "none"):
-        return
     raise KnobRefusal(
         code="knob_out_of_range",
         where="llm.openai.settings.top_p",
@@ -134,6 +136,27 @@ def _reject_top_p_on_responses(
         + (
             " or set llm.openai.options.reasoning.effort to none"
             if rule == "only_with_effort_none"
+            else ""
+        ),
+    )
+
+
+def _reject_sampling_by_chat(plan: TuningPlan, model: str, effort: str | None) -> None:
+    """The same limit over chat/completions, on the rows that check the effort there;
+    the older ones send these settings as they did."""
+    tuned = sorted(_SAMPLING & set(plan.settings))
+    row = row_for(model)
+    if not tuned or not row.chat_effort_checked or takes_top_p(model, effort):
+        return
+    raise KnobRefusal(
+        code="knob_out_of_range",
+        where=f"llm.openai.settings.{tuned[0]}",
+        reason=f"{model} takes no {', '.join(tuned)} over chat/completions with "
+        f"effort {effort!r}",
+        hint="remove it"
+        + (
+            " or set llm.openai.options.reasoning.effort to none"
+            if "none" in row.allowed
             else ""
         ),
     )
@@ -308,6 +331,8 @@ def build_openai_llm(
                 f"llm.openai runs untuned with effort {effort!r}: {limit.reason}, so "
                 f"turns that carry tools may be rejected; {limit.hint}"
             )
+    if provider == ServiceProviders.OPENAI.value:
+        _reject_sampling_by_chat(plan, model, effort)
     settings = build_settings(OpenAILLMSettings, base, plan)
     settings.extra.update(wire)
     if goes_to_openai(provider, kwargs.get("base_url")):
