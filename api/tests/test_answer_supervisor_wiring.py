@@ -22,7 +22,7 @@ from api.services.pipecat.termination_funnel_processor import TerminationFunnelP
 from api.services.security.egress_guard import ServiceHostUnresolved
 from api.services.workflow import answer_classification_service
 from api.services.workflow.pipecat_engine import PipecatEngine
-from api.tests.service_tuning._transport import chat_payload
+from api.tests.service_tuning._transport import chat_payload, llm_payload
 
 
 @pytest.mark.parametrize(
@@ -634,7 +634,7 @@ def _classifier_request(workflow, detector, llm_tuning, scope):
         )
     except HTTPException as refusal:
         return refusal.detail
-    return chat_payload(llm)
+    return llm_payload(llm)
 
 
 @pytest.mark.parametrize(
@@ -712,8 +712,26 @@ def test_a_detector_on_another_provider_takes_its_own_section_and_not_the_common
     [{"provider": "groq", "model": "llama-3.3-70b-versatile"}, None],
     ids=["another_provider", "no_workflow_llm"],
 )
+@pytest.mark.parametrize(
+    "section, refused, left_out, kept",
+    [
+        (
+            {"settings": {"temperature": 0.4, "seed": 7}},
+            "temperature is not accepted",
+            "settings.seed, settings.temperature",
+            {},
+        ),
+        (
+            {"options": {"api": "responses", "reasoning": {"effort": "xhigh"}}},
+            "llm.openai.options.reasoning.effort",
+            "options.reasoning",
+            {"options": {"api": "responses"}},
+        ),
+    ],
+    ids=["temperature", "api"],
+)
 def test_a_detector_that_refuses_its_providers_section_is_built_without_it(
-    workflow, warnings
+    workflow, section, refused, left_out, kept, warnings
 ):
     def request(llm_tuning):
         return _classifier_request(
@@ -723,12 +741,11 @@ def test_a_detector_that_refuses_its_providers_section_is_built_without_it(
             {"voicemail": True},
         )
 
-    sent = request({"openai": {"settings": {"temperature": 0.4, "seed": 7}}})
-    assert sent == request({})
+    assert request({"openai": section}) == request({"openai": kept})
     (warning,) = warnings
     assert "voicemail LLM openai/gpt-5-mini" in warning
-    assert "temperature is not accepted" in warning
-    assert warning.endswith("left out: settings.seed, settings.temperature")
+    assert refused in warning
+    assert warning.endswith(f"left out: {left_out}")
 
 
 @pytest.mark.parametrize("role", ["conversation", "extraction", "inference"])

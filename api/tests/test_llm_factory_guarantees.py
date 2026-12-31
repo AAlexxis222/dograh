@@ -1,6 +1,7 @@
 """VOZ-SYNC-16: what the factory's LLM branches guarantee, alone and under a fallback policy."""
 
 import secrets
+import socket
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -12,6 +13,7 @@ from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.registry import REGISTRY, ServiceType
 from api.services.pipecat import service_factory
 from api.services.pipecat.fallback_llm import FallbackLLMProcessor
+from api.services.pipecat.openai_llm import OpenAILLMService
 from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
 from api.services.pipecat.openai_spoken_tool_calls import OpenAISpokenToolCallMixin
 from api.services.pipecat.service_factory import (
@@ -19,7 +21,11 @@ from api.services.pipecat.service_factory import (
     create_llm_service_from_provider,
 )
 from api.services.security.egress_guard import build_resolving_service_hosts
-from api.tests.service_tuning._transport import chat_payload, responses_tuning
+from api.tests.service_tuning._transport import (
+    chat_payload,
+    llm_payload,
+    responses_tuning,
+)
 
 
 def _openai(**fields):
@@ -216,61 +222,174 @@ def _built_or_refusal(*args, **kwargs):
 
 _ZDR = {"provider": {"zdr": True}}
 _TEMPERATURE = {"llm": {"openai": {"settings": {"temperature": 0.4}}}}
+_RESPONSES = {"options": {"api": "responses"}}
+_XHIGH = {"options": {"api": "responses", "reasoning": {"effort": "xhigh"}}}
+_PROXY = {"base_url": "https://proxy.example.com/v1"}
 
 
 @pytest.mark.parametrize(
-    "provider, model, target_model, section, refused, left_out",
+    "provider, model, target, section, refused, left_out, kept, added",
     [
         (
             "openai",
             "gpt-4.1",
-            "gpt-5-mini",
+            {"model": "gpt-5-mini"},
             {"settings": {"temperature": 0.4, "seed": 7}},
             "temperature",
             "settings.seed, settings.temperature",
+            {},
+            {},
         ),
         (
             "openai",
             "gpt-5.4",
-            "gpt-5-mini",
-            {"options": {"api": "responses", "reasoning": {"effort": "xhigh"}}},
+            {"model": "gpt-5-mini"},
+            _XHIGH,
+            "llm.openai.options.reasoning.effort",
+            "options.reasoning",
+            _RESPONSES,
+            {"store": False},
+        ),
+        (
+            "openai",
+            "gpt-5.4",
+            {"model": "gpt-5-mini", "base_url": "https://eu.api.openai.com/v1"},
+            _XHIGH,
+            "llm.openai.options.reasoning.effort",
+            "options.reasoning",
+            _RESPONSES,
+            {"store": False},
+        ),
+        (
+            "openai",
+            "gpt-5.4",
+            {"model": "gpt-5-mini", **_PROXY},
+            _XHIGH,
             "llm.openai.options.reasoning.effort",
             "options.api, options.reasoning",
+            {},
+            {},
+        ),
+        (
+            "openai",
+            "gpt-4.1",
+            {"model": "o3-mini"},
+            {"settings": {"max_tokens": 80}, **_RESPONSES},
+            "llm.openai.options.api",
+            "settings.max_tokens, options.api",
+            {},
+            {"store": False},
+        ),
+        (
+            "openai",
+            "gpt-4.1",
+            {"model": "gpt-5-mini"},
+            {
+                "settings": {
+                    "temperature": 0.4,
+                    "max_tokens": 80,
+                    "top_p": 0.5,
+                    "frequency_penalty": 0.2,
+                    "presence_penalty": 0.1,
+                    "seed": 7,
+                },
+                "options": {"reasoning": {"effort": "xhigh"}, "verbosity": "high"},
+            },
+            "temperature",
+            "settings.frequency_penalty, settings.max_tokens, "
+            "settings.presence_penalty, settings.seed, settings.temperature, "
+            "settings.top_p, options.reasoning, options.verbosity",
+            {},
+            {},
+        ),
+        (
+            "openai",
+            "gpt-4.1",
+            {"model": "gpt-6-luna"},
+            {"settings": {"max_tokens": 80}},
+            "llm.openai.options.api",
+            "settings.max_tokens; sent over the Responses API",
+            _RESPONSES,
+            {"store": False},
+        ),
+        (
+            "openai",
+            "gpt-4.1",
+            {"model": "gpt-6-astra"},
+            {"settings": {"temperature": 0.4}, "options": {"api": "chat_completions"}},
+            "temperature",
+            "settings.temperature; sent over the Responses API",
+            _RESPONSES,
+            {"store": False},
+        ),
+        (
+            "openai",
+            "gpt-4.1",
+            {"model": "gpt-6-luna", **_PROXY},
+            {"settings": {"temperature": 0.4}},
+            "temperature",
+            "settings.temperature",
+            {},
+            {},
         ),
         (
             "openrouter",
             "openai/gpt-4.1",
-            "openai/gpt-5-mini",
+            {"model": "openai/gpt-5-mini"},
             {"settings": {"temperature": 0.4, **_ZDR}},
             "temperature",
             "settings.temperature",
+            {"settings": _ZDR},
+            {"extra_body": _ZDR},
         ),
     ],
-    ids=["temperature", "api", "openrouter"],
+    ids=[
+        "temperature",
+        "api",
+        "api_regional_host",
+        "api_another_host",
+        "api_model_not_listed",
+        "every_setting",
+        "tools",
+        "tools_chat_chosen",
+        "tools_another_host",
+        "openrouter",
+    ],
 )
 def test_a_fallback_that_refuses_the_tuning_is_built_without_it(
-    warnings, provider, model, target_model, section, refused, left_out
+    warnings, provider, model, target, section, refused, left_out, kept, added
 ):
     connection = {"provider": provider, "api_key": secrets.token_hex(8)}
-    target = {**connection, "model": target_model}
+    target = {**connection, **target}
     llm = _built_or_refusal(
         _with_fallback({**connection, "model": model}, target),
         tuning={"llm": {provider: section}},
         role="conversation",
     )
     assert isinstance(llm, FallbackLLMProcessor), llm
-    untuned = create_llm_service(
-        EffectiveAIModelConfiguration.model_validate({"llm": target})
+    (warning,) = [w for w in warnings if "refuses the tuning" in w]
+    reference = create_llm_service(
+        EffectiveAIModelConfiguration.model_validate({"llm": target}),
+        tuning={"llm": {provider: kept}},
     )
-    # OpenRouter's preferences say where a request may go, so they stay.
-    routing = {"extra_body": _ZDR} if provider == "openrouter" else {}
-    assert chat_payload(llm._services[1]) == {**chat_payload(untuned), **routing}
-    (warning,) = warnings
-    assert f"conversation fallback LLM {provider}/{target_model}" in warning
+    assert type(llm._services[1]) is type(reference)
+    sent = llm_payload(llm._services[1])
+    assert sent == {**llm_payload(reference), **added}
+    assert ("store" in sent) is ("store" in added)
+    assert f"conversation fallback LLM {provider}/{target['model']}" in warning
     assert refused in warning
     assert warning.endswith(f"left out: {left_out}")
     # Names only: a tuned value may be the client's own.
     assert "0.4" not in warning and "xhigh" not in warning
+
+
+def test_a_fallback_that_answers_no_turns_with_tools_stays_over_chat():
+    llm = create_llm_service(
+        _with_fallback(_openai(), _openai(model="gpt-6-luna")),
+        tuning={**_TEMPERATURE, "scope": {"extraction": True}},
+        role="extraction",
+    )
+    assert isinstance(llm._services[1], OpenAILLMService)
 
 
 async def test_a_cold_host_and_a_refused_tuning_build_with_one_warning(
@@ -299,16 +418,28 @@ def test_the_primary_still_refuses_its_own_tuning_by_name():
     "broken, named",
     [
         ({"api_key": ""}, "llm.openai.api_key"),
-        ({"base_url": "http://127.0.0.1:8000/v1"}, "base_url"),
+        ({"base_url": "http://127.0.0.1:8000/v1"}, "internal address"),
+        ({"base_url": "https://gone.example.com/v1"}, "could not be resolved"),
     ],
-    ids=["key", "url"],
+    ids=["key", "url", "lookup"],
 )
 def test_a_fallback_refused_for_its_connection_is_not_blamed_on_the_tuning(
-    enforced, public_dns, warnings, broken, named
+    enforced, public_dns, monkeypatch, warnings, broken, named
 ):
+    answer = socket.getaddrinfo
+
+    def lookup(host, *args, **kwargs):
+        if host == "gone.example.com":
+            raise socket.gaierror
+        return answer(host, *args, **kwargs)
+
+    monkeypatch.setattr("socket.getaddrinfo", lookup)
+    build = Mock(wraps=service_factory._require_llm_connection)
+    monkeypatch.setattr(service_factory, "_require_llm_connection", build)
     config = _with_fallback(_openai(), _openai(model="gpt-5-mini"))
     rule = config.llm_fallback.rules[0]
     rule.target = rule.target.model_copy(update=broken)
     refusal = _built_or_refusal(config, tuning=_TEMPERATURE)
     assert named in str(refusal)
+    assert build.call_count == 2  # the primary and its target, once each
     assert not [w for w in warnings if "left out" in w]
