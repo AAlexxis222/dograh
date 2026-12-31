@@ -12,6 +12,7 @@ from openai import NOT_GIVEN
 from pydantic import ValidationError
 
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
+from api.services.configuration.registry import ServiceProviders
 from api.services.pipecat.openai_llm import openai_chat_inputs
 from api.services.pipecat.service_factory import create_llm_service_from_provider
 from api.services.pipecat.service_tuning import tuning_for
@@ -215,24 +216,23 @@ def test_responses_api_option_is_accepted_now_the_deferral_port_landed():
     )
 
 
-def test_reasoning_options_outside_gpt5_are_dropped_with_a_logged_warning():
-    from loguru import logger
-
-    records = []
-    sink = logger.add(lambda m: records.append(m.record["message"]), level="WARNING")
-    try:
-        p = chat_payload(
-            _llm(
-                "gpt-4.1",
-                {"llm": {"openai": {"options": {"reasoning": {"effort": "low"}}}}},
-            )
+# A configuration carries the enum member, whose f-string is not its value.
+@pytest.mark.parametrize("provider", ["openai", ServiceProviders.OPENAI])
+def test_reasoning_options_outside_gpt5_are_dropped_with_a_logged_warning(
+    warnings, provider
+):
+    p = chat_payload(
+        create_llm_service_from_provider(
+            provider=provider,
+            model="gpt-4.1",
+            api_key="k",
+            tuning={"llm": {"openai": {"options": {"reasoning": {"effort": "low"}}}}},
         )
-    finally:
-        logger.remove(sink)
+    )
     assert "reasoning_effort" not in p
     assert any(
         w.startswith("service_tuning:")
         and "llm.openai.options.reasoning" in w
         and "gpt-4.1" in w
-        for w in records
+        for w in warnings
     )

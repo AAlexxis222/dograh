@@ -272,7 +272,7 @@ def build_openai_llm(
         dropped = {"reasoning", "verbosity"} & set(options)
         warn_dropped(
             "options",
-            f"llm.{provider}",
+            f"llm.{ServiceProviders(provider).value}",
             model,
             dropped,
             "only a reasoning model takes reasoning_effort/verbosity",
