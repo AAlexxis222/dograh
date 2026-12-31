@@ -349,14 +349,15 @@ class CustomToolManager:
                 "Function call arguments received "
                 f"{argument_names(function_call_params.arguments)}"
             )
+            expr = function_call_params.arguments.get("expression", "")
             try:
-                expr = function_call_params.arguments.get("expression", "")
                 result = safe_calculator(expr)
-                await function_call_params.result_callback(
-                    {"expression": expr, "result": result}
-                )
-            except Exception as e:
-                await function_call_params.result_callback({"error": str(e)})
+            except ValueError as exc:
+                await function_call_params.result_callback({"error": str(exc)})
+                return
+            await function_call_params.result_callback(
+                {"expression": expr, "result": result}
+            )
 
         self._agent.llm.register_function(
             "safe_calculator", self._agent.bind_tool(self._engine, calculate_func)
