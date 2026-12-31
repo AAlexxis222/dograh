@@ -5,19 +5,21 @@ from random import choice
 
 import httpx
 from fastapi import HTTPException
+from loguru import logger
 
 from api.db import db_client
 from api.schemas.voices import VoicesResponse
 from api.services.configuration.voice_catalog_adapters import (
     VOICE_CATALOGS,
+    VoiceListTooLarge,
     VoiceQuery,
     create_voice_catalog,
 )
 from api.services.security.egress_guard import (
-    MAX_LISTING_BYTES,
     EgressBlocked,
     EgressTarget,
     RefusalKind,
+    ResponseBodyRefused,
     check_service_url,
 )
 
@@ -90,9 +92,7 @@ async def get_connection_voices(
     try:
         async with (
             asyncio.timeout(30),
-            target.httpx_client(
-                timeout=10, max_response_bytes=MAX_LISTING_BYTES
-            ) as client,
+            target.httpx_client(timeout=10) as client,
         ):
             voices = await catalog.voices(
                 client, VoiceQuery(model, language, q, gender, accent)
@@ -100,6 +100,15 @@ async def get_connection_voices(
     except (TimeoutError, httpx.TimeoutException):
         raise HTTPException(
             status_code=504, detail=f"{name} took too long to load voices. Try again."
+        ) from None
+    except (ResponseBodyRefused, VoiceListTooLarge) as exc:
+        # Our own limits: asking again gets the same answer, and their text holds nothing of the provider's.
+        logger.warning(
+            f"Voice list of {name} refused, connection {connection_uuid} "
+            f"(organization {organization_id}): {exc}"
+        )
+        raise HTTPException(
+            status_code=502, detail=f"Could not load voices from {name}: {exc}."
         ) from None
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code in {401, 403}:
