@@ -62,8 +62,13 @@ def _realtime(model: str) -> dict:
     }
 
 
-# From the recognizer (or, in realtime, the funnel behind the transport) to the user aggregator.
-CASCADE_INPUT = [PassthroughProcessor, AnswerSupervisor, LLMUserAggregator]
+# From the funnel behind the transport to the user aggregator.
+CASCADE_INPUT = [
+    TerminationFunnelProcessor,
+    PassthroughProcessor,
+    AnswerSupervisor,
+    LLMUserAggregator,
+]
 REALTIME_INPUT = [TerminationFunnelProcessor, OpeningInputGate, LLMUserAggregator]
 
 LOCAL = {
@@ -112,6 +117,7 @@ CASES = {
         {
             **LOCAL,
             "input_path": [
+                TerminationFunnelProcessor,
                 PassthroughProcessor,
                 AnswerSupervisor,
                 TurnSignalAbsorberProcessor,
@@ -190,11 +196,6 @@ async def _start_call(run, models: dict, run_configurations: dict) -> list:
 def _observed_wiring(processors: list) -> dict:
     [user] = [p for p in processors if isinstance(p, LLMUserAggregator)]
     types = [type(p) for p in processors]
-    first = (
-        PassthroughProcessor
-        if PassthroughProcessor in types
-        else TerminationFunnelProcessor
-    )
     # The greeting swaps the strategies of the running controller; the params keep the configured ones.
     params = user._params
     greeting_handlers = user._event_handlers["on_before_process_frame"].handlers
@@ -205,7 +206,9 @@ def _observed_wiring(processors: list) -> dict:
         },
         "stop": [type(s) for s in params.user_turn_strategies.stop],
         "stop_timeout": params.user_turn_stop_timeout,
-        "input_path": types[types.index(first) : processors.index(user) + 1],
+        "input_path": types[
+            types.index(TerminationFunnelProcessor) : processors.index(user) + 1
+        ],
         "absorber_wait_and_hold_secs": [
             (p._wait_s, p._hold_s)
             for p in processors
