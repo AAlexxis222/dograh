@@ -5,7 +5,6 @@ from typing import Any
 
 MAX_EXPRESSION_LENGTH = 500
 MAX_RESULT_BITS = 1024
-_MAX_DEPTH = 64
 
 
 def _checked_number(value: object) -> int | float:
@@ -43,17 +42,15 @@ _BINARY_OPS = {
 }
 
 
-def _evaluate(node: ast.expr, depth: int = 0) -> int | float:
-    if depth > _MAX_DEPTH:
-        raise ValueError("Expression is nested too deeply.")
+def _evaluate(node: ast.expr) -> int | float:
     if isinstance(node, ast.Constant):
         return _checked_number(node.value)
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-        operand = _evaluate(node.operand, depth + 1)
+        operand = _evaluate(node.operand)
         return -operand if isinstance(node.op, ast.USub) else operand
     if isinstance(node, ast.BinOp) and (operation := _BINARY_OPS.get(type(node.op))):
-        left = _evaluate(node.left, depth + 1)
-        right = _evaluate(node.right, depth + 1)
+        left = _evaluate(node.left)
+        right = _evaluate(node.right)
         return _checked_number(operation(left, right))
     raise ValueError("Unsupported arithmetic expression.")
 
@@ -66,7 +63,8 @@ def safe_calculator(expr: str) -> int | float:
         raise ValueError(f"Expression exceeds {MAX_EXPRESSION_LENGTH} characters.")
     try:
         node = ast.parse(expr.strip(), mode="eval").body
-    except (SyntaxError, ValueError, RecursionError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        # The parser raises MemoryError when its own stack is full, not for lack of memory.
         raise ValueError("Invalid arithmetic expression.") from None
     try:
         return _evaluate(node)
@@ -74,6 +72,9 @@ def safe_calculator(expr: str) -> int | float:
         raise ValueError("Cannot divide by zero.") from None
     except OverflowError:
         raise ValueError("Calculator result is too large.") from None
+    except RecursionError:
+        # The length limit bounds the depth; this is for a call that starts with little stack left.
+        raise ValueError("Expression is nested too deeply.") from None
 
 
 def get_calculator_tools() -> list[dict[str, Any]]:

@@ -349,10 +349,10 @@ class CustomToolManager:
                 "Function call arguments received "
                 f"{argument_names(function_call_params.arguments)}"
             )
-            expr = function_call_params.arguments.get("expression", "")
             try:
+                expr = function_call_params.arguments.get("expression", "")
                 result = safe_calculator(expr)
-            except ValueError as exc:
+            except (AttributeError, ValueError) as exc:
                 await function_call_params.result_callback({"error": str(exc)})
                 return
             await function_call_params.result_callback(
