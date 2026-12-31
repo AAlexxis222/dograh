@@ -1,23 +1,16 @@
 """JSON bind values never carry NUL into Postgres."""
 
 import json
-import uuid
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlalchemy import JSON, delete, select
+from sqlalchemy import JSON, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from api.db import db_client
 from api.db.base_client import BaseDBClient, json_serializer
-from api.db.models import (
-    CampaignModel,
-    OrganizationModel,
-    UserModel,
-    WorkflowModel,
-    WorkflowRunModel,
-)
+from api.db.models import CampaignModel, WorkflowRunModel
 from api.tests.test_campaign_call_dispatcher import (
     campaign_data as campaign_data,
 )
@@ -61,27 +54,18 @@ async def test_campaign_log_entry_is_serialized_without_nul(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_logs_with_nul_stay_queryable(setup_test_database, monkeypatch):
+async def test_run_logs_with_nul_stay_queryable(
+    campaign_data, setup_test_database, monkeypatch
+):
     monkeypatch.setattr("api.db.base_client.DATABASE_URL", setup_test_database)
     engine = BaseDBClient().engine
-    new_session = async_sessionmaker(engine, expire_on_commit=False)
-    marker = f"nul-{uuid.uuid4().hex}"
+    campaign = campaign_data.campaign
     try:
-        async with new_session() as session:
-            org = OrganizationModel(provider_id=marker)
-            session.add(org)
-            await session.flush()
-            user = UserModel(provider_id=marker, selected_organization_id=org.id)
-            session.add(user)
-            await session.flush()
-            workflow = WorkflowModel(
-                name="nul", user_id=user.id, organization_id=org.id
-            )
-            session.add(workflow)
-            await session.flush()
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
             run = WorkflowRunModel(
                 name="chat",
-                workflow_id=workflow.id,
+                workflow_id=campaign.workflow_id,
+                campaign_id=campaign.id,
                 mode="textchat",
                 logs={"events": [{"payload": {"text": "_\x00hi"}}]},
                 gathered_context={"summary": "a\x00b"},
@@ -101,29 +85,6 @@ async def test_run_logs_with_nul_stay_queryable(setup_test_database, monkeypatch
             )
         assert (text_value, summary) == ("_hi", "ab")
     finally:
-        # Committed rows outlive the test; superadmin listings count every run.
-        async with new_session() as session:
-            org_ids = select(OrganizationModel.id).where(
-                OrganizationModel.provider_id == marker
-            )
-            workflow_ids = select(WorkflowModel.id).where(
-                WorkflowModel.organization_id.in_(org_ids)
-            )
-            await session.execute(
-                delete(WorkflowRunModel).where(
-                    WorkflowRunModel.workflow_id.in_(workflow_ids)
-                )
-            )
-            await session.execute(
-                delete(WorkflowModel).where(WorkflowModel.organization_id.in_(org_ids))
-            )
-            await session.execute(
-                delete(UserModel).where(UserModel.provider_id == marker)
-            )
-            await session.execute(
-                delete(OrganizationModel).where(OrganizationModel.provider_id == marker)
-            )
-            await session.commit()
         await engine.dispose()
 
 
