@@ -15,7 +15,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PIPECAT = Path("api/services/pipecat")
 TURNS = PIPECAT / "turns"
-ENGINES = PIPECAT / "engines"  # One directory per engine; not there yet.
+ENGINES = PIPECAT / "engines"  # One directory per engine; no engine yet.
 REALTIME_DIR = PIPECAT / "realtime"
 SERVICE_FACTORY = PIPECAT / "service_factory.py"
 TESTS = Path("api/tests")
@@ -115,7 +115,7 @@ def _scan(files: list[Path], rule) -> list[str]:
 
 def test_turn_code_imports_no_provider_nor_call_runtime():
     directories = [TURNS]
-    if (REPO_ROOT / ENGINES).exists():
+    if _python_files(ENGINES):
         directories.append(ENGINES)
 
     violations = [
@@ -130,13 +130,19 @@ def test_turn_code_imports_no_provider_nor_call_runtime():
 
 
 def test_engines_do_not_import_each_other():
-    if not (REPO_ROOT / ENGINES).exists():
-        pytest.skip(f"{ENGINES.as_posix()} does not exist yet")
-    engines = {path.name for path in (REPO_ROOT / ENGINES).iterdir() if path.is_dir()}
+    # An engine is a directory with source in it: an ignored __pycache__ that another
+    # branch left behind is not one.
+    files = [
+        path
+        for path in _python_files(ENGINES)
+        if len(path.relative_to(ENGINES).parts) > 1
+    ]
+    if not files:
+        pytest.skip(f"there is no engine under {ENGINES.as_posix()} yet")
+    engines = {path.relative_to(ENGINES).parts[0] for path in files}
 
     violations = _scan(
-        [path for engine in engines for path in _python_files(ENGINES / engine)],
-        lambda source, path: cross_engine_violations(source, path, engines),
+        files, lambda source, path: cross_engine_violations(source, path, engines)
     )
 
     assert violations == [], f"An engine must not import another: {violations}"
