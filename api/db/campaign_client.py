@@ -6,7 +6,7 @@ from sqlalchemy import DateTime, and_, case, cast, func, or_, text, update
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload
 
-from api.db.base_client import BaseDBClient, json_serializer
+from api.db.base_client import BaseDBClient
 from api.db.filters import apply_workflow_run_filters, get_workflow_run_order_clause
 from api.db.models import (
     CampaignModel,
@@ -19,6 +19,7 @@ from api.enums import WorkflowRunState
 from api.schemas.campaign import TrafficSplitRequest
 from api.schemas.workflow import WorkflowRunResponseSchema
 from api.services.workflow.run_usage_response import format_public_cost_info
+from api.utils.postgres_json import json_serializer
 from api.utils.recording_artifacts import get_recording_storage_key
 
 

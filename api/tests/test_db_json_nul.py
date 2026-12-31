@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from api.db import db_client
-from api.db.base_client import BaseDBClient, json_serializer
+from api.db.base_client import BaseDBClient
 from api.db.models import CampaignModel, WorkflowRunModel
 from api.tests.test_campaign_call_dispatcher import (
     campaign_data as campaign_data,
@@ -17,6 +17,7 @@ from api.tests.test_campaign_call_dispatcher import (
 from api.tests.test_campaign_call_dispatcher import (
     sessions as sessions,
 )
+from api.utils.postgres_json import json_serializer
 
 
 def test_serializer_strips_nul_everywhere_and_keeps_clean_values_identical():
