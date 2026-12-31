@@ -21,7 +21,6 @@ from api.errors.failure import (
     log_failure,
 )
 from api.errors.knob_refusal import (
-    CONNECTION_REFUSALS,
     HTTP_STATUS,
     KnobRefusal,
     http_refusals,
@@ -61,7 +60,6 @@ from api.services.pipecat.google_credentials import (
 )
 from api.services.pipecat.minimax_tts import MiniMaxCachingWebsocketTTSService
 from api.services.pipecat.murf_tts import MurfTTSService
-from api.services.pipecat.openai_efforts import takes_tools_by_chat
 from api.services.pipecat.openai_llm import (
     OPENAI_BUILD_WIRES,
     OPENAI_CHAT_WIRES,
@@ -86,6 +84,7 @@ from api.services.pipecat.realtime.ultravox_realtime import (
     DograhUltravoxOneShotInputParams,
     DograhUltravoxRealtimeLLMService,
 )
+from api.services.pipecat.refused_tuning import without_a_refused_tuning
 from api.services.pipecat.service_plans import (
     GEMINI_REALTIME_COERCIONS,
     GROK_REALTIME_WRAPPERS,
@@ -107,14 +106,10 @@ from api.services.pipecat.service_plans import (
 from api.services.pipecat.service_tuning import (
     ALL,
     LLMRole,
-    asks_for_responses,
     build_settings,
     coerce_settings,
     llm_document_for_role,
     tuning_for,
-    tuning_for_another_model,
-    warn_tuning_refused,
-    with_responses_api,
 )
 from api.services.pipecat.service_tuning import (
     warn_dropped as _warn_dropped,
@@ -126,7 +121,6 @@ from api.services.pipecat.service_urls import (
     deepgram_websocket_url,
     endpoint_host,
     host_label,
-    is_openai_host,
     openai_realtime_stt_base_url,
     optional_runtime_service_url,
     validate_deepgram_url,
@@ -1917,80 +1911,8 @@ def _openrouter_llm_settings(
     return build_settings(OpenRouterLLMSettings, base, plan)
 
 
-def _is_about_the_tuning(exc: HTTPException) -> bool:
-    refusal = exc.__cause__
-    return isinstance(refusal, KnobRefusal) and refusal.code not in CONNECTION_REFUSALS
-
-
-def _build_without_the_tuning(build, provider, model, *args, tuning, **kw):
-    """The service of a model that refuses ``tuning``, and the part of it that it keeps.
-
-    That part is what ``tuning_for_another_model`` leaves. On OpenAI's own host the
-    Responses API is tried first, where the tuning asked for it, or where the model
-    answers the conversation and takes its tools only there.
-    """
-    kept = tuning_for_another_model(tuning)
-    on_openai = provider == ServiceProviders.OPENAI.value and is_openai_host(
-        kw.get("base_url")
-    )
-    asked = on_openai and asks_for_responses(tuning)
-    needs_it = (
-        on_openai
-        and kw.get("role") == "conversation"
-        and not takes_tools_by_chat(model)
-    )
-    if asked or needs_it:
-        over_responses = with_responses_api(kept)
-        try:
-            service = build(provider, model, *args, tuning=over_responses, **kw)
-            return service, over_responses
-        except HTTPException as exc:
-            if not _is_about_the_tuning(exc):
-                raise
-    service = build(provider, model, *args, tuning=kept, **kw)
-    if asked:
-        # Every Responses request says so; over chat/completions the default is the
-        # OpenAI project's.
-        service._settings.extra["store"] = False
-    return service, kept
-
-
-def _without_a_refused_tuning(build):
-    """Let an LLM start without a tuning that its model refuses.
-
-    ``drop_refused_tuning_for`` allows it, and says who the LLM is, for the log; without
-    it the refusal is raised, as is always one that is not about the tuning.
-    """
-
-    @wraps(build)
-    def wrapped(
-        provider,
-        model,
-        *args,
-        tuning=None,
-        drop_refused_tuning_for: str | None = None,
-        **kw,
-    ):
-        try:
-            return build(provider, model, *args, tuning=tuning, **kw)
-        except HTTPException as exc:
-            if not (drop_refused_tuning_for and _is_about_the_tuning(exc)):
-                raise
-            refusal = exc.detail
-        service, kept = _build_without_the_tuning(
-            build, provider, model, *args, tuning=tuning, **kw
-        )
-        # After the build, which runs again when it meets a host not resolved yet.
-        # A configuration carries the enum member, whose f-string is not its value.
-        name = ServiceProviders(provider).value
-        warn_tuning_refused(drop_refused_tuning_for, name, model, tuning, kept, refusal)
-        return service
-
-    return wrapped
-
-
 @_report_service_factory_failures(ErrorSource.LLM, provider_argument=0)
-@_without_a_refused_tuning
+@without_a_refused_tuning
 def create_llm_service_from_provider(
     provider: str,
     model: str,
@@ -2028,7 +1950,7 @@ def create_llm_service_from_provider(
             ``conversation`` is warned of a model that takes no tools as sent.
         drop_refused_tuning_for: Who the LLM is, for the log, where it may start
             without a tuning it refuses. Not in the signature: the decorator
-            ``_without_a_refused_tuning`` reads it.
+            ``refused_tuning.without_a_refused_tuning`` reads it.
     """
     # Vertex builds its endpoint from the location, so it is part of what this
     # service is, not a separate event. Resolved here to keep it on one line.
@@ -2573,7 +2495,7 @@ def create_llm_service(
     so markup and JSON in them are kept. ``tuning`` and ``role`` reach the
     primary and every fallback target alike; without a ``role`` the tuning
     applies as for the conversation. The primary refuses a setting it does not
-    take; a target is built without the tuning instead (``_build_without_the_tuning``).
+    take; a target is built without the tuning instead (``refused_tuning``).
     """
     policy = getattr(user_config, "llm_fallback", None)
     if policy is None:
@@ -2640,7 +2562,7 @@ def _create_single_llm_service(
         role: Which LLM instance this is. ``llm`` tuning reaches the
             conversation LLM always and the secondary instances only when
             ``service_tuning.scope`` opts them in.
-        drop_refused_tuning_for: See ``_without_a_refused_tuning``.
+        drop_refused_tuning_for: See ``refused_tuning.without_a_refused_tuning``.
     """
     provider = user_config.llm.provider
     model = user_config.llm.model

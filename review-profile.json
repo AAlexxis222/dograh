@@ -9,6 +9,7 @@
     "api/services/pipecat/service_plans.py",
     "api/services/pipecat/openai_llm.py",
     "api/services/pipecat/openai_efforts.py",
+    "api/services/pipecat/refused_tuning.py",
     "api/services/pipecat/service_tuning_specs.py",
     "api/db/models.py",
     "api/alembic/**",
