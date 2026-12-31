@@ -26,6 +26,7 @@ from pipecat.turns.user_stop import (
     SpeechTimeoutUserTurnStopStrategy,
     TurnAnalyzerUserTurnStopStrategy,
 )
+from pipecat.utils.enums import EndTaskReason
 
 from api.db import db_client
 from api.enums import WorkflowRunMode
@@ -40,6 +41,7 @@ from api.services.pipecat.termination_funnel_processor import (
 )
 from api.services.pipecat.turns.absorber import TurnSignalAbsorberProcessor
 from api.services.pipecat.turns.hybrid_user_aggregator import HybridUserAggregator
+from api.services.workflow.pipecat_engine import PipecatEngine
 from api.tests.integrations._run_pipeline_helpers import (
     USER_CONFIGURATION,
     PassthroughProcessor,
@@ -164,11 +166,32 @@ def stored_run(monkeypatch):
 
 
 async def _start_call(run, models: dict, run_configurations: dict) -> tuple[list, list]:
-    """Start the call and stop it once its pipeline is up.
+    """Start the call and stop it once its start is over.
 
     Returns the call's processors and the aggregators its greeting was bound to.
+    A call that ends itself with a pipeline error fails here.
     """
     captured_task: list = []
+    ended_with: list[str] = []
+    start_is_over = asyncio.Event()
+    # The last step of a call's start: queueing the first agent's opening or, in realtime,
+    # releasing the caller's audio held until then.
+    last_step = (
+        "release_opening_input" if models.get("is_realtime") else "queue_node_opening"
+    )
+    run_last_step = getattr(PipecatEngine, last_step)
+    end_call = PipecatEngine.end_call_with_reason
+
+    async def finish_start(engine, *args, **kwargs):
+        result = await run_last_step(engine, *args, **kwargs)
+        start_is_over.set()
+        return result
+
+    async def record_end(engine, reason: str, *args, **kwargs):
+        ended_with.append(reason)
+        start_is_over.set()  # An ended call takes no further step.
+        await end_call(engine, reason, *args, **kwargs)
+
     with (
         patch_run_pipeline_externals(captured_task),
         patch.object(
@@ -177,6 +200,8 @@ async def _start_call(run, models: dict, run_configurations: dict) -> tuple[list
             autospec=True,
             side_effect=GreetingController.bind,
         ) as bind_greeting,
+        patch.object(PipecatEngine, last_step, finish_start),
+        patch.object(PipecatEngine, "end_call_with_reason", record_end),
     ):
         run_task = asyncio.create_task(
             _run_pipeline(
@@ -197,8 +222,13 @@ async def _start_call(run, models: dict, run_configurations: dict) -> tuple[list
             )
         )
         task = await wait_for_captured_worker(captured_task, run_task)
+        async with asyncio.timeout(5):
+            await start_is_over.wait()
         await task.cancel()
         await asyncio.wait_for(run_task, timeout=5.0)
+    assert EndTaskReason.PIPELINE_ERROR.value not in ended_with, (
+        "the call ended itself with a pipeline error"
+    )
     # The worker wraps the call's pipeline, and each pipeline adds its own source and sink.
     [call_pipeline] = task.pipeline.processors[1:-1]
     greeted = [call.args[1] for call in bind_greeting.call_args_list]
