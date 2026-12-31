@@ -1,8 +1,8 @@
 """Architecture guard for the import boundaries of the turn engines.
 
 Turn engines must be buildable in parallel, so none may depend on a provider, on
-the call runtime or on another engine. Turn code therefore imports only what is
-listed here as allowed: everything else counts as one of the first two.
+the call runtime or on another engine. Turn code therefore imports only the standard
+library and what is listed here as allowed, and engines do not import each other.
 """
 
 import ast
@@ -24,12 +24,16 @@ REALTIME = "api.services.pipecat.realtime"
 # What turn code may import besides the standard library.
 TURN_CODE_ALLOWED = (
     "loguru",
-    "pipecat",
+    "pipecat.audio",
+    "pipecat.frames",
+    "pipecat.processors",
+    "pipecat.turns",
+    "pipecat.utils",
     "api.schemas",
     "api.services.pipecat.turns",
     "api.services.pipecat.engines",
+    "api.services.workflow.voz_bug_18",  # Turn-start mapping; it imports nothing.
 )
-PIPECAT_PROVIDERS = "pipecat.services"  # The part of pipecat that is not allowed.
 
 
 def _imported_names(source: str, path: Path):
@@ -70,13 +74,11 @@ def _violations(
 
 
 def _is_foreign_to_turn_code(name: str) -> bool:
-    if _is_within(name, PIPECAT_PROVIDERS):
-        return True
     standard = name.split(".")[0] in sys.stdlib_module_names
     return not standard and not _is_within_any(name, TURN_CODE_ALLOWED)
 
 
-def provider_violations(source: str, path: Path) -> list[str]:
+def turn_code_violations(source: str, path: Path) -> list[str]:
     """Rule for a file of `turns/` or `engines/`."""
     return _violations(source, path, _is_foreign_to_turn_code)
 
@@ -113,7 +115,7 @@ def _scan(files: list[Path], rule) -> list[str]:
     ]
 
 
-def test_turn_code_imports_no_provider_nor_call_runtime():
+def test_turn_code_imports_only_what_is_listed():
     directories = [TURNS]
     if _python_files(ENGINES):
         directories.append(ENGINES)
@@ -121,11 +123,12 @@ def test_turn_code_imports_no_provider_nor_call_runtime():
     violations = [
         violation
         for directory in directories
-        for violation in _scan(_python_files(directory), provider_violations)
+        for violation in _scan(_python_files(directory), turn_code_violations)
     ]
 
     assert violations == [], (
-        f"Turn code must not depend on providers or on the call runtime: {violations}"
+        "Turn code may import only the standard library and TURN_CODE_ALLOWED: "
+        f"{violations}"
     )
 
 
@@ -172,10 +175,14 @@ def test_only_the_service_factory_imports_realtime():
         "from api.services.pipecat import murf_tts",
         "from api.services.pipecat.pipeline_builder import build_pipeline",
         "import openai",
+        "from pipecat.adapters.services.open_ai_adapter import OpenAILLMAdapter",
+        "import pipecat.serializers.twilio",
+        "from pipecat.transports.daily.transport import DailyTransport",
+        "from pipecat.workers.runner import WorkerRunner",
     ],
 )
-def test_provider_rule_sees_a_forbidden_import(source):
-    assert provider_violations(source, TURNS / "probe.py")
+def test_turn_code_rule_sees_a_forbidden_import(source):
+    assert turn_code_violations(source, TURNS / "probe.py")
 
 
 @pytest.mark.parametrize(
@@ -183,14 +190,19 @@ def test_provider_rule_sees_a_forbidden_import(source):
     [
         "import asyncio",
         "from loguru import logger",
+        "from pipecat.audio.vad.silero import SileroVADAnalyzer",
         "from pipecat.frames.frames import Frame",
+        "from pipecat.processors.frame_processor import FrameProcessor",
+        "from pipecat.turns.user_start import MinWordsUserTurnStartStrategy",
+        "from pipecat.utils.time import time_now_iso8601",
         "from api.schemas.turn_configuration import TurnConfiguration",
+        "from api.services.workflow.voz_bug_18 import resolve_turn_start",
         "from .frames import TranscriptionReplaceFrame",
         "from api.services.pipecat.engines import contract",
     ],
 )
-def test_provider_rule_lets_an_allowed_import_through(source):
-    assert provider_violations(source, TURNS / "probe.py") == []
+def test_turn_code_rule_lets_an_allowed_import_through(source):
+    assert turn_code_violations(source, TURNS / "probe.py") == []
 
 
 @pytest.mark.parametrize(
