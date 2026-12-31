@@ -28,8 +28,11 @@ from api.services.configuration.registry import (
     ServiceProviders,
 )
 from api.services.mps_service_key_client import mps_service_key_client
-from api.services.security.egress_clients import MAX_LISTING_BYTES
-from api.services.security.egress_guard import EgressTarget, check_service_url
+from api.services.security.egress_guard import (
+    MAX_LISTING_BYTES,
+    EgressTarget,
+    check_service_url,
+)
 
 AuthContext = TypedDict(
     "AuthContext",

@@ -19,8 +19,7 @@ import zstandard
 from api.services.configuration import voice_catalog
 from api.services.configuration.check_validity import UserConfigurationValidator
 from api.services.pipecat.pre_call_fetch import execute_pre_call_fetch_result
-from api.services.security import egress_clients
-from api.services.security.egress_guard import EgressTarget
+from api.services.security.egress_guard import EgressTarget, ResponseBodyRefused
 from api.services.workflow.tools.custom_tool import execute_http_tool
 from api.services.workflow.tools.transfer_resolver import (
     TransferResolutionError,
@@ -133,7 +132,7 @@ async def test_a_body_one_byte_over_the_limit_is_refused(get, framing):
     async with _serving(framing(body)) as server:
         with pytest.raises(httpx.RequestError, match="2 MiB") as refusal:
             await get(server)
-    assert isinstance(refusal.value, egress_clients.ResponseTooLarge)
+    assert isinstance(refusal.value, ResponseBodyRefused)
     assert MARK.decode() not in repr(refusal.value)
 
 

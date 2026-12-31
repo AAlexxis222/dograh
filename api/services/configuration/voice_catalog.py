@@ -13,8 +13,8 @@ from api.services.configuration.voice_catalog_adapters import (
     VoiceQuery,
     create_voice_catalog,
 )
-from api.services.security.egress_clients import MAX_LISTING_BYTES
 from api.services.security.egress_guard import (
+    MAX_LISTING_BYTES,
     EgressBlocked,
     EgressTarget,
     RefusalKind,

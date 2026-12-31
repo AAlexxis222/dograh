@@ -42,12 +42,14 @@ from api.services.security.credential_origin import (
     auth_header_for,
     headers_beside_credential,
 )
-from api.services.security.egress_clients import (
+from api.services.security.egress_guard import (
+    EgressBlocked,
     EgressTarget,
+    RefusalKind,
+    ResponseBodyRefused,
     ResponseBodyTimeout,
-    ResponseTooLarge,
+    guard_egress,
 )
-from api.services.security.egress_guard import EgressBlocked, RefusalKind, guard_egress
 from api.tasks.function_names import FunctionNames
 
 # HTTP statuses that are worth retrying even though the server answered.
@@ -342,21 +344,14 @@ async def _send(
     and sending it again after a 2xx would deliver it twice."""
     try:
         async with target.httpx_client() as client:
-            if method in ("POST", "PUT", "PATCH"):
-                return await client.request(
-                    method=method,
-                    url=delivery.endpoint_url,
-                    json=delivery.payload,
-                    headers=headers,
-                    timeout=timeout,
-                )
-            return await client.request(  # GET, DELETE
+            return await client.request(
                 method=method,
                 url=delivery.endpoint_url,
+                json=delivery.payload if method in ("POST", "PUT", "PATCH") else None,
                 headers=headers,
                 timeout=timeout,
             )
-    except (ResponseTooLarge, ResponseBodyTimeout) as e:
+    except (ResponseBodyRefused, ResponseBodyTimeout) as e:
         return httpx.Response(e.answered_status, text=str(e), request=e.request)
 
 
