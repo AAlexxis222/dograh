@@ -37,6 +37,7 @@ from pipecat.services.openai.responses.llm import (
 from api.errors.knob_refusal import KnobRefusal
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.temperature import resolve_temperature
+from api.services.pipecat import service_tuning_specs
 from api.services.pipecat.openai_efforts import (
     _ROWS,
     row_for,
@@ -418,7 +419,9 @@ def test_an_untuned_conversation_starts_with_one_warning_of_the_tools_limit(mode
     assert ("to none" in said) is (model in ("gpt-6-luna", "gpt-6-sol"))
 
 
-def test_an_untuned_fallback_target_is_warned_of_by_its_own_name():
+def test_an_untuned_fallback_left_over_chat_is_warned_of_by_its_own_name(monkeypatch):
+    # On, the Responses API takes its tools and there is nothing to warn of.
+    monkeypatch.setattr(service_tuning_specs, "RESPONSES_API_AVAILABLE", False)
     _, warnings = _untuned_build(
         "openai", "gpt-4.1", fallback="gpt-6-luna", role="conversation"
     )
@@ -682,8 +685,6 @@ def test_chat_checks_an_explicit_effort_on_the_gpt6_rows(model, effort):
 
 
 def test_the_responses_gate_stops_stored_workflows_at_run_start(monkeypatch):
-    from api.services.pipecat import service_tuning_specs
-
     monkeypatch.setattr(service_tuning_specs, "RESPONSES_API_AVAILABLE", False)
     with pytest.raises(HTTPException) as info:
         create_llm_service_from_provider(

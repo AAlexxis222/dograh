@@ -35,6 +35,15 @@ def _openai(**fields):
     return {"provider": "openai", "api_key": "k", "model": "gpt-4.1", **fields}
 
 
+@pytest.fixture
+def logged():
+    """The records logged at INFO or above during the test."""
+    records = []
+    sink = logger.add(lambda m: records.append(m.record), level="INFO")
+    yield records
+    logger.remove(sink)
+
+
 def _with_fallback(primary, target):
     return EffectiveAIModelConfiguration.model_validate(
         {
@@ -436,17 +445,12 @@ def test_a_fallback_that_answers_no_turns_with_tools_stays_over_chat():
 )
 @pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6-astra"])
 def test_an_untuned_fallback_that_takes_no_tools_over_chat_goes_over_responses(
-    model, tuning
+    model, tuning, logged
 ):
     target = _openai(model=model)
-    logged = []
-    sink = logger.add(lambda m: logged.append(m.record), level="INFO")
-    try:
-        llm = create_llm_service(
-            _with_fallback(_openai(), target), tuning=tuning, role="conversation"
-        )
-    finally:
-        logger.remove(sink)
+    llm = create_llm_service(
+        _with_fallback(_openai(), target), tuning=tuning, role="conversation"
+    )
     primary, backup = llm._services
     assert isinstance(primary, OpenAILLMService)
     assert isinstance(backup, DograhOpenAIResponsesLLMService)
@@ -472,10 +476,25 @@ def test_an_untuned_fallback_that_takes_no_tools_over_chat_goes_over_responses(
     ],
     ids=["another_host", "another_role", "responses_off", "gpt-5.4", "gpt-4.1"],
 )
-def test_any_other_untuned_fallback_stays_over_chat(monkeypatch, target, role, gate):
+def test_any_other_untuned_fallback_stays_over_chat(
+    monkeypatch, logged, target, role, gate
+):
     monkeypatch.setattr(service_tuning_specs, "RESPONSES_API_AVAILABLE", gate)
     llm = create_llm_service(_with_fallback(_openai(), _openai(**target)), role=role)
     assert isinstance(llm._services[1], OpenAILLMService)
+    assert not [r for r in logged if "goes over the Responses API" in r["message"]]
+
+
+def test_a_fallback_that_takes_its_tuning_is_not_moved(warnings):
+    tuned = {"settings": {"seed": 7}, "options": {"reasoning": {"effort": "none"}}}
+    llm = create_llm_service(
+        _with_fallback(_openai(), _openai(model="gpt-6-luna")),
+        tuning={"llm": {"openai": tuned}},
+        role="conversation",
+    )
+    sent = chat_payload(llm._services[1])
+    assert (sent["seed"], sent["reasoning_effort"]) == (7, "none")
+    assert not [w for w in warnings if "refuses the tuning" in w]
 
 
 def test_the_conversations_own_model_is_not_moved_with_its_fallback(warnings):

@@ -9,6 +9,7 @@ from api.services.configuration.client_urls import (
     deepgram_client_url,
     validate_deepgram_nova_url,
 )
+from api.services.configuration.registry import ServiceProviders
 from api.services.security.egress_guard import EgressTarget, check_service_url
 
 
@@ -166,6 +167,11 @@ def is_openai_host(base_url: str | None) -> bool:
     if not base_url:
         return True
     return f".{endpoint_host(base_url)}".endswith(".api.openai.com")
+
+
+def goes_to_openai(provider: str, base_url: str | None) -> bool:
+    """Whether a connection of ``provider`` is an OpenAI one, to OpenAI itself."""
+    return provider == ServiceProviders.OPENAI.value and is_openai_host(base_url)
 
 
 def endpoint_host(url: str) -> str | None:

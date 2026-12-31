@@ -283,9 +283,9 @@ configuration alone. Only `settings`, `options` and `scope` are stored, never `c
 `scope.qa` applies the whole `llm` tuning to a QA analysis that runs on the workflow's own model, not only
 `zdr`: a temperature or an output cap written for the conversation reaches it too. When the QA node names
 another model, only OpenRouter's `provider` reaches it, because the rest was written for the
-conversation's model. A QA node that names its own provider stays untuned. Neither these QA nodes nor
-a voicemail detector with a model of its own lose `store: false` on OpenAI's own host: every request
-[carries it](#openai-options).
+conversation's model. A QA node that names its own provider stays untuned. A QA node or a voicemail
+detector with a model of its own still says `store: false` to OpenAI's own host, as
+[every request there](#openai-options) does.
 
 Inside that `provider`, `only`, `order` with `allow_fallbacks: false`, `quantizations` and `max_price` are
 chosen for the conversation's model, and they can leave another model, a fallback model or one in a QA node
@@ -301,9 +301,10 @@ refused first and the ones left out. It keeps only two things:
 - `api: "responses"`, on OpenAI's own host and where the model can use that API. Otherwise it goes over
   chat completions.
 
-A `gpt-6` fallback of the conversation on OpenAI's own host also moves to the Responses API, whatever `api`
-says, because over chat completions it takes no tools at its default effort. Over the Responses API a
-model that reasons runs at `medium` effort. The output cap is left out like the rest, because the room an
+A `gpt-6` fallback of the conversation on OpenAI's own host that refuses the tuning, or has none, goes over
+the Responses API whatever `api` says, because over chat completions it takes no tools at its default
+effort. The conversation's own `gpt-6` model is not moved: set `api` for it. Over the Responses API a model
+that reasons runs at `medium` effort. The output cap is left out like the rest, because the room an
 answer needs depends on how much the model reasons.
 
 `realtime` tuning is separate: it configures the speech-to-speech session itself, and `scope` does

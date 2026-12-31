@@ -39,7 +39,7 @@ from api.services.pipecat.service_tuning import (
     build_settings,
     warn_dropped,
 )
-from api.services.pipecat.service_urls import is_openai_host
+from api.services.pipecat.service_urls import goes_to_openai
 from pipecat.services.openai.base_llm import OpenAILLMSettings
 from pipecat.services.openai.llm import OpenAILLMService as BaseOpenAILLMService
 from pipecat.services.openai.responses.llm import OpenAIResponsesReasoningConfig
@@ -310,9 +310,7 @@ def build_openai_llm(
             )
     settings = build_settings(OpenAILLMSettings, base, plan)
     settings.extra.update(wire)
-    if provider == ServiceProviders.OPENAI.value and is_openai_host(
-        kwargs.get("base_url")
-    ):
+    if goes_to_openai(provider, kwargs.get("base_url")):
         # Every Responses request says so; over chat/completions the default is the
         # OpenAI project's.
         settings.extra["store"] = False

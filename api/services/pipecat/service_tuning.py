@@ -134,8 +134,9 @@ def asks_for_responses(document: dict | None) -> bool:
     return tuning_for(document, "llm", "openai").options.get("api") == "responses"
 
 
-def with_responses_api(kept: dict[str, Any]) -> dict[str, Any]:
+def with_responses_api(kept: dict[str, Any] | None) -> dict[str, Any]:
     """What ``tuning_for_another_model`` left, sent over OpenAI's Responses API."""
+    kept = kept or {"llm": {}}
     openai = {"options": {"api": "responses"}}
     return {**kept, "llm": {**kept["llm"], "openai": openai}}
 

@@ -1949,7 +1949,8 @@ def create_llm_service_from_provider(
         role: Which LLM instance this is, where the caller names it. An untuned
             ``conversation`` is warned of a model that takes no tools as sent.
         drop_refused_tuning_for: Who the LLM is, for the log, where it may start
-            without a tuning it refuses. Not in the signature: the decorator
+            without a tuning it refuses, or untuned over the API that takes its
+            tools. Not in the signature: the decorator
             ``refused_tuning.without_a_refused_tuning`` reads it.
     """
     # Vertex builds its endpoint from the location, so it is part of what this
