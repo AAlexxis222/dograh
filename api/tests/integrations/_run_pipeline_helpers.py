@@ -12,6 +12,7 @@ Provided here:
 - ``USER_CONFIGURATION``: a minimal user-configuration dict with valid
   provider/model values; the keys themselves are dummy.
 - ``PassthroughProcessor``: an STT stand-in that forwards frames as-is.
+- ``MockRealtimeLLMService``: a speech-to-speech stand-in.
 - ``NoopFeedbackObserver``: a ``RealtimeFeedbackObserver`` stand-in with
   no WebSocket / clock-task side effects.
 - ``patch_run_pipeline_externals``: ``contextmanager`` that applies the
@@ -70,6 +71,13 @@ class PassthroughProcessor(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         await self.push_frame(frame, direction)
+
+
+class MockRealtimeLLMService(MockLLMService):
+    """Stand-in for a speech-to-speech service: it takes the caller's audio at once."""
+
+    async def wait_for_input_ready(self) -> None:
+        pass
 
 
 class NoopFeedbackObserver(BaseObserver):
@@ -151,6 +159,12 @@ def patch_run_pipeline_externals(
             patch(
                 "api.services.pipecat.extraction_llm.create_llm_service",
                 _llm_factory,
+            )
+        )
+        stack.enter_context(
+            patch(
+                "api.services.pipecat.run_pipeline.create_realtime_llm_service",
+                lambda *_args, **_kwargs: MockRealtimeLLMService(api_key="test"),
             )
         )
         stack.enter_context(
@@ -310,6 +324,7 @@ async def create_workflow_run_rows(
 __all__ = [
     "USER_CONFIGURATION",
     "PassthroughProcessor",
+    "MockRealtimeLLMService",
     "NoopFeedbackObserver",
     "patch_run_pipeline_externals",
     "wait_for_captured_worker",

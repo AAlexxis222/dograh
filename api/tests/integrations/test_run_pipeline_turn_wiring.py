@@ -13,7 +13,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregator
-from pipecat.tests import MockLLMService
 from pipecat.tests.mock_transport import MockTransport
 from pipecat.transports.base_transport import TransportParams
 from pipecat.turns.user_start import (
@@ -161,13 +160,7 @@ def stored_run(monkeypatch):
 async def _start_call(run, models: dict, run_configurations: dict) -> list:
     """Start the call, stop it once its pipeline is up, and return the call's processors."""
     captured_task: list = []
-    with (
-        patch_run_pipeline_externals(captured_task),
-        patch(
-            "api.services.pipecat.run_pipeline.create_realtime_llm_service",
-            lambda *_args, **_kwargs: MockLLMService(api_key="test"),
-        ),
-    ):
+    with patch_run_pipeline_externals(captured_task):
         run_task = asyncio.create_task(
             _run_pipeline(
                 transport=MockTransport(
