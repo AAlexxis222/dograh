@@ -1,7 +1,6 @@
 """VOZ-SYNC-16: what the factory's LLM branches guarantee, alone and under a fallback policy."""
 
 import secrets
-import socket
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -193,14 +192,8 @@ def test_the_platforms_openai_key_never_leaves_for_another_provider(
 
 
 async def test_a_cold_fallback_host_does_not_build_the_primary_twice(
-    enforced, monkeypatch
+    enforced, public_dns, monkeypatch
 ):
-    monkeypatch.setattr(
-        "socket.getaddrinfo",
-        lambda host, port, *a, **k: [
-            (socket.AF_INET, 1, 6, "", ("93.184.216.34", port))
-        ],
-    )
     build = Mock(wraps=service_factory.build_openai_llm)
     monkeypatch.setattr(service_factory, "build_openai_llm", build)
     llm = await build_resolving_service_hosts(
@@ -212,16 +205,6 @@ async def test_a_cold_fallback_host_does_not_build_the_primary_twice(
     )
     assert isinstance(llm, FallbackLLMProcessor)
     assert build.call_count == 2  # the primary and its target, once each
-
-
-@pytest.fixture
-def public_hosts(enforced, monkeypatch):
-    monkeypatch.setattr(
-        "socket.getaddrinfo",
-        lambda host, port, *a, **k: [
-            (socket.AF_INET, 1, 6, "", ("93.184.216.34", port))
-        ],
-    )
 
 
 def _built_or_refusal(*args, **kwargs):
@@ -291,7 +274,7 @@ def test_a_fallback_that_refuses_the_tuning_is_built_without_it(
 
 
 async def test_a_cold_host_and_a_refused_tuning_build_with_one_warning(
-    public_hosts, warnings
+    enforced, public_dns, warnings
 ):
     llm = await build_resolving_service_hosts(
         _built_or_refusal,
@@ -321,7 +304,7 @@ def test_the_primary_still_refuses_its_own_tuning_by_name():
     ids=["key", "url"],
 )
 def test_a_fallback_refused_for_its_connection_is_not_blamed_on_the_tuning(
-    public_hosts, warnings, broken, named
+    enforced, public_dns, warnings, broken, named
 ):
     config = _with_fallback(_openai(), _openai(model="gpt-5-mini"))
     rule = config.llm_fallback.rules[0]
