@@ -81,7 +81,10 @@ REALTIME_INPUT = [TerminationFunnelProcessor, OpeningInputGate, LLMUserAggregato
 LOCAL = {
     "start": [TranscriptionUserTurnStartStrategy, VADUserTurnStartStrategy],
     "start_interrupts": {True},
+    "min_words": [],  # Words the caller says before barging in, if a threshold is set.
     "stop": [SpeechTimeoutUserTurnStopStrategy],
+    "speech_timeout_secs": [0.6],
+    "smart_turn_stop_secs": [],
     "stop_waits_for_transcript": [True],
     "stop_timeout": 5.0,
     "input_path": CASCADE_INPUT,
@@ -91,6 +94,7 @@ LOCAL = {
     # The same in every mode.
     "interrupt_asks_engine": True,
     "mute": [FunctionCallUserMuteStrategy, CallbackUserMuteStrategy],
+    "mute_asks": [PipecatEngine.should_mute_user],
     "idle_timeout": 0,  # The call monitor owns the idle reminders.
     "empty_user_turn": None,
     "realtime_service_mode": False,
@@ -100,6 +104,7 @@ SERVER_TURNS = {
     **LOCAL,
     "start": [ExternalUserTurnStartStrategy],
     "stop": [ExternalUserTurnStopStrategy],
+    "speech_timeout_secs": [],
     "stop_timeout": 30.0,
 }
 REALTIME = {
@@ -113,44 +118,69 @@ REALTIME = {
     "greeting_bound_to_user": [],
 }
 
+HYBRID_TURN = {"turn": {"source": "local", "hybrid": {"wait_ms": 200, "hold_ms": 900}}}
+HYBRID = {
+    **LOCAL,
+    "input_path": [
+        TerminationFunnelProcessor,
+        PassthroughProcessor,
+        AnswerSupervisor,
+        TurnSignalAbsorberProcessor,
+        HybridUserAggregator,
+    ],
+    "absorber_wait_and_hold_secs": [(0.2, 0.9)],
+}
+
 # (model configuration over the helpers' default, run configuration, expected wiring)
 CASES = {
     "local": ({}, {}, LOCAL),
     "min_words": (
         {},
-        {"turn_start_strategy": "min_words"},
-        {**LOCAL, "start": [MinWordsUserTurnStartStrategy]},
+        {"turn_start_strategy": "min_words", "turn_start_min_words": 5},
+        {**LOCAL, "start": [MinWordsUserTurnStartStrategy], "min_words": [5]},
     ),
     "smart_turn": (
         {},
-        {"turn_stop_strategy": "turn_analyzer"},
-        {**LOCAL, "stop": [TurnAnalyzerUserTurnStopStrategy]},
+        {"turn_stop_strategy": "turn_analyzer", "smart_turn_stop_secs": 1.0},
+        {
+            **LOCAL,
+            "stop": [TurnAnalyzerUserTurnStopStrategy],
+            "speech_timeout_secs": [],
+            "smart_turn_stop_secs": [1.0],
+        },
     ),
     "flux": (FLUX, {}, SERVER_TURNS),
     # A word threshold on barge-in leaves the end of the turn to the provider.
     "min_words_flux": (
         FLUX,
         {"turn_start_strategy": "min_words"},
-        {**SERVER_TURNS, "start": [MinWordsUserTurnStartStrategy]},
+        {**SERVER_TURNS, "start": [MinWordsUserTurnStartStrategy], "min_words": [3]},
     ),
     "configured_stop_timeout": (
         {},
         {"user_turn_stop_timeout": 12.5},
         {**LOCAL, "stop_timeout": 12.5},
     ),
-    "hybrid": (
+    "hybrid": (FLUX, HYBRID_TURN, HYBRID),
+    # Over a server-turn STT, hybrid still takes the run's other turn settings.
+    "hybrid_configured": (
         FLUX,
-        {"turn": {"source": "local", "hybrid": {"wait_ms": 200, "hold_ms": 900}}},
         {
-            **LOCAL,
-            "input_path": [
-                TerminationFunnelProcessor,
-                PassthroughProcessor,
-                AnswerSupervisor,
-                TurnSignalAbsorberProcessor,
-                HybridUserAggregator,
-            ],
-            "absorber_wait_and_hold_secs": [(0.2, 0.9)],
+            **HYBRID_TURN,
+            "turn_start_strategy": "min_words",
+            "turn_start_min_words": 5,
+            "turn_stop_strategy": "turn_analyzer",
+            "smart_turn_stop_secs": 1.0,
+            "user_turn_stop_timeout": 12.5,
+        },
+        {
+            **HYBRID,
+            "start": [MinWordsUserTurnStartStrategy],
+            "min_words": [5],
+            "stop": [TurnAnalyzerUserTurnStopStrategy],
+            "speech_timeout_secs": [],
+            "smart_turn_stop_secs": [1.0],
+            "stop_timeout": 12.5,
         },
     ),
     "realtime": (_realtime("gpt-realtime-2"), {}, REALTIME),
@@ -267,15 +297,26 @@ def _observed_wiring(processors: list, greeted: list) -> dict:
     types = [type(p) for p in processors]
     # The greeting swaps the strategies of the running controller; the params keep the configured ones.
     params = user._params
+    start = params.user_turn_strategies.start
+    stop = params.user_turn_strategies.stop
     return {
-        "start": [type(s) for s in params.user_turn_strategies.start],
-        "start_interrupts": {
-            s._enable_interruptions for s in params.user_turn_strategies.start
-        },
-        "stop": [type(s) for s in params.user_turn_strategies.stop],
-        "stop_waits_for_transcript": [
-            s.wait_for_transcript for s in params.user_turn_strategies.stop
+        "start": [type(s) for s in start],
+        "start_interrupts": {s._enable_interruptions for s in start},
+        "min_words": [
+            s._min_words for s in start if isinstance(s, MinWordsUserTurnStartStrategy)
         ],
+        "stop": [type(s) for s in stop],
+        "speech_timeout_secs": [
+            s._user_speech_timeout
+            for s in stop
+            if isinstance(s, SpeechTimeoutUserTurnStopStrategy)
+        ],
+        "smart_turn_stop_secs": [
+            s._turn_analyzer.params.stop_secs
+            for s in stop
+            if isinstance(s, TurnAnalyzerUserTurnStopStrategy)
+        ],
+        "stop_waits_for_transcript": [s.wait_for_transcript for s in stop],
         "stop_timeout": params.user_turn_stop_timeout,
         "input_path": types[
             types.index(TerminationFunnelProcessor) : processors.index(user) + 1
@@ -290,6 +331,11 @@ def _observed_wiring(processors: list, greeted: list) -> dict:
         "interrupt_asks_engine": params.should_interrupt is not None
         and params.should_interrupt() is ENGINE_ANSWER,
         "mute": [type(s) for s in params.user_mute_strategies],
+        "mute_asks": [
+            getattr(s._should_mute_callback, "__func__", None)
+            for s in params.user_mute_strategies
+            if isinstance(s, CallbackUserMuteStrategy)
+        ],
         "idle_timeout": params.user_idle_timeout,
         "empty_user_turn": params.empty_user_turn,
         "realtime_service_mode": user._realtime_service_mode,
