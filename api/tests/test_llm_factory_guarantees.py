@@ -241,7 +241,7 @@ _PROXY = {"base_url": "https://proxy.example.com/v1"}
             "temperature",
             "settings.seed, settings.temperature",
             {},
-            {},
+            {"store": False},
         ),
         (
             "openai",
@@ -303,7 +303,7 @@ _PROXY = {"base_url": "https://proxy.example.com/v1"}
             "settings.presence_penalty, settings.seed, settings.temperature, "
             "settings.top_p, options.reasoning, options.verbosity",
             {},
-            {},
+            {"store": False},
         ),
         (
             "openai",

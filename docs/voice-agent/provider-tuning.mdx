@@ -283,7 +283,9 @@ configuration alone. Only `settings`, `options` and `scope` are stored, never `c
 `scope.qa` applies the whole `llm` tuning to a QA analysis that runs on the workflow's own model, not only
 `zdr`: a temperature or an output cap written for the conversation reaches it too. When the QA node names
 another model, only OpenRouter's `provider` reaches it, because the rest was written for the
-conversation's model. A QA node that names its own provider stays untuned.
+conversation's model. A QA node that names its own provider stays untuned. Neither these QA nodes nor
+a voicemail detector with a model of its own lose `store: false` on OpenAI's own host: every request
+[carries it](#openai-options).
 
 Inside that `provider`, `only`, `order` with `allow_fallbacks: false`, `quantizations` and `max_price` are
 chosen for the conversation's model, and they can leave another model, a fallback model or one in a QA node
@@ -296,9 +298,8 @@ model built that way, one line in the run log, besides the usual warnings of a b
 refused first and the ones left out. It keeps only two things:
 
 - OpenRouter's `provider`.
-- `api: "responses"`, on OpenAI's own host. If the model cannot use that API, it goes over chat completions
-  with the `store: false` that every Responses request sends. On any other host it goes over chat
-  completions without that field.
+- `api: "responses"`, on OpenAI's own host and where the model can use that API. Otherwise it goes over
+  chat completions.
 
 A `gpt-6` fallback of the conversation on OpenAI's own host also moves to the Responses API, whatever `api`
 says, because over chat completions it takes no tools at its default effort. Over the Responses API a
@@ -328,6 +329,9 @@ effort `none`, and a workflow's transitions travel as tools. Any other `reasonin
 `gpt-5.1` to `gpt-5.6` starts the run and writes one warning to the run log, because the limit is not
 confirmed for every release; on `gpt-6-luna` and `gpt-6-sol` it fails the run start. To reason with
 tools, set `api` to `responses`.
+
+Every request to OpenAI's own host says `store: false`, over either API, tuned or not and for every LLM of
+a run. The field is not sent over chat completions to another host or by another provider.
 
 `stt.openai.options.api` chooses between `segments`, the segmented Audio transcription service, and
 `realtime`, the realtime transcription session. Each has its own settings, and a knob belonging to
@@ -406,10 +410,10 @@ model-dependent knobs listed above:
 
 ## Behaviour changes
 
-Eleven changes ride along with this section. Eight of them came with a knob, because a knob cannot
-be exposed on a path that never worked; the Deepgram and Nova Sonic one moves untuned defaults for
-privacy, the Azure Speech one an unset region, and the `gpt-5.1` to `gpt-5.6` one the effort those
-models accept, with no knob involved:
+Twelve changes ride along with this section. Eight of them came with a knob, because a knob cannot
+be exposed on a path that never worked; the Deepgram and Nova Sonic one and the OpenAI `store` one move
+untuned defaults for privacy, the Azure Speech one an unset region, and the `gpt-5.1` to `gpt-5.6` one
+the effort those models accept, with no knob involved:
 
 - **OpenAI TTS now uses the configured voice.** It previously ignored the model configuration's
   voice and always spoke with the OpenAI default. A stored voice that is not an OpenAI voice name
@@ -431,6 +435,8 @@ models accept, with no knob involved:
 - **`gpt-5.1` to `gpt-5.6` on OpenAI and AtlasCloud now send the effort `none`.** They sent `minimal`,
   which those releases do not accept. With `none` a temperature set in `service_tuning` travels; the
   one of the model configuration is still left out.
+- **Chat completions sent to OpenAI's own host now say `store: false`.** They left it to the default of the
+  OpenAI project, so these completions no longer show in that project's logs.
 - **Camb TTS is built through its settings object** instead of the constructor arguments pipecat
   deprecated, which is what lets `user_instructions` reach it. The voice, model, language and
   timeout an untuned workflow ends up with are the same as before.

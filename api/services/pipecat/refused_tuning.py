@@ -37,13 +37,8 @@ def _build_without_the_tuning(build, provider, model, *args, tuning, **kw):
     on_openai = provider == ServiceProviders.OPENAI.value and is_openai_host(
         kw.get("base_url")
     )
-    asked = on_openai and asks_for_responses(tuning)
-    needs_it = (
-        on_openai
-        and kw.get("role") == "conversation"
-        and not takes_tools_by_chat(model)
-    )
-    if asked or needs_it:
+    needs_it = kw.get("role") == "conversation" and not takes_tools_by_chat(model)
+    if on_openai and (needs_it or asks_for_responses(tuning)):
         over_responses = with_responses_api(kept)
         try:
             service = build(provider, model, *args, tuning=over_responses, **kw)
@@ -51,12 +46,7 @@ def _build_without_the_tuning(build, provider, model, *args, tuning, **kw):
         except HTTPException as exc:
             if not _is_about_the_tuning(exc):
                 raise
-    service = build(provider, model, *args, tuning=kept, **kw)
-    if asked:
-        # Every Responses request says so; over chat/completions the default is the
-        # OpenAI project's.
-        service._settings.extra["store"] = False
-    return service, kept
+    return build(provider, model, *args, tuning=kept, **kw), kept
 
 
 def without_a_refused_tuning(build):
