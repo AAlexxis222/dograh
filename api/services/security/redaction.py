@@ -36,10 +36,12 @@ _PATTERNS = [
     # into a marker no id segment matches, which would leave the token in clear.
     (("/telephony/ws/",), MEDIA_PATH_TOKEN_IN_TEXT, r"\1[REDACTED]"),
     # Userinfo of a URL with ANY scheme (postgresql+asyncpg://u:p@, redis://:p@).
-    # redact_credentials already covers http(s)/ws(s); this covers the rest.
+    # redact_credentials already covers http(s)/ws(s); this covers the rest. The
+    # scheme is at most 64 characters: unbounded, the pattern restarts at every "."
+    # of a long run and reads to its end each time, seconds for a 40 KB text.
     (
         ("@",),
-        re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://)[^/\s@]*@"),
+        re.compile(r"(?i)\b([a-z][a-z0-9+.\-]{0,63}://)[^/\s@]*@"),
         r"\1<redacted>@",
     ),
     (("sk-", "sk_"), re.compile(r"\bsk[-_][A-Za-z0-9_\-]{8,}"), "<redacted:key>"),
