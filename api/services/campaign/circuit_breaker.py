@@ -25,8 +25,9 @@ from pipecat.utils.run_context import get_current_org_id, get_current_run_id
 
 from api.constants import DEFAULT_CIRCUIT_BREAKER_CONFIG, REDIS_URL
 from api.db import db_client
-from api.errors.failure import SHORT_CUT, extract_http_status
+from api.errors.failure import extract_http_status
 from api.services.campaign.campaign_event_publisher import get_campaign_event_publisher
+from api.utils.long_text import SHORT_CUT
 
 # Cap on the number of recent failure entries kept per campaign — large enough
 # to be useful for debugging a trip, small enough that the JSON details stay

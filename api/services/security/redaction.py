@@ -12,12 +12,12 @@ import traceback
 from collections.abc import Iterable, Mapping
 
 from api.errors.failure import (
-    apply_to_start,
     fold_for_gate,
     origins_only,
     redact_credentials,
 )
 from api.services.security import credential_box
+from api.utils.long_text import apply_to_start
 
 _PHONE = "<redacted:phone>"
 
