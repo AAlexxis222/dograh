@@ -28,6 +28,7 @@ from api.services.observability import route_template
 from api.services.security import redaction
 from api.services.security.redaction import redact
 from api.services.telephony import ws_auth
+from api.tests.support.loguru_state import loguru_configuration_restored
 
 CANARY_KEY = "sk-live-ABCDEF1234567890"
 
@@ -316,7 +317,6 @@ def real_logging(monkeypatch):
     put loguru and stdlib logging back as they were afterwards."""
     core = logger._core
     saved_handlers = set(core.handlers)
-    saved_patcher, saved_extra = core.patcher, dict(core.extra)
     root = logging.getLogger()
     saved_root = (root.handlers[:], root.level)
     saved_named = {
@@ -337,13 +337,11 @@ def real_logging(monkeypatch):
     monkeypatch.setattr(logging_config, "ENVIRONMENT", "local")
     monkeypatch.setattr(logging_config, "LOG_FILE_PATH", None)
     monkeypatch.setattr(logging_config, "_logging_initialized", False)
-    yield
-    logger.complete()
-    for handler_id in set(core.handlers) - saved_handlers:
-        logger.remove(handler_id)
-    core.patcher = saved_patcher
-    core.extra.clear()
-    core.extra.update(saved_extra)
+    with loguru_configuration_restored():
+        yield
+        logger.complete()
+        for handler_id in set(core.handlers) - saved_handlers:
+            logger.remove(handler_id)
     root.handlers[:], root.level = saved_root
     for name, (handlers, level, propagate, filters) in saved_named.items():
         lg = logging.getLogger(name)
