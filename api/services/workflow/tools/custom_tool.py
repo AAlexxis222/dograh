@@ -30,6 +30,7 @@ from api.services.security.egress_guard import (
     guard_egress,
 )
 from api.utils.template_renderer import (
+    WHOLE_PLACEHOLDER_PATTERN,
     get_nested_value,
     render_template,
     render_url_template,
@@ -43,8 +44,6 @@ TYPE_MAP = {
     "object": "object",
     "array": "array",
 }
-
-_FULL_PLACEHOLDER = re.compile(r"^\{\{\s*([^|\s}]+)(?:\s*\|[^}]*)?\s*\}\}$")
 
 
 def custom_tool_function_name(name: str) -> str:
@@ -296,7 +295,7 @@ def render_body_template(template: Any, context: dict[str, Any]) -> Any:
     if not isinstance(template, str):
         return template
 
-    match = _FULL_PLACEHOLDER.fullmatch(template)
+    match = re.fullmatch(WHOLE_PLACEHOLDER_PATTERN, template)
     if match:
         value = get_nested_value(context, match.group(1))
         if value is not None and not isinstance(value, str):

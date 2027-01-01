@@ -2,6 +2,7 @@ import time
 
 import pytest
 
+from api.services.workflow.tools.custom_tool import render_body_template
 from api.services.workflow.workflow_graph import extract_template_variables
 from api.utils.template_renderer import render_template
 
@@ -111,3 +112,20 @@ def test_clock_variables_still_render():
 
     assert rendered != "It is "
     assert "{{" not in rendered
+
+
+def test_a_long_unclosed_body_placeholder_does_not_hold_the_tool():
+    template = "{{a|" + " " * 20_000 + "x"
+
+    started = time.perf_counter()
+    rendered = render_body_template(template, {})
+
+    assert time.perf_counter() - started < 0.4
+    assert rendered == template
+
+
+@pytest.mark.parametrize(
+    "template", ["{{a}}", "{{ a | b }}", "{{a|}}", "{{a | fallback:}}"]
+)
+def test_a_body_value_that_is_one_placeholder_keeps_its_type(template):
+    assert render_body_template(template, {"a": {"n": 1}}) == {"n": 1}

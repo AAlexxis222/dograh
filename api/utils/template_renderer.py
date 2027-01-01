@@ -11,15 +11,24 @@ from zoneinfo import ZoneInfo
 
 from loguru import logger
 
+# A character of a variable name.
+_NAME_CHAR = r"[^|\s}]"
+
 # Regex for matching {{ variable }} template placeholders.
 # Captures: group(1) = variable path, group(2) = filter name, group(3) = filter value.
 # The filter name keeps the white space around it: strip it where it is read.
 # It runs on text a client's server sends, so it must take linear time: the quantifiers are
 # possessive, and no group holds "{{", which ends every read at the next placeholder.
 TEMPLATE_VAR_PATTERN = (
-    r"\{\{\s*+((?:(?!\{\{)[^|\s}])++)"
+    r"\{\{\s*+((?:(?!\{\{)" + _NAME_CHAR + r")++)"
     r"(?:\s*+\|((?:(?!\{\{)[^:}])++)(?::((?:(?!\{\{)[^}])++))?+)?+"
     r"\s*+\}\}"
+)
+
+# For re.fullmatch on a text that is one placeholder and nothing else; group(1) = variable path.
+# Unlike TEMPLATE_VAR_PATTERN it takes anything after "|" up to the closing braces, as in "{{a|}}".
+WHOLE_PLACEHOLDER_PATTERN = (
+    r"\{\{\s*+(" + _NAME_CHAR + r"++)\s*+(?:\|[^}]*+)?+\}\}"
 )
 
 _CURRENT_TIME_PREFIX = "current_time"
