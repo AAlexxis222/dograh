@@ -213,8 +213,9 @@ class EgressTarget:
 
     def aiohttp_session(self, **kwargs: Any) -> aiohttp.ClientSession:
         """An aiohttp session to a checked endpoint (a PBX, a service provider) that follows no redirect and limits what
-        the server may answer (see ``response_limits``). Guard off: the caller's arguments plus those two. Pinned: also connects to the checked address (the name stays in
-        Host, SNI and the certificate check) and reads no env settings."""
+        the server may answer (see ``response_limits``). Guard off: the caller's arguments plus those two. Pinned: also
+        connects to the checked address (the name stays in Host, SNI and the certificate check) and reads no env
+        settings."""
         if self.address is None:
             return aiohttp.ClientSession(
                 middlewares=(_refuse_redirects,), **LIMITED_SESSION, **kwargs

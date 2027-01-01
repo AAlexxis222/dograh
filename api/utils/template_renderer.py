@@ -27,9 +27,7 @@ TEMPLATE_VAR_PATTERN = (
 
 # For re.fullmatch on a text that is one placeholder and nothing else; group(1) = variable path.
 # Unlike TEMPLATE_VAR_PATTERN it takes anything after "|" up to the closing braces, as in "{{a|}}".
-WHOLE_PLACEHOLDER_PATTERN = (
-    r"\{\{\s*+(" + _NAME_CHAR + r"++)\s*+(?:\|[^}]*+)?+\}\}"
-)
+WHOLE_PLACEHOLDER_PATTERN = r"\{\{\s*+(" + _NAME_CHAR + r"++)\s*+(?:\|[^}]*+)?+\}\}"
 
 _CURRENT_TIME_PREFIX = "current_time"
 _CURRENT_WEEKDAY_PREFIX = "current_weekday"

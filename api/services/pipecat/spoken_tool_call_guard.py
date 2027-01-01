@@ -125,6 +125,9 @@ class SpokenToolCallGuard:
 
     # An unterminated fragment must not grow without limit or escape to speech.
     MAX_PENDING_CHARS = 16384
+    # Every word copies what is left of the buffer, here and in the sanitizer: one delta of hundreds of
+    # thousands of characters would hold the event loop for seconds. Its end is dropped.
+    MAX_DELTA_CHARS = 32768
     _THOUGHT_OBJECT = re.compile(r'^\{\s*"(?:thought|action)"\s*:')
 
     def __init__(
@@ -178,9 +181,17 @@ class SpokenToolCallGuard:
     def feed(self, text: str) -> str:
         if self._discard_rest:
             return ""
-        self._buffer += text
+        too_long = len(text) > self.MAX_DELTA_CHARS
+        self._buffer += text[: self.MAX_DELTA_CHARS]
         text = self._drain(final=False)
+        if too_long:
+            self._drop_the_rest("delta_limit")
         return self._speech_sanitizer.feed(text) if self._speech_sanitizer else text
+
+    def _drop_the_rest(self, reason: str) -> None:
+        self._buffer = ""
+        self._discard_rest = True
+        logger.info("Spoken tool fragment suppressed: recovery={}", reason)
 
     def finish(self) -> str:
         text = self._drain(final=True)
@@ -282,9 +293,7 @@ class SpokenToolCallGuard:
             # `name`{args} keeps its arguments outside the quotes.
             # The white space belongs to the quoted part unless a backtick ends it, and the object
             # ends the text: a pattern that tries the other splits takes quadratic time.
-            match = re.fullmatch(
-                r"`+([^`]*)(?:`+\s*)?(\{.*+(?<=\}))?", text, re.DOTALL
-            )
+            match = re.fullmatch(r"`+([^`]*)(?:`+\s*)?(\{.*+(?<=\}))?", text, re.DOTALL)
             text = match[1].strip() + (match[2] or "") if match else text.strip("` ")
         if text.startswith("{"):
             try:
@@ -672,9 +681,7 @@ class SpokenToolCallGuard:
                 break
 
         if len(self._buffer) > self.MAX_PENDING_CHARS:
-            self._buffer = ""
-            self._discard_rest = True
-            logger.info("Spoken tool fragment suppressed: recovery=buffer_limit")
+            self._drop_the_rest("buffer_limit")
         if self._discard_rest:
             self._buffer = ""
         if self._held and (final or self._discard_rest):

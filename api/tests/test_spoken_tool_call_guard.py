@@ -1,8 +1,7 @@
 """Spoken-tool recovery must be independent of provider chunk boundaries."""
 
-import time
-
 import json
+import time
 
 import pytest
 
@@ -474,10 +473,24 @@ def test_comparisons_do_not_buffer_or_discard_ordinary_speech():
     guard = SpokenToolCallGuard(TOOLS)
     assert guard.feed("<") == ""
     assert guard.feed(" 5. This is normal speech. ") == "< 5. This is normal speech. "
-    text = "The value is < five. " * 2000
+    text = "The value is < five. " * 1400  # Over the pending limit, under the one of a delta.
     assert guard.feed(text) == text
     assert guard.finish() == ""
     assert not guard.calls
+
+
+@pytest.mark.parametrize("spoken_output", [True, False])
+@pytest.mark.parametrize("unit", [" ", "word ", "<"])
+def test_one_endless_delta_does_not_hold_the_loop(unit, spoken_output):
+    guard = SpokenToolCallGuard(TOOLS, spoken_output=spoken_output)
+
+    started = time.perf_counter()
+    spoken = guard.feed(unit * 400_000)
+
+    assert time.perf_counter() - started < 1.5
+    assert unit * 1_000 in spoken
+    assert len(spoken) <= SpokenToolCallGuard.MAX_DELTA_CHARS
+    assert guard.feed("More.") == guard.finish() == ""
 
 
 def test_an_open_object_after_a_quoted_name_full_of_spaces_is_read_fast():
