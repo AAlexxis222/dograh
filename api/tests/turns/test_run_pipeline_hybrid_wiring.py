@@ -12,13 +12,13 @@ from pipecat.turns.user_stop import (
     SpeechTimeoutUserTurnStopStrategy,
 )
 
-from api.services.pipecat.pipeline_builder import build_pipeline
-from api.services.pipecat.run_pipeline import (
+from api.services.pipecat.engines.turn.assembly import (
     HybridTurn,
     _create_non_realtime_user_turn_start_strategies,
     _create_non_realtime_user_turn_stop_strategies,
     resolve_hybrid_turn,
 )
+from api.services.pipecat.pipeline_builder import build_pipeline
 from api.services.pipecat.turns.absorber import TurnSignalAbsorberProcessor
 
 

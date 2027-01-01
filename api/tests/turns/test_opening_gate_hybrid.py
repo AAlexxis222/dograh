@@ -28,6 +28,7 @@ from pipecat.workers.runner import WorkerRunner
 
 from api.services.pipecat import run_pipeline
 from api.services.pipecat.call_opening import OpeningInputGate
+from api.services.pipecat.engines.turn import assembly
 from api.services.pipecat.pipeline_builder import build_pipeline
 from api.services.pipecat.turns.absorber import TurnSignalAbsorberProcessor
 from api.tests.turns.flux_stub import FluxStub
@@ -90,10 +91,10 @@ class Opening:
             self.context,
             user_params=run_pipeline.build_user_aggregator_params(
                 user_turn_strategies=UserTurnStrategies(
-                    start=run_pipeline._create_non_realtime_user_turn_start_strategies(
+                    start=assembly._create_non_realtime_user_turn_start_strategies(
                         {}, uses_external_turns=False
                     ),
-                    stop=run_pipeline._create_non_realtime_user_turn_stop_strategies(
+                    stop=assembly._create_non_realtime_user_turn_stop_strategies(
                         {}, uses_external_turns=False
                     ),
                 ),

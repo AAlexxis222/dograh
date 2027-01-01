@@ -8,6 +8,7 @@
     "api/services/pipecat/service_factory.py",
     "api/services/pipecat/classifier_llm.py",
     "api/services/pipecat/call_start_models.py",
+    "api/services/pipecat/engines/**",
     "api/services/pipecat/service_plans.py",
     "api/services/pipecat/openai_llm.py",
     "api/services/pipecat/openai_efforts.py",

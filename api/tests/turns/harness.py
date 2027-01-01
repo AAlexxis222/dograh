@@ -184,7 +184,7 @@ def _start_strategies(kind: str):
     if kind == "min_words":
         return [MinWordsUserTurnStartStrategy(min_words=3), VADUserTurnStartStrategy()]
     if kind == "min_words_only":
-        # What production runs for min_words, hybrid included (run_pipeline.py:293-298): no VAD.
+        # What production runs for min_words, hybrid included (engines/turn/assembly.py): no VAD.
         return [MinWordsUserTurnStartStrategy(min_words=3)]
     return [TranscriptionUserTurnStartStrategy(), VADUserTurnStartStrategy()]  # rp:189
 
