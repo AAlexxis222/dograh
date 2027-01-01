@@ -202,6 +202,8 @@ CASES = {
         {"user_turn_stop_timeout": 12.5},
         {**REALTIME, "stop_timeout": 12.5},
     ),
+    # A realtime call has no STT whose turns could be replaced by local ones.
+    "local_source_realtime": (_realtime("gpt-realtime-2"), HYBRID_TURN, REALTIME),
     "realtime_gpt_live": (
         _realtime("gpt-live-1"),
         {},
