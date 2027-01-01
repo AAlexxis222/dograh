@@ -28,6 +28,7 @@ from api.services.observability import route_template
 from api.services.security import redaction
 from api.services.security.redaction import redact
 from api.services.telephony import ws_auth
+from api.tests.support.loguru_state import loguru_configuration_restored
 
 CANARY_KEY = "sk-live-ABCDEF1234567890"
 
@@ -158,6 +159,13 @@ def test_masks_credentials_in_any_shape(text, leaked):
     out = redact(text, secrets=())
     assert leaked not in out
     assert out.split()[0] == text.split()[0]  # surrounding text survives
+
+
+def test_masks_userinfo_after_a_scheme_of_any_length():
+    value = secrets.token_hex(8)
+    out = redact(f"db {'a' * 100}://guest:{value}@host/", secrets=())
+    assert value not in out
+    assert out.startswith("db ")
 
 
 def test_keeps_urls_without_userinfo():
@@ -309,7 +317,6 @@ def real_logging(monkeypatch):
     put loguru and stdlib logging back as they were afterwards."""
     core = logger._core
     saved_handlers = set(core.handlers)
-    saved_patcher, saved_extra = core.patcher, dict(core.extra)
     root = logging.getLogger()
     saved_root = (root.handlers[:], root.level)
     saved_named = {
@@ -330,13 +337,11 @@ def real_logging(monkeypatch):
     monkeypatch.setattr(logging_config, "ENVIRONMENT", "local")
     monkeypatch.setattr(logging_config, "LOG_FILE_PATH", None)
     monkeypatch.setattr(logging_config, "_logging_initialized", False)
-    yield
-    logger.complete()
-    for handler_id in set(core.handlers) - saved_handlers:
-        logger.remove(handler_id)
-    core.patcher = saved_patcher
-    core.extra.clear()
-    core.extra.update(saved_extra)
+    with loguru_configuration_restored():
+        yield
+        logger.complete()
+        for handler_id in set(core.handlers) - saved_handlers:
+            logger.remove(handler_id)
     root.handlers[:], root.level = saved_root
     for name, (handlers, level, propagate, filters) in saved_named.items():
         lg = logging.getLogger(name)
@@ -641,6 +646,58 @@ def test_scrub_text_cuts_a_url_that_redact_already_marked(monkeypatch, text):
     assert "TAILPATHKEY" not in scrubbed, scrubbed
 
 
+CUTS = (16_384, 24_576)
+
+
+def _secret_shapes() -> dict[str, tuple[str, str]]:
+    """Per shape: a text with a secret, and the secret itself."""
+    value = secrets.token_hex(20)
+    return {
+        "userinfo": (f"redis://guest:{value}@cache/0", value),
+        "https-userinfo": (f"https://guest:{value}@crm.example.com/x", value),
+        "environment": (URL_PATH_SECRET, URL_PATH_SECRET),
+        "quoted": (f'"api_key": "{value} {value}"', value),
+        "bearer": (f"Authorization: Bearer {value}", value),
+        "phone": ("+34 612 345 678", "612 345 678"),
+    }
+
+
+@pytest.mark.parametrize("read", [redact, redaction.scrub_text])
+@pytest.mark.parametrize("cut", CUTS)
+@pytest.mark.parametrize("shape", sorted(_secret_shapes()))
+def test_a_secret_split_by_a_cut_of_a_long_text_does_not_show(
+    monkeypatch, read, cut, shape
+):
+    monkeypatch.setattr(redaction, "_secret_values", (URL_PATH_SECRET,))
+    text, secret = _secret_shapes()[shape]
+    start_of_secret = text.index(secret)
+    # The cut after the first character of the secret, in its middle and before its last one.
+    for shown in (1, 7, len(secret) // 2, len(secret) - 1):
+        before = ("word " * cut)[: cut - start_of_secret - shown - 1] + " "
+        out = read(before + text + " tail" * 5_000)
+
+        assert out.endswith(" [cut]"), (shape, shown, out[-80:])
+        assert out.startswith(before[:16_000])
+        assert secret[:6] not in out, (shape, shown, out[-80:])
+
+
+@pytest.mark.parametrize("read", [redact, redaction.scrub_text, redact_failure_message])
+def test_a_long_secret_value_does_not_erase_the_line_that_holds_it(monkeypatch, read):
+    monkeypatch.setattr(redaction, "_secret_values", ())
+    line = "Provider rejected: HTTP 401, request token="
+
+    assert read(line + "a" * 45_000) == line + "[REDACTED] [cut]"
+
+
+@pytest.mark.parametrize("read", [redact, redaction.scrub_text])
+def test_a_text_is_cut_only_over_the_limit(monkeypatch, read):
+    monkeypatch.setattr(redaction, "_secret_values", ())
+    text = ("word " * CUTS[1])[: CUTS[1]]
+
+    assert read(text) == text
+    assert read(text + "x") == text[: CUTS[0]] + " [cut]"
+
+
 API_DIR = Path(__file__).resolve().parents[1]
 
 
@@ -664,7 +721,9 @@ def test_redact_and_origins_only_are_composed_only_by_scrub_text():
         relative = path.relative_to(API_DIR)
         if relative.parts[0] == "tests":
             continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        inside_scrub_text = set()
+        for node in ast.walk(tree):
             if not isinstance(
                 node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
             ):
@@ -674,8 +733,12 @@ def test_redact_and_origins_only_are_composed_only_by_scrub_text():
                 "services/security/redaction.py",
                 "scrub_text",
             ):
+                # The lambda it hands on is part of it.
+                inside_scrub_text = set(ast.walk(node))
+            if node in inside_scrub_text:
                 continue
-            if {"redact", "origins_only"} <= _called_names(node):
+            called = _called_names(node)
+            if "origins_only" in called and called & {"redact", "_redact_whole"}:
                 offenders.append(f"{relative.as_posix()}::{name}")
     assert offenders == []
 

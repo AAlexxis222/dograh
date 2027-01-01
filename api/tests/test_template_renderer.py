@@ -1,5 +1,55 @@
+import time
+
+import pytest
+
 from api.services.workflow.workflow_graph import extract_template_variables
 from api.utils.template_renderer import render_template
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{{a|" + " " * 2_000,
+        "{{" * 10_000,
+        "{{a|" * 10_000,
+        "{{a|b:" * 20_000,
+        # Long enough to be slow if the quantifiers give characters back.
+        "{{a|x" + " " * 30_000,
+        "{{a|b:" + " " * 30_000,
+    ],
+    ids=[
+        "spaces-after-pipe",
+        "open-names",
+        "open-filters",
+        "open-values",
+        "spaces-after-filter",
+        "spaces-after-colon",
+    ],
+)
+def test_a_long_unclosed_placeholder_does_not_hold_the_renderer(template):
+    started = time.perf_counter()
+    rendered = render_template(template, {})
+
+    assert time.perf_counter() - started < 0.4
+    assert rendered == template
+
+
+def test_a_filter_of_only_spaces_renders_as_an_empty_filter():
+    assert render_template("x{{a|  }}y", {}) == "xy"
+    assert render_template("x{{a|  }}y", {"a": "A"}) == "xAy"
+
+
+@pytest.mark.parametrize(
+    "template, rendered",
+    [
+        ("{{a{{b}}", "{{aB"),
+        ("{{a|{{b}}", "{{a|B"),
+        ("{{a | fallback:{{b}}}}", "{{a | fallback:B}}"),
+    ],
+    ids=["in-the-name", "in-the-filter", "in-the-value"],
+)
+def test_a_placeholder_is_read_from_the_innermost_opening_braces(template, rendered):
+    assert render_template(template, {"b": "B"}) == rendered
 
 
 def test_initial_context_prefix_resolves_against_flat_context():

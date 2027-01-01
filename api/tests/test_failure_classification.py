@@ -1,3 +1,4 @@
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -16,6 +17,7 @@ from api.errors.failure import (
     annotate_failure_metadata,
     classify_exception,
     classify_http_response,
+    classify_message,
     describe_exception,
     failure_already_reported,
     failure_metadata_for_processor,
@@ -651,3 +653,20 @@ def test_origins_only_cuts_every_url_to_its_origin():
 def test_origins_only_cuts_the_whole_url_whatever_it_holds_or_follows(text, expected):
     # red today: the URL ends at the first "," or ";", and needs a word boundary before its scheme
     assert origins_only(text) == expected
+
+
+def _classify_as_exception(message, **kwargs):
+    return classify_exception(RuntimeError(message), **kwargs)
+
+
+@pytest.mark.parametrize("classify", [classify_message, _classify_as_exception])
+def test_a_long_run_of_spaces_after_status_does_not_hold_the_classifier(classify):
+    text = "status" + " " * 60_000
+    times = []
+    for _ in range(3):  # the fastest of three: another process can only slow one down
+        started = time.perf_counter()
+        failure = classify(text, source=ErrorSource.TOOL, provider="custom-http")
+        times.append(time.perf_counter() - started)
+
+    assert failure.code == "custom-http-unknown"
+    assert min(times) < 0.05
