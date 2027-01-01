@@ -132,10 +132,12 @@ When you change a requirement or the `pipecat/` submodule, take the lock again:
 
 1. Delete from `api/requirements.lock` the lines of the packages that have to move. The rest keep their version.
 2. In an empty Linux environment with Python 3.13, run `./scripts/setup_requirements.sh --dev`.
-3. Write the result:
+3. Write the result. `uv` must be on the `PATH`: if step 2 had to install it, it is in `~/.local/bin`.
 
 ```bash
-uv pip freeze --exclude-editable | grep -vE '^(noveum-trace|pip)[ =]' > api/requirements.lock
+uv pip freeze --exclude-editable > /tmp/freeze.txt &&
+  grep -vE '^(noveum-trace|pip)[ =]' /tmp/freeze.txt > /tmp/requirements.lock &&
+  mv /tmp/requirements.lock api/requirements.lock
 ```
 
 `pipecat-ai` stays out because the submodule fixes it, and `noveum-trace` because `api/requirements.txt` pins it by hash. The `pipecat-ai` line of `api/requirements.txt` names the release of the submodule: move both together. Installing `api/requirements.txt` on its own replaces the editable Pipecat with that release from PyPI, so install with the script.

@@ -63,7 +63,7 @@ copy_env_with_docker_hostnames() {
 
 # Seed the venv named volume from the image-baked template, but only when
 # the template's build-stamp differs from what's currently in the volume
-# (first start, or any rebuild that changed requirements.txt / pipecat).
+# (first start, or any rebuild that changed requirements.txt, requirements.lock or pipecat).
 seed_venv() {
   local image_stamp venv_stamp
   image_stamp=$(cat "$VENV_TEMPLATE/.build-stamp" 2>/dev/null || echo missing)
