@@ -75,7 +75,7 @@ def _try_parse_json(content: str) -> dict[str, Any] | list | None:
         if isinstance(result, (dict, list)):
             return result
         return None
-    except (json.JSONDecodeError, RecursionError):  # a model can nest thousands of "["
+    except (ValueError, RecursionError):  # a model can nest thousands of "[" or digits
         return None
 
 

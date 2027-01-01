@@ -253,6 +253,12 @@ class TestExtractJsonArray:
         assert result == ["a[b]c"]
 
 
+def test_a_number_with_more_digits_than_python_reads_comes_back_raw():
+    text = '{"a": ' + "9" * 5_000 + "}"
+
+    assert parse_llm_json(text) == {"raw": text}
+
+
 def test_text_nested_too_deep_comes_back_raw():
     text = "[" * 200_000
 
