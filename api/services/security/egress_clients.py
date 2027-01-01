@@ -17,7 +17,11 @@ import websockets
 import websockets.asyncio.client
 from aiohttp.abc import AbstractResolver, ResolveResult
 
-from api.services.security.response_limits import limited, limited_httpx2
+from api.services.security.response_limits import (
+    LIMITED_SESSION,
+    limited,
+    limited_httpx2,
+)
 
 
 def ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -200,17 +204,20 @@ class EgressTarget:
         return client.copy(http_client=self.httpx2_client(limits=limits))
 
     def aiohttp_session(self, **kwargs: Any) -> aiohttp.ClientSession:
-        """An aiohttp session to a checked endpoint (a PBX, a service provider) that follows no redirect. Guard off:
-        the caller's arguments plus that refusal. Pinned: also connects to the checked address (the name stays in
+        """An aiohttp session to a checked endpoint (a PBX, a service provider) that follows no redirect and limits what
+        the server may answer (see ``response_limits``). Guard off: the caller's arguments plus those two. Pinned: also connects to the checked address (the name stays in
         Host, SNI and the certificate check) and reads no env settings."""
         if self.address is None:
-            return aiohttp.ClientSession(middlewares=(_refuse_redirects,), **kwargs)
+            return aiohttp.ClientSession(
+                middlewares=(_refuse_redirects,), **LIMITED_SESSION, **kwargs
+            )
         return aiohttp.ClientSession(
             connector=aiohttp.TCPConnector(
                 resolver=_PinnedResolver(self.host, self.address)
             ),
             trust_env=False,
             middlewares=(_refuse_redirects,),
+            **LIMITED_SESSION,
             **kwargs,
         )
 

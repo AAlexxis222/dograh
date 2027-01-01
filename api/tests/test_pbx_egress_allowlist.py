@@ -21,6 +21,7 @@ from api.services.security.egress_guard import (
     PBX_ALLOWLIST_MALFORMED_REFUSAL as MALFORMED,
     EgressBlocked, EgressTarget, check_pbx_url, check_pbx_url_shape, guard_pbx_egress,
 )
+from api.services.security.response_limits import LIMITED_SESSION
 
 pytestmark = pytest.mark.usefixtures("no_operator_allowlist")  # each test sets the list it needs
 
@@ -322,7 +323,8 @@ def test_aiohttp_session_guard_off_is_the_caller_session_refusing_redirects(monk
     calls = []
     monkeypatch.setattr(aiohttp, "ClientSession", lambda **kw: calls.append(kw) or "session")
     assert EgressTarget().aiohttp_session(timeout=7) == "session"
-    assert calls == [{"timeout": 7, "middlewares": (_refuse_redirects,)}]  # no pinning, trust_env left to the caller
+    # no pinning, trust_env left to the caller
+    assert calls == [{"timeout": 7, "middlewares": (_refuse_redirects,), **LIMITED_SESSION}]
 
 
 @pytest.fixture

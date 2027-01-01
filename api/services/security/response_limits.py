@@ -17,6 +17,7 @@ from collections.abc import (
 from dataclasses import dataclass
 from typing import Any
 
+import aiohttp
 import httpx
 import httpx2
 
@@ -26,6 +27,7 @@ _MAX_BYTES = 2 * _MIB
 # decodes, and stacked ones, are refused; a name httpx does not know is no compression to it, nor here.
 _BOUNDED_CODINGS = {"gzip", "deflate"}
 _DECODED_CODINGS = _BOUNDED_CODINGS | {"br", "zstd"}
+_ACCEPT_ENCODING = "gzip, deflate"
 # A server can cut its body into chunks of one byte, and thousands of them arrive in one read of the socket. The rest
 # between turns has a length because a reader may run in a worker thread (the key check): with none, that thread keeps
 # taking the interpreter from the main loop.
@@ -48,15 +50,21 @@ class Httpx2BodyRefused(httpx2.RequestError):
     """``ResponseBodyRefused`` for a caller on httpx2 (the MCP SDK)."""
 
 
+class PayloadRefused(aiohttp.ClientPayloadError):
+    """``ResponseBodyRefused`` for a caller on aiohttp (a PBX). Not a ``ClientResponseError``, which the callers read
+    as a PBX that refused the request: it may have done what it was asked."""
+
+
 @contextlib.contextmanager
 def _raising(refused: type[Exception], not_decoded: type[Exception]) -> Iterator[None]:
-    """What the reader raises, as the errors of the library the caller uses."""
+    """What the reader raises, as the errors of the library the caller uses. Without its cause: a log that shows the
+    values of a traceback would show the body."""
     try:
         yield
     except _Refused as exc:
         raise refused(str(exc)) from None
     except zlib.error as exc:
-        raise not_decoded(str(exc)) from exc
+        raise not_decoded(str(exc)) from None
 
 
 def answered_status(exc: httpx.RequestError) -> int | None:
@@ -192,7 +200,7 @@ def _ask_for_bounded_codings(headers: MutableMapping[str, str]) -> None:
         *_BOUNDED_CODINGS,
         "identity",
     }:
-        headers["accept-encoding"] = "gzip, deflate"
+        headers["accept-encoding"] = _ACCEPT_ENCODING
 
 
 def limited(client: httpx.AsyncClient) -> httpx.AsyncClient:
@@ -339,3 +347,32 @@ def limited_httpx2(client: httpx2.AsyncClient) -> httpx2.AsyncClient:
     client.event_hooks["response"].append(hold)
     client.send = limited_send
     return client
+
+
+class LimitedClientResponse(aiohttp.ClientResponse):
+    """An aiohttp response whose body is held to the limits when ``read``, ``text`` or ``json`` reads it. The time is the
+    session's total timeout, which aiohttp already applies to the whole answer."""
+
+    async def read(self) -> bytes:
+        if self._body is None:
+            content_encoding = ",".join(self.headers.getall("content-encoding", ()))
+            try:
+                with _raising(PayloadRefused, aiohttp.ClientPayloadError):
+                    self._body = await _read_body(
+                        self.content.iter_any(), content_encoding
+                    )
+            except BaseException:
+                self.close()
+                raise
+        return await super().read()
+
+    def get_encoding(self) -> str:
+        return _text_encoding(self._body)
+
+
+# What an aiohttp session is built with to hold its answers to the limits: aiohttp must not expand a body itself.
+LIMITED_SESSION = {
+    "response_class": LimitedClientResponse,
+    "auto_decompress": False,
+    "headers": {"Accept-Encoding": _ACCEPT_ENCODING},
+}
