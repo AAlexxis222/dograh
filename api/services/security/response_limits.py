@@ -5,7 +5,9 @@ request goes to. ``api.services.security.egress_guard`` re-exports what a caller
 """
 
 import asyncio
+import contextlib
 import zlib
+from collections.abc import AsyncIterable, Iterator, MutableMapping
 from typing import Any
 
 import httpx
@@ -24,8 +26,23 @@ _REST_SECONDS = 0.001
 _MAX_CHUNKS = 20_000
 
 
+class _Refused(Exception):
+    """Why a body is refused, before it becomes an error of the library that reads it (see ``_raising``)."""
+
+
 class ResponseBodyRefused(httpx.RequestError):
     """The body is over the limit, or compressed in a way that cannot be held to it. The message holds none of it."""
+
+
+@contextlib.contextmanager
+def _raising(refused: type[Exception], not_decoded: type[Exception]) -> Iterator[None]:
+    """What the reader raises, as the errors of the library the caller uses."""
+    try:
+        yield
+    except _Refused as exc:
+        raise refused(str(exc)) from None
+    except zlib.error as exc:
+        raise not_decoded(str(exc)) from exc
 
 
 def answered_status(exc: httpx.RequestError) -> int | None:
@@ -35,8 +52,8 @@ def answered_status(exc: httpx.RequestError) -> int | None:
     return getattr(exc, "answered_status", None)
 
 
-def _too_large() -> ResponseBodyRefused:
-    return ResponseBodyRefused(
+def _too_large() -> _Refused:
+    return _Refused(
         f"the response body is too large: it is over the limit of {_MAX_BYTES // _MIB} MiB"
     )
 
@@ -65,45 +82,42 @@ class _Inflater:
             self._stream = zlib.decompressobj(
                 zlib.MAX_WBITS if wrapped else -zlib.MAX_WBITS
             )
-        try:
-            return self._stream.decompress(data, max_bytes)
-        except zlib.error as exc:
-            raise httpx.DecodingError(str(exc)) from exc
+        return self._stream.decompress(data, max_bytes)
 
 
-def _inflater(response: httpx.Response) -> _Inflater | None:
-    """What expands the body of ``response``, or None when it is not compressed."""
+def _inflater(content_encoding: str) -> _Inflater | None:
+    """What expands a body with that ``Content-Encoding``, or None when it is not compressed."""
     codings = [
         coding
-        for value in response.headers.get_list("content-encoding", split_commas=True)
+        for value in content_encoding.split(",")
         if (coding := value.strip().lower()) in _DECODED_CODINGS
     ]
     if len(codings) > 1 or not _BOUNDED_CODINGS.issuperset(codings):
-        raise ResponseBodyRefused(
+        raise _Refused(
             f"a response compressed with {', '.join(codings)} cannot be held to the limit of "
             f"{_MAX_BYTES // _MIB} MiB"
         )
     return _Inflater(codings[0]) if codings else None
 
 
-async def _read_body(response: httpx.Response) -> bytes:
-    """The expanded body of ``response``: at most ``_MAX_BYTES``, both as received and expanded.
+async def _read_body(chunks: AsyncIterable[bytes], content_encoding: str) -> bytes:
+    """The expanded body that arrives in ``chunks``: at most ``_MAX_BYTES``, both as received and expanded.
 
     The read ends where a compressed body ends, whatever follows it.
     """
     body = bytearray()
-    received = chunks = 0
+    received = count = 0
     inflater = None
-    async for chunk in response.stream:
-        chunks += 1
-        if chunks % _CHUNKS_PER_TURN == 0:
+    async for chunk in chunks:
+        count += 1
+        if count % _CHUNKS_PER_TURN == 0:
             await asyncio.sleep(_REST_SECONDS)
-        if chunks > _MAX_CHUNKS:
-            raise ResponseBodyRefused(
+        if count > _MAX_CHUNKS:
+            raise _Refused(
                 f"the response body comes in too many pieces: over the limit of {_MAX_CHUNKS} chunks"
             )
         if chunk and not received:
-            inflater = _inflater(response)
+            inflater = _inflater(content_encoding)
         received += len(chunk)
         if received > _MAX_BYTES:
             raise _too_large()
@@ -117,21 +131,33 @@ async def _read_body(response: httpx.Response) -> bytes:
     return bytes(body)
 
 
-async def _with_body(response: httpx.Response, body: bytes) -> httpx.Response:
-    """``response``, already read: its body is ``body``, which is not compressed.
+def _text_encoding(body: bytes) -> str:
+    """The encoding of the text in ``body``, never the charset the server declares: Python has codecs (punycode) that
+    take minutes on a body within the limit."""
+    try:
+        body.decode("utf-8")
+        return "utf-8"
+    except UnicodeDecodeError:
+        return "iso8859-1"
 
-    Its encoding is set here because httpx would take it from the charset the server declares, and Python has codecs
-    (punycode) that take minutes on a body within the limit.
-    """
+
+async def _with_body(response: httpx.Response, body: bytes) -> httpx.Response:
+    """``response``, already read: its body is ``body``, which is not compressed."""
     response.headers.pop("content-encoding", None)
     response.stream = httpx.ByteStream(body)
     await response.aread()
-    try:
-        body.decode("utf-8")
-        response.encoding = "utf-8"
-    except UnicodeDecodeError:
-        response.encoding = "iso8859-1"
+    response.encoding = _text_encoding(body)
     return response
+
+
+def _ask_for_bounded_codings(headers: MutableMapping[str, str]) -> None:
+    """Ask the server only for the compressions that are read, whatever the request named."""
+    accepted = headers.get("accept-encoding", "").split(",")
+    if not {coding.partition(";")[0].strip().lower() for coding in accepted} <= {
+        *_BOUNDED_CODINGS,
+        "identity",
+    }:
+        headers["accept-encoding"] = "gzip, deflate"
 
 
 def limited(client: httpx.AsyncClient) -> httpx.AsyncClient:
@@ -149,12 +175,7 @@ def limited(client: httpx.AsyncClient) -> httpx.AsyncClient:
     async def limited_send(
         request: httpx.Request, *, stream: bool = False, **kwargs: Any
     ) -> httpx.Response:
-        accepted = request.headers.get("accept-encoding", "").split(",")
-        if not {coding.partition(";")[0].strip().lower() for coding in accepted} <= {
-            *_BOUNDED_CODINGS,
-            "identity",
-        }:
-            request.headers["accept-encoding"] = "gzip, deflate"
+        _ask_for_bounded_codings(request.headers)
         seconds = request.extensions.get("timeout", {}).get("read")
         response = None
         try:
@@ -162,7 +183,11 @@ def limited(client: httpx.AsyncClient) -> httpx.AsyncClient:
                 async with asyncio.timeout(seconds):
                     response = await send(request, stream=True, **kwargs)
                     try:
-                        body = await _read_body(response)
+                        with _raising(ResponseBodyRefused, httpx.DecodingError):
+                            body = await _read_body(
+                                response.stream,
+                                response.headers.get("content-encoding", ""),
+                            )
                     finally:
                         await response.stream.aclose()
             except TimeoutError as exc:
