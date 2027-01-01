@@ -178,6 +178,15 @@ async def test_a_bomb_is_not_expanded_in_memory():
     assert peak < 10 * MIB
 
 
+async def test_only_the_compressions_that_are_read_are_asked_for(monkeypatch):
+    # What aiohttp asks for where Brotli is installed.
+    default = aiohttp.ClientRequest.DEFAULT_HEADERS
+    monkeypatch.setitem(default, "Accept-Encoding", "gzip, deflate, br")
+    async with serving(answer(CHANNEL, JSON)) as server:
+        await _status(server)
+    assert "\r\naccept-encoding: gzip, deflate\r\n" in server.requests[0]
+
+
 async def test_a_compression_without_a_bound_is_refused():
     body = zstandard.compress(CHANNEL)
     async with serving(answer(body, JSON, "Content-Encoding: zstd")) as server:
