@@ -280,7 +280,11 @@ class SpokenToolCallGuard:
             text = re.sub(r"^```(?:json)?\s*", "", text).removesuffix("```").strip()
         elif quoted:
             # `name`{args} keeps its arguments outside the quotes.
-            match = re.fullmatch(r"`+([^`]*)`*\s*(\{.*\})?", text, re.DOTALL)
+            # The white space belongs to the quoted part unless a backtick ends it, and the object
+            # ends the text: a pattern that tries the other splits takes quadratic time.
+            match = re.fullmatch(
+                r"`+([^`]*)(?:`+\s*)?(\{.*+(?<=\}))?", text, re.DOTALL
+            )
             text = match[1].strip() + (match[2] or "") if match else text.strip("` ")
         if text.startswith("{"):
             try:

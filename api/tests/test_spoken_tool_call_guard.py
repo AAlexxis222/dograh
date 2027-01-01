@@ -1,5 +1,7 @@
 """Spoken-tool recovery must be independent of provider chunk boundaries."""
 
+import time
+
 import json
 
 import pytest
@@ -476,3 +478,14 @@ def test_comparisons_do_not_buffer_or_discard_ordinary_speech():
     assert guard.feed(text) == text
     assert guard.finish() == ""
     assert not guard.calls
+
+
+def test_an_open_object_after_a_quoted_name_full_of_spaces_is_read_fast():
+    # Just under the pending limit, so the pattern that reads a quoted call gets all of it.
+    text = "`" + " " * 16_000 + "`{x"
+
+    started = time.perf_counter()
+    result = parse([text], spoken_output=False)
+
+    assert time.perf_counter() - started < 0.4
+    assert result == (text, [])
