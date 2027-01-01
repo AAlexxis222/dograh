@@ -4,12 +4,16 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from api.constants import DATABASE_URL
+from api.utils.postgres_json import json_serializer
 
 
 class BaseDBClient:
     def __init__(self):
         self.engine = create_async_engine(
-            DATABASE_URL, pool_pre_ping=True, hide_parameters=True
+            DATABASE_URL,
+            pool_pre_ping=True,
+            hide_parameters=True,
+            json_serializer=json_serializer,
         )
         self.async_session = async_sessionmaker(bind=self.engine)
 
