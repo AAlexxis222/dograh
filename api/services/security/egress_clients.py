@@ -176,32 +176,40 @@ class EgressTarget:
             )
         return limited(client)
 
-    def httpx2_client(
-        self, *, limits: httpx2.Limits | None = None, **kwargs: Any
+    def _pinned_httpx2(
+        self, limits: httpx2.Limits | None = None, **kwargs: Any
     ) -> httpx2.AsyncClient:
-        """An httpx2 client for the MCP SDK and the OpenAI SDK. Guard off: follow_redirects=True, the client
-        Pipecat's MCPClient built (the SDK follows same-origin redirects itself and does not consult it); ``limits``
-        is for the pinned client only. Pinned: ``limits`` goes to the transport, since a client given a transport
+        """An httpx2 client on the checked address. ``limits`` goes to the transport, since a client given a transport
         ignores its own ``limits``."""
+        return httpx2.AsyncClient(
+            follow_redirects=False,
+            trust_env=False,
+            transport=_PinnedHttpx2Transport(self.host, self.address, limits),
+            **kwargs,
+        )
+
+    def httpx2_client(self, **kwargs: Any) -> httpx2.AsyncClient:
+        """An httpx2 client for the MCP SDK that limits what the server may answer, except a stream of events (see
+        ``response_limits``). Guard off: follow_redirects=True, the client Pipecat's MCPClient built (the SDK follows
+        same-origin redirects itself and does not consult it)."""
         if self.address is None:
             client = httpx2.AsyncClient(follow_redirects=True, **kwargs)
         else:
-            client = httpx2.AsyncClient(
-                follow_redirects=False,
-                trust_env=False,
-                transport=_PinnedHttpx2Transport(self.host, self.address, limits),
-                **kwargs,
-            )
-        return limited_httpx2(client)
+            client = self._pinned_httpx2(**kwargs)
+        return limited_httpx2(client, only_events=True)
 
     def pin_openai_sdk(
         self, client: Any, *, limits: httpx2.Limits | None = None
     ) -> Any:
-        """An OpenAI SDK client on the checked address: guard off, the same client; pinned, a copy on the pinned
-        httpx2 client (``limits`` as in :meth:`httpx2_client`)."""
+        """An OpenAI SDK client on the checked address that limits what the server may answer, except what the SDK
+        streams (see ``response_limits``). Guard off: the same client, on its own httpx2 client. Pinned: a copy on a
+        pinned one, with ``limits`` on its connections."""
         if self.address is None:
+            limited_httpx2(client._client, only_events=False)
             return client
-        return client.copy(http_client=self.httpx2_client(limits=limits))
+        return client.copy(
+            http_client=limited_httpx2(self._pinned_httpx2(limits), only_events=False)
+        )
 
     def aiohttp_session(self, **kwargs: Any) -> aiohttp.ClientSession:
         """An aiohttp session to a checked endpoint (a PBX, a service provider) that follows no redirect and limits what

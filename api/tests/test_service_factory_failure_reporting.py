@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -29,7 +29,7 @@ def test_service_factory_classifies_constructor_failure_and_reraises(monkeypatch
 
 
 def test_service_factory_tags_success_with_authoritative_ownership():
-    service = SimpleNamespace()
+    service = SimpleNamespace(_client=MagicMock())
     with patch(
         "api.services.pipecat.openai_llm.OpenAILLMService",
         return_value=service,

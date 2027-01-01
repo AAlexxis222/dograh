@@ -47,7 +47,7 @@ class ResponseBodyRefused(httpx.RequestError):
 
 
 class Httpx2BodyRefused(httpx2.RequestError):
-    """``ResponseBodyRefused`` for a caller on httpx2 (the MCP SDK)."""
+    """``ResponseBodyRefused`` for a caller on httpx2 (the MCP SDK, the OpenAI SDK)."""
 
 
 class PayloadRefused(aiohttp.ClientPayloadError):
@@ -308,9 +308,15 @@ def _is_event_stream(response: httpx2.Response) -> bool:
     return content_type.strip().lower() == "text/event-stream"
 
 
-def limited_httpx2(client: httpx2.AsyncClient) -> httpx2.AsyncClient:
-    """``client``, holding every response to the limits of :func:`limited`, except a stream of events: the MCP SDK asks
-    for every answer as a stream, so its content type decides which one is.
+def limited_httpx2(
+    client: httpx2.AsyncClient, *, only_events: bool
+) -> httpx2.AsyncClient:
+    """``client``, holding every response to the limits of :func:`limited`, except the streams, which come as they
+    arrive. Once per client.
+
+    Only a successful answer the caller asked to stream can be one. With ``only_events`` its content type decides: the
+    MCP SDK asks for every answer as a stream. Without, it is one: the OpenAI SDK asks only for what it hands on piece
+    by piece (a chat, speech), and a server must not choose by naming a type.
 
     The hook sees every response, the redirects the client follows included. ``send`` is replaced as in
     :func:`limited`, because no hook can end a wait for the headers.
@@ -323,7 +329,7 @@ def limited_httpx2(client: httpx2.AsyncClient) -> httpx2.AsyncClient:
             response,
             is_stream=asked.stream
             and response.is_success
-            and _is_event_stream(response),
+            and (not only_events or _is_event_stream(response)),
             deadline=asked.deadline,
         )
 
