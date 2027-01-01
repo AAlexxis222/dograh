@@ -153,10 +153,14 @@ DECLARED_DELTAS: dict[str, set[str]] = {
     "stt.openai/segments-language": {"kwargs.settings.language"},
     # gpt-5-chat is not a reasoning model: temperature, no extras (upstream sends
     # it reasoning effort and verbosity).
+    # Chat completions on OpenAI's own host are sent with store false.
+    "llm.openai/gpt-4.1": {"kwargs.settings.extra.store"},
+    "llm.openai/gpt-5": {"kwargs.settings.extra.store"},
     "llm.openai/gpt-5-chat": {
         "kwargs.settings.temperature",
         "kwargs.settings.extra.reasoning_effort",
         "kwargs.settings.extra.verbosity",
+        "kwargs.settings.extra.store",
     },
     # #10: Camb built through settings= instead of the deprecated kwargs; the
     # effective values are pinned by test_tts_long_tail.py's Camb control.

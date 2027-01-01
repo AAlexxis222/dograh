@@ -19,8 +19,13 @@ from api.db import models as m
 from api.db.model_connection_client import ModelCatalogConflict, ModelCatalogNotFound
 from api.enums import UserConfigurationKey
 from api.services.security import credential_box
+from api.services.security.credential_documents import (
+    seal_document,
+    unseal_document,
+)
 from api.services.security.secret_surfaces import SURFACES
 from api.tests._at_rest_seed import CANARY, DOCUMENTS, TOKEN, build_row, new_context
+from api.utils.postgres_json import json_serializer
 
 KEY = base64.b64encode(os.urandom(32)).decode()
 
@@ -769,6 +774,40 @@ def test_seal_refuses_a_keyed_store_without_its_row_key(master_key):
     ):
         with pytest.raises(ValueError, match="code=credential_seal_row_key_missing"):
             seal(column, 1, {"api_key": CANARY})
+
+
+def _headers(name):
+    return {"config": {"headers": {name: CANARY}}}
+
+
+def test_a_header_name_with_a_nul_is_sealed_under_the_name_it_is_stored_with(
+    master_key,
+):
+    place = ("tools", 1, "definition")
+    stored = json.loads(json_serializer(seal_document(*place, _headers("X-\x00Key"))))
+    assert CANARY not in json.dumps(stored)
+    assert unseal_document(*place, stored) == _headers("X-\ufffdKey")
+
+
+def test_a_token_under_a_key_with_a_nul_does_not_make_the_graph_unreadable(master_key):
+    token = credential_box.encrypt(b'"x"', b"another row")
+    graph = {"nodes": [{"id": "n", "data": {"qa_api_key\x00": token}}]}
+    place = ("workflow_definitions", 1, "workflow_json")
+    stored = json.loads(json_serializer(seal_document(*place, graph)))
+    assert unseal_document(*place, stored) == stored
+
+
+def test_a_double_encoded_document_with_a_nul_in_a_key_seals_and_opens(master_key):
+    place = ("tools", 1, "definition")
+    document = json.dumps(_headers("X-\x00Key"))
+    stored = json.loads(json_serializer(seal_document(*place, document)))
+    assert CANARY not in stored
+    assert unseal_document(*place, stored) == document
+
+
+def test_sealing_a_document_without_secrets_returns_the_same_object(master_key):
+    document = {"config": {"url": "https://example.com/é"}}
+    assert seal_document("tools", 1, "definition", document) is document
 
 
 @pytest.mark.asyncio

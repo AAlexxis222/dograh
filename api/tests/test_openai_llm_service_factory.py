@@ -28,6 +28,7 @@ def test_first_gpt5_releases_send_minimal_effort(model):
     assert _settings(model).extra == {
         "reasoning_effort": "minimal",
         "verbosity": "low",
+        "store": False,
     }
 
 
@@ -45,6 +46,7 @@ def test_later_gpt5_releases_send_none_effort(model):
     assert _settings(model).extra == {
         "reasoning_effort": "none",
         "verbosity": "low",
+        "store": False,
     }
 
 

@@ -1,4 +1,3 @@
-import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional
@@ -20,6 +19,7 @@ from api.enums import WorkflowRunState
 from api.schemas.campaign import TrafficSplitRequest
 from api.schemas.workflow import WorkflowRunResponseSchema
 from api.services.workflow.run_usage_response import format_public_cost_info
+from api.utils.postgres_json import json_serializer
 from api.utils.recording_artifacts import get_recording_storage_key
 
 
@@ -114,9 +114,10 @@ class CampaignClient(BaseDBClient):
             WorkflowRunModel.created_at,
         )
         stale = and_(
-            WorkflowRunModel.gathered_context["call_initiation_uncertain"]
-            .as_boolean()
-            .is_(True),
+            # As text: a workflow variable may have this name and any value, and a
+            # failed cast would stop the scan for every organization.
+            WorkflowRunModel.gathered_context["call_initiation_uncertain"].as_string()
+            == "true",
             WorkflowRunModel.state == WorkflowRunState.INITIALIZED.value,
             WorkflowRunModel.is_completed.is_not(True),
             uncertain_at <= stale_before,
@@ -1111,7 +1112,9 @@ class CampaignClient(BaseDBClient):
                     "WHERE id = :campaign_id"
                 ),
                 {
-                    "entry": json.dumps([entry]),
+                    # Hand-serialized, so the engine's serializer does not see
+                    # it; jsonb rejects a NUL in a message or its details.
+                    "entry": json_serializer([entry]),
                     "now": datetime.now(UTC),
                     "campaign_id": campaign_id,
                 },

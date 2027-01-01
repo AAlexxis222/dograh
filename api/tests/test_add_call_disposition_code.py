@@ -6,11 +6,13 @@ When SQLAlchemy compares old vs new on commit, it sees them as equal
 because the old value was already mutated — so the change is silently dropped.
 """
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from api.db.workflow_client import WorkflowClient
+from api.utils.postgres_json import json_serializer
 
 
 def _make_workflow_stub(initial_disposition_codes):
@@ -80,3 +82,21 @@ async def test_disposition_code_new_value_is_not_same_reference(client):
         "This means SQLAlchemy won't detect the change because the old value "
         "was mutated in-place via list.append()."
     )
+
+
+async def test_a_code_with_a_nul_is_added_once(client):
+    workflow = MagicMock(call_disposition_codes=None)
+    session = AsyncMock()
+    session.execute.return_value = MagicMock()
+    session.execute.return_value.scalars.return_value.first.return_value = workflow
+    client.async_session.return_value.__aenter__.return_value = session
+
+    for _ in range(2):
+        await client.add_call_disposition_code(1, "no\x00interest")
+        workflow.call_disposition_codes = json.loads(
+            json_serializer(workflow.call_disposition_codes)
+        )
+
+    assert workflow.call_disposition_codes == {
+        "disposition_codes": ["no\ufffdinterest"]
+    }

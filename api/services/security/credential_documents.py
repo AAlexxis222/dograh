@@ -26,6 +26,7 @@ from api.services.configuration.credential_refs import is_credential_marker
 from api.services.security import credential_box
 from api.services.security.secret_surfaces import SURFACES, SecretSurface
 from api.services.security.secret_walk import iter_leaves, value_at
+from api.utils.postgres_json import readable_json
 
 _EMPTY: tuple[Any, ...] = (None, "", [], {})
 # A document is walked as ``{_ROOT: document}``, so a whole-column surface (``json_path=()``) is a leaf like any other.
@@ -115,7 +116,8 @@ def _open(token: str, aad: bytes) -> Any:
 def seal_document(
     table: str, pk: int, column: str, document: Any, row_key: str | None = None
 ) -> Any:
-    """What to store in ``table.column`` of row ``pk`` for ``document``; the same object when nothing is encrypted.
+    """What to store in ``table.column`` of row ``pk`` for ``document``; the same object when nothing is encrypted
+    or replaced (``readable_json``).
     A keyed store encrypts by row key, so leaving it out is a programming error."""
     if row_key is None and secret_row_keys(table):
         raise ValueError(
@@ -127,6 +129,8 @@ def seal_document(
     )
     if not surfaces or not credential_box.key_configured():
         return document
+    # Before any path is bound to a token: a key replaced later would not open it.
+    document = readable_json(document)
 
     def step(path, value):
         if value in _EMPTY or is_credential_marker(value):

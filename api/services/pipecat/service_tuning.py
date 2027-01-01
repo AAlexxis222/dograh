@@ -130,6 +130,45 @@ def tuning_for_another_model(document: dict | None) -> dict[str, Any] | None:
     return {**document, "llm": llm}
 
 
+def asks_for_responses(document: dict | None) -> bool:
+    return tuning_for(document, "llm", "openai").options.get("api") == "responses"
+
+
+def with_responses_api(kept: dict[str, Any] | None) -> dict[str, Any]:
+    """What ``tuning_for_another_model`` left, sent over OpenAI's Responses API."""
+    kept = kept or {"llm": {}}
+    openai = {"options": {"api": "responses"}}
+    return {**kept, "llm": {**kept["llm"], "openai": openai}}
+
+
+def warn_tuning_refused(
+    who: str,
+    provider: str,
+    model: str,
+    tuning: dict,
+    kept: dict,
+    refusal: dict | str,
+) -> None:
+    """One run-log line for an LLM built with ``kept`` and not with its ``tuning``.
+
+    It names the setting first refused and those left out, never their values.
+    """
+    refused = refusal["where"] if isinstance(refusal, dict) else refusal
+    before, after = (tuning_for(doc, "llm", provider) for doc in (tuning, kept))
+    left_out = [
+        f"{section}.{name}"
+        for section in ("settings", "options")
+        for name in sorted(getattr(before, section).keys() - getattr(after, section))
+    ]
+    api = after.options.get("api")
+    moved = api and api != before.options.get("api")
+    logger.warning(
+        f"service_tuning: the {who} LLM {provider}/{model} refuses the tuning "
+        f"({refused}); left out: {', '.join(left_out) or 'nothing'}"
+        + ("; sent over the Responses API" if moved else "")
+    )
+
+
 def tuning_for_final_extraction(document: dict | None) -> dict[str, Any] | None:
     """The part of a visit's document the final extraction builds its LLM with.
 
