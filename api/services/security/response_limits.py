@@ -263,6 +263,8 @@ class _HeldStream(httpx2.AsyncByteStream):
         self._received = response.stream
         # Out of the headers, or the response would expand the body again.
         self._content_encoding = response.headers.pop("content-encoding", "")
+        self._response = response
+        response.encoding = "utf-8"  # never the charset the server declares
         self._is_stream = is_stream
         self._deadline = deadline
 
@@ -278,9 +280,11 @@ class _HeldStream(httpx2.AsyncByteStream):
     async def _body(self, chunks: AsyncIterable[bytes]) -> bytes:
         try:
             async with asyncio.timeout_at(self._deadline):
-                return await _read_body(chunks, self._content_encoding)
+                body = await _read_body(chunks, self._content_encoding)
         except TimeoutError as exc:
             raise httpx2.TimeoutException("no complete answer in time") from exc
+        self._response.encoding = _text_encoding(body)
+        return body
 
     @property
     def elapsed(self) -> Any:

@@ -2,6 +2,7 @@
 
 The server is a raw one on loopback, and the client is the one ``McpToolSession`` opens."""
 
+import asyncio
 import gzip
 import json
 import time
@@ -37,7 +38,6 @@ RESULTS = {
         "serverInfo": {"name": "probe", "version": "1"},
     },
     "tools/list": {"tools": [TOOL]},
-    "tools/call": {"content": [{"type": "text", "text": "avión"}]},
 }
 
 
@@ -61,19 +61,20 @@ def warnings_logged():
     logger.remove(sink)
 
 
-def _message(request):
-    return json.dumps(
-        {"jsonrpc": "2.0", "id": request["id"], "result": RESULTS[request["method"]]},
-        ensure_ascii=False,
-    ).encode()
+def _message(request, text="avión"):
+    called = {"content": [{"type": "text", "text": text}]}
+    result = RESULTS.get(request["method"], called)
+    reply = {"jsonrpc": "2.0", "id": request["id"], "result": result}
+    return json.dumps(reply, ensure_ascii=False).encode()
 
 
-def _in_json(request):
-    return answer(_message(request), JSON)
+def _in_json(request, charset="utf-8", **message):
+    return answer(_message(request, **message), f"{JSON}; charset={charset}")
 
 
-def _in_events(request):
-    return until_close(b"event: message\ndata: " + _message(request) + b"\n\n", SSE)
+def _in_events(request, charset="utf-8", **message):
+    event = b"event: message\ndata: " + _message(request, **message) + b"\n\n"
+    return until_close(event, f"{SSE}; charset={charset}")
 
 
 @asynccontextmanager
@@ -200,6 +201,25 @@ async def test_a_dripping_json_answer_ends_in_time(target, drips):
         session = await _start(server, timeout=0.5)
     assert session.available is False
     assert time.monotonic() - started < 1.5
+
+
+@pytest.mark.parametrize("normal", [_in_json, _in_events], ids=["json", "events"])
+async def test_the_declared_charset_is_not_used(target, normal):
+    text = "avión " + "b" * 400_000
+
+    def punycode(request):
+        return normal(request, charset="punycode", text=text)
+
+    async with _mcp(normal, tools_call=punycode) as server:
+        session = _session(server)
+        await session.start_managed()
+        async with LoopWatch() as loop:
+            [result] = await asyncio.gather(
+                session.call("mcp__probe__echo", {}), return_exceptions=True
+            )
+        await session.close_managed()
+    assert loop.longest < 0.4
+    assert result == text
 
 
 async def test_a_stream_of_events_outlives_the_time_of_a_body(target):
