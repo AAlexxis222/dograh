@@ -74,6 +74,18 @@ def test_an_install_without_the_lock_is_found(command):
     assert len(_without_lock(_project_installs(command))) == 1
 
 
+def test_every_install_takes_the_same_pipecat_extras():
+    extras = {}
+    for name in INSTALL_SITES:
+        found = re.search(r"pipecat\[([^\]]+)\]", (ROOT / name).read_text("utf-8"))
+        extras[name] = set(found[1].split(",")) if found else set()
+    api = extras["api/Dockerfile"]
+
+    assert api, "api/Dockerfile no longer installs Pipecat extras"
+    different = {name: sorted(e ^ api) for name, e in extras.items() if e != api}
+    assert different == {}, "These installs differ from api/Dockerfile in these extras"
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="the lock is taken on Linux")
 def test_installed_packages_are_the_locked_ones():
     locked = dict(line.split("==") for line in LOCK.read_text().splitlines())
