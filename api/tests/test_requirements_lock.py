@@ -122,6 +122,23 @@ def test_every_install_takes_the_same_pipecat_extras():
     assert different == {}, "These installs differ from api/Dockerfile in these extras"
 
 
+def test_the_pipecat_pin_names_the_release_of_the_submodule():
+    changelog = ROOT / "pipecat" / "CHANGELOG.md"
+    if not changelog.is_file():
+        pytest.skip("the pipecat submodule is not checked out")
+    requirements = (ROOT / "api" / "requirements.txt").read_text("utf-8")
+    pin = re.search(r"^pipecat-ai==(\S+)", requirements, re.MULTILINE)
+    # Newest first, one "## [x.y.z] - date" heading per release.
+    release = re.search(
+        r"^## \[(\d[^\]]*)\]", changelog.read_text("utf-8"), re.MULTILINE
+    )
+
+    assert pin[1] == release[1], (
+        "Move the pipecat-ai pin of api/requirements.txt to the release of the submodule and take the lock "
+        "again: docs/contribution/reference.mdx"
+    )
+
+
 def _is_editable(dist: Distribution) -> bool:
     direct_url = json.loads(dist.read_text("direct_url.json") or "{}")
     return direct_url.get("dir_info", {}).get("editable", False)

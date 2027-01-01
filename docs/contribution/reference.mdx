@@ -138,7 +138,7 @@ When you change a requirement or the `pipecat/` submodule, take the lock again:
 uv pip freeze --exclude-editable | grep -vE '^(noveum-trace|pip)[ =]' > api/requirements.lock
 ```
 
-`pipecat-ai` stays out because the submodule fixes it, and `noveum-trace` because `api/requirements.txt` pins it by hash. The `pipecat-ai` line of `api/requirements.txt` names the release of the submodule: move both together.
+`pipecat-ai` stays out because the submodule fixes it, and `noveum-trace` because `api/requirements.txt` pins it by hash. The `pipecat-ai` line of `api/requirements.txt` names the release of the submodule: move both together. Installing `api/requirements.txt` on its own replaces the editable Pipecat with that release from PyPI, so install with the script.
 
 ## Dev Container CLI
 
