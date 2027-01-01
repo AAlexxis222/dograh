@@ -21,6 +21,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from websockets.datastructures import Headers
 
 from api.services.pipecat.audio_config import AudioConfig
+from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
 
 
 def user_config_stt(
@@ -173,8 +174,33 @@ def responses_payload(service) -> dict[str, Any]:
     )
 
 
+def llm_payload(service) -> dict[str, Any]:
+    """What an OpenAI-shaped LLM sends, over whichever of the two APIs it was built for."""
+    over_responses = isinstance(service, DograhOpenAIResponsesLLMService)
+    return responses_payload(service) if over_responses else chat_payload(service)
+
+
 def responses_tuning(**options):
     return {"llm": {"openai": {"options": {"api": "responses", **options}}}}
+
+
+async def chat_requests(service) -> list[dict[str, Any]]:
+    """What a chat/completions LLM sends for a streamed turn and for a one-shot answer."""
+    sent: list[dict] = []
+    message = SimpleNamespace(content="ok")
+
+    async def create(**params):
+        sent.append(params)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+
+    service._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    context = LLMContext(messages=[{"role": "user", "content": "hola"}])
+    await service.get_chat_completions(context)
+    await service.run_inference(context)
+    assert [request["stream"] for request in sent] == [True, False]
+    return sent
 
 
 def _fake_transport(service, events=()):
@@ -202,10 +228,10 @@ def _fake_transport(service, events=()):
     return sent
 
 
-async def one_responses_turn(service, events=()):
+async def one_responses_turn(service, events=(), history=()):
     sent = _fake_transport(service, events)
     await service._process_context(
-        LLMContext(messages=[{"role": "user", "content": "hola"}])
+        LLMContext(messages=[*history, {"role": "user", "content": "hola"}])
     )
     return sent[0]
 

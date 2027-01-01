@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from loguru import logger
 
 from api import constants
 from api.services.security.egress_guard import reset_service_resolutions
@@ -745,6 +746,15 @@ async def fake_redis_clock(redis_client):
     await clock.advance(0)
     yield clock
     await redis_client.delete(clock.key)
+
+
+@pytest.fixture
+def warnings():
+    """The messages logged at WARNING or above during the test."""
+    records = []
+    sink = logger.add(lambda m: records.append(m.record["message"]), level="WARNING")
+    yield records
+    logger.remove(sink)
 
 
 # --- egress URL guard (test_tool_url_guard.py, test_service_url_guard.py opt in) ---

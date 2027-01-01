@@ -22,7 +22,12 @@ from api.services.pipecat.termination_funnel_processor import TerminationFunnelP
 from api.services.security.egress_guard import ServiceHostUnresolved
 from api.services.workflow import answer_classification_service
 from api.services.workflow.pipecat_engine import PipecatEngine
-from api.tests.service_tuning._transport import chat_payload
+from api.tests.service_tuning._transport import (
+    chat_payload,
+    chat_requests,
+    llm_payload,
+    responses_tuning,
+)
 
 
 @pytest.mark.parametrize(
@@ -357,6 +362,8 @@ async def test_saved_detector_settings_build_a_private_classifier_with_saved_ins
                 api_key="test-key",
                 usage_context="voicemail_detection",
                 tuning=None,
+                role="voicemail",
+                drop_refused_tuning_for="voicemail",
             )
             workflow_factory.assert_not_called()
         # A completed ambiguous machine turn reaches the private inference path.
@@ -633,7 +640,7 @@ def _classifier_request(workflow, detector, llm_tuning, scope):
         )
     except HTTPException as refusal:
         return refusal.detail
-    return chat_payload(llm)
+    return llm_payload(llm)
 
 
 @pytest.mark.parametrize(
@@ -665,6 +672,33 @@ def test_a_detector_model_of_its_own_runs_whatever_the_conversation_is_tuned_wit
     # The provider's preferences are all that the flag adds to the request.
     routing = {"extra_body": _ZDR} if provider == "openrouter" else {}
     assert request({"voicemail": True}) == {**request({}), **routing}
+
+
+async def test_openai_does_not_store_what_a_detector_model_of_its_own_hears():
+    llm = run_pipeline._create_classifier_llm(
+        {
+            "use_workflow_llm": False,
+            "provider": "openai",
+            "model": "gpt-4.1-mini",
+            "api_key": secrets.token_hex(8),
+        },
+        user_config=_openai_configuration(),
+        correlation_id=None,
+        tuning={**responses_tuning(), "scope": {"voicemail": True}},
+    )
+    for request in await chat_requests(llm):
+        assert request.get("store") is False
+
+
+def test_a_detector_that_sends_no_tools_keeps_its_providers_section(warnings):
+    sent = _classifier_request(
+        None,
+        {"provider": "openai", "model": "gpt-6-luna"},
+        {"openai": {"settings": {"seed": 7}}},
+        {"voicemail": True},
+    )
+    assert sent["seed"] == 7
+    assert warnings == []
 
 
 @pytest.mark.parametrize(
@@ -704,6 +738,47 @@ def test_a_detector_on_another_provider_takes_its_own_section_and_not_the_common
     sent = request({**common, **own})
     assert sent == request(own)
     assert (sent["seed"], sent["verbosity"]) == (7, "low")
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    [{"provider": "groq", "model": "llama-3.3-70b-versatile"}, None],
+    ids=["another_provider", "no_workflow_llm"],
+)
+@pytest.mark.parametrize(
+    "section, refused, left_out, kept",
+    [
+        (
+            {"settings": {"temperature": 0.4, "seed": 7}},
+            "temperature is not accepted",
+            "settings.seed, settings.temperature",
+            {},
+        ),
+        (
+            {"options": {"api": "responses", "reasoning": {"effort": "xhigh"}}},
+            "llm.openai.options.reasoning.effort",
+            "options.reasoning",
+            {"options": {"api": "responses"}},
+        ),
+    ],
+    ids=["temperature", "api"],
+)
+def test_a_detector_that_refuses_its_providers_section_is_built_without_it(
+    workflow, section, refused, left_out, kept, warnings
+):
+    def request(llm_tuning):
+        return _classifier_request(
+            workflow,
+            {"provider": "openai", "model": "gpt-5-mini"},
+            llm_tuning,
+            {"voicemail": True},
+        )
+
+    assert request({"openai": section}) == request({"openai": kept})
+    (warning,) = warnings
+    assert "voicemail LLM openai/gpt-5-mini" in warning
+    assert refused in warning
+    assert warning.endswith(f"left out: {left_out}")
 
 
 @pytest.mark.parametrize("role", ["conversation", "extraction", "inference"])
