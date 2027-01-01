@@ -20,19 +20,31 @@ INSTALL_SITES = {
     "scripts/setup_requirements.ps1",
     "scripts/setup_pipecat.sh",
 }
+SCANNED_FOLDERS = (".devcontainer", "scripts", ".github/workflows")
+# Gitignored: each developer installs their own tools here (see .devcontainer/scripts/post-create.sh).
+PERSONAL_HOOK = ".devcontainer/install.local.sh"
 
 
-def _project_installs(text: str) -> list[str]:
-    """The pip commands that install the API requirements or Pipecat with their dependencies."""
+def _project_installs(text: str, install_site: bool) -> list[str]:
+    """The pip commands of a file that have to pass the lock.
+
+    In an install site all of them do, except installing uv. Elsewhere only those of a requirements file or of
+    Pipecat, because other scripts and workflows install tools of their own.
+    """
     code = "\n".join(
         line for line in text.splitlines() if not line.lstrip().startswith("#")
     )
     commands = re.split(r"&&|;|\n", code.replace("\\\n", " "))
+    wanted = r"\bpip3? +install\b"
+    if not install_site:
+        wanted += r".*(?:req(?!uests)|pipecat)"
+    uv_itself = r"\binstall(?: +-\S+)* +uv(?:[=<>~!]\S*)?$"
     return [
-        command.strip()
-        for command in commands
-        if re.search(r"\bpip install\b.*(?:req|pipecat)", command, re.IGNORECASE)
+        command
+        for command in map(str.strip, commands)
+        if re.search(wanted, command, re.IGNORECASE)
         and "--no-deps" not in command
+        and not re.search(uv_itself, command)
     ]
 
 
@@ -42,17 +54,23 @@ def _without_lock(commands: list[str]) -> list[str]:
 
 def test_every_install_passes_the_lock():
     files = [ROOT / "api" / "Dockerfile"]
-    for folder in (ROOT / ".devcontainer", ROOT / "scripts"):
+    for folder in SCANNED_FOLDERS:
         files += [
             path
-            for path in folder.rglob("*")
+            for path in (ROOT / folder).rglob("*")
             if path.is_file() and "__pycache__" not in path.parts
         ]
-    installs = {
-        path.relative_to(ROOT).as_posix(): commands
-        for path in files
-        if (commands := _project_installs(path.read_text(encoding="utf-8")))
-    }
+    installs = {}
+    for path in files:
+        name = path.relative_to(ROOT).as_posix()
+        if name == PERSONAL_HOOK:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue  # a binary file, such as macOS's .DS_Store, is no script
+        if commands := _project_installs(text, name in INSTALL_SITES):
+            installs[name] = commands
 
     assert INSTALL_SITES <= installs.keys()
     unlocked = {
@@ -62,16 +80,33 @@ def test_every_install_passes_the_lock():
 
 
 @pytest.mark.parametrize(
-    "command",
+    "command, install_site",
     [
-        "uv pip install -r api/requirements.txt",
-        "RUN --mount=type=cache,target=/c \\\n    uv pip install '/tmp/pipecat[openai]'",
-        "uv pip install -c /tmp/req.lock -r /tmp/req.txt && uv pip install --group /tmp/pipecat/pyproject.toml:dev",
-        "uv pip install @PipecatInstallArgs",
+        ("uv pip install -r api/requirements.txt", False),
+        (
+            "RUN --mount=type=cache,target=/c \\\n    uv pip install '/tmp/pipecat[openai]'",
+            False,
+        ),
+        (
+            "uv pip install -c /tmp/req.lock -r /tmp/req.txt && uv pip install --group /tmp/pipecat/pyproject.toml:dev",
+            False,
+        ),
+        ("uv pip install @PipecatInstallArgs", False),
+        ("pip3 install -r api/requirements.txt", False),
+        ("python -m pip install -r api/requirements.txt", False),
+        ("uv pip install opencv-python-headless", True),
     ],
 )
-def test_an_install_without_the_lock_is_found(command):
-    assert len(_without_lock(_project_installs(command))) == 1
+def test_an_install_without_the_lock_is_found(command, install_site):
+    assert len(_without_lock(_project_installs(command, install_site))) == 1
+
+
+@pytest.mark.parametrize(
+    "command, install_site",
+    [("pip install --upgrade uv", True), ("pip install requests", False)],
+)
+def test_an_install_of_something_else_is_left_alone(command, install_site):
+    assert _project_installs(command, install_site) == []
 
 
 def test_every_install_takes_the_same_pipecat_extras():
