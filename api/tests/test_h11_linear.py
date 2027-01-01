@@ -2,14 +2,20 @@
 
 import importlib
 import itertools
+import json
 import random
 import re
+import subprocess
+import sys
+from pathlib import Path
 
 import h11
 import pytest
 from h11 import _abnf, _readers
 
 from api.utils import h11_linear
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Space, tab, a letter (also a hex digit, so it can be a chunk size), the two
 # delimiters, CR, LF, NUL and a byte over 0x7f.
@@ -46,6 +52,36 @@ def test_accepts_and_rejects_the_same_as_h11(name):
             assert actual is not None and actual.groups() == expected.groups(), line
             accepted += 1
     assert accepted > 1_000
+
+
+def _fresh_python(*arguments: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, *arguments],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+def test_importing_the_application_installs_the_patterns():
+    """In a process of its own: this file imports h11_linear itself, a server process does not."""
+    done = _fresh_python(
+        "-c",
+        "import api\n"
+        "from h11 import _abnf, _readers\n"
+        "print(_readers.header_field_re.pattern != _abnf.header_field.encode('ascii'),\n"
+        "      _readers.chunk_header_re.pattern != _abnf.chunk_header.encode('ascii'))",
+    )
+    assert done.stdout.split() == ["True", "True"], done.stderr
+
+
+def test_the_durations_are_rendered_without_h11():
+    """An operator renders them with the host's own Python, which has none of the packages of the application."""
+    done = _fresh_python("-E", "-S", "-m", "scripts.xpand.render_durations")
+    assert done.returncode == 0, done.stderr
+    assert "CELL_STOP_GRACE_S" in json.loads(done.stdout)["env"]
 
 
 def test_h11_is_the_version_these_patterns_replace():

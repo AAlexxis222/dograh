@@ -18,8 +18,8 @@ from api.tests.support.loguru_state import loguru_configuration_restored
 _MAX_STALL_SECONDS = 0.4
 _SPACES = b" " * 60_000
 _HEAD = b"HTTP/1.1 200 OK\r\nConnection: close\r\n"
-# One JSON key of 40 KB that a log line repeats: a scheme with no "://" after it.
-_LONG_KEY = "a." * 20_000 + "@"
+# One JSON key of 2,000,000 characters that a log line repeats: a scheme with no "://" after it.
+_LONG_KEY = "a." * 1_000_000 + "@"
 
 
 @pytest.fixture(autouse=True)
@@ -83,7 +83,7 @@ async def test_a_malformed_answer_does_not_hold_the_event_loop(answer):
 
 @pytest.mark.usefixtures("_production_patcher")
 @pytest.mark.parametrize("caller", ["pre-call", "transfer"])
-async def test_logging_a_small_answer_does_not_hold_the_event_loop(caller):
+async def test_logging_a_long_key_name_does_not_hold_the_event_loop(caller):
     body = json.dumps(
         {"initial_context": {_LONG_KEY: "x"}}
         if caller == "pre-call"

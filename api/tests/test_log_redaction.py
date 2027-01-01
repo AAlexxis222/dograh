@@ -161,9 +161,9 @@ def test_masks_credentials_in_any_shape(text, leaked):
     assert out.split()[0] == text.split()[0]  # surrounding text survives
 
 
-def test_masks_userinfo_after_the_longest_scheme_read():
+def test_masks_userinfo_after_a_scheme_of_any_length():
     value = secrets.token_hex(8)
-    out = redact(f"db {'a' * 64}://guest:{value}@host/", secrets=())
+    out = redact(f"db {'a' * 100}://guest:{value}@host/", secrets=())
     assert value not in out
     assert out.startswith("db ")
 
@@ -644,6 +644,58 @@ def test_scrub_text_cuts_a_url_that_redact_already_marked(monkeypatch, text):
     scrubbed = redaction.scrub_text(redacted)
 
     assert "TAILPATHKEY" not in scrubbed, scrubbed
+
+
+CUTS = (16_384, 24_576)
+
+
+def _secret_shapes() -> dict[str, tuple[str, str]]:
+    """Per shape: a text with a secret, and the secret itself."""
+    value = secrets.token_hex(20)
+    return {
+        "userinfo": (f"redis://guest:{value}@cache/0", value),
+        "https-userinfo": (f"https://guest:{value}@crm.example.com/x", value),
+        "environment": (URL_PATH_SECRET, URL_PATH_SECRET),
+        "quoted": (f'"api_key": "{value} {value}"', value),
+        "bearer": (f"Authorization: Bearer {value}", value),
+        "phone": ("+34 612 345 678", "612 345 678"),
+    }
+
+
+@pytest.mark.parametrize("read", [redact, redaction.scrub_text])
+@pytest.mark.parametrize("cut", CUTS)
+@pytest.mark.parametrize("shape", sorted(_secret_shapes()))
+def test_a_secret_split_by_a_cut_of_a_long_text_does_not_show(
+    monkeypatch, read, cut, shape
+):
+    monkeypatch.setattr(redaction, "_secret_values", (URL_PATH_SECRET,))
+    text, secret = _secret_shapes()[shape]
+    start_of_secret = text.index(secret)
+    # The cut after the first character of the secret, in its middle and before its last one.
+    for shown in (1, 7, len(secret) // 2, len(secret) - 1):
+        before = ("word " * cut)[: cut - start_of_secret - shown - 1] + " "
+        out = read(before + text + " tail" * 5_000)
+
+        assert out.endswith(" [cut]"), (shape, shown, out[-80:])
+        assert out.startswith(before[:16_000])
+        assert secret[:6] not in out, (shape, shown, out[-80:])
+
+
+@pytest.mark.parametrize("read", [redact, redaction.scrub_text, redact_failure_message])
+def test_a_long_secret_value_does_not_erase_the_line_that_holds_it(monkeypatch, read):
+    monkeypatch.setattr(redaction, "_secret_values", ())
+    line = "Provider rejected: HTTP 401, request token="
+
+    assert read(line + "a" * 45_000) == line + "[REDACTED] [cut]"
+
+
+@pytest.mark.parametrize("read", [redact, redaction.scrub_text])
+def test_a_text_is_cut_only_over_the_limit(monkeypatch, read):
+    monkeypatch.setattr(redaction, "_secret_values", ())
+    text = ("word " * CUTS[1])[: CUTS[1]]
+
+    assert read(text) == text
+    assert read(text + "x") == text[: CUTS[0]] + " [cut]"
 
 
 API_DIR = Path(__file__).resolve().parents[1]

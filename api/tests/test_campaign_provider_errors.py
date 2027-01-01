@@ -1,5 +1,6 @@
 """Immediate campaign pauses are limited to provider HTTP 401, 402 and 403."""
 
+import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -54,6 +55,14 @@ async def test_only_requested_http_statuses_pause(status, monkeypatch):
 )
 def test_protocol_status_from_string_only_errors(message, expected):
     assert module.provider_http_status(message=message) == expected
+
+
+def test_a_long_run_of_spaces_after_status_does_not_hold_the_reader():
+    started = time.perf_counter()
+    status = module.provider_http_status(message="HTTP 401 status" + " " * 20_000)
+
+    assert status == 401
+    assert time.perf_counter() - started < 0.4
 
 
 def test_structured_status_takes_precedence_over_nested_message():
