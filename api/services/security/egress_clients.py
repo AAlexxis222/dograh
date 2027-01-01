@@ -17,7 +17,7 @@ import websockets
 import websockets.asyncio.client
 from aiohttp.abc import AbstractResolver, ResolveResult
 
-from api.services.security.response_limits import limited
+from api.services.security.response_limits import limited, limited_httpx2
 
 
 def ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -180,13 +180,15 @@ class EgressTarget:
         is for the pinned client only. Pinned: ``limits`` goes to the transport, since a client given a transport
         ignores its own ``limits``."""
         if self.address is None:
-            return httpx2.AsyncClient(follow_redirects=True, **kwargs)
-        return httpx2.AsyncClient(
-            follow_redirects=False,
-            trust_env=False,
-            transport=_PinnedHttpx2Transport(self.host, self.address, limits),
-            **kwargs,
-        )
+            client = httpx2.AsyncClient(follow_redirects=True, **kwargs)
+        else:
+            client = httpx2.AsyncClient(
+                follow_redirects=False,
+                trust_env=False,
+                transport=_PinnedHttpx2Transport(self.host, self.address, limits),
+                **kwargs,
+            )
+        return limited_httpx2(client)
 
     def pin_openai_sdk(
         self, client: Any, *, limits: httpx2.Limits | None = None

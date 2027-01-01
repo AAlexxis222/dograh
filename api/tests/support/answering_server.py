@@ -44,12 +44,17 @@ class Server:
         self.pause = pause
         self.port = None
         self.requests = []
+        self.bodies = []
         self.sent = 0
         self.done = asyncio.Event()
 
     async def handle(self, reader, writer):
         try:
-            self.requests.append((await reader.readuntil(b"\r\n\r\n")).decode().lower())
+            head_lines = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
+            sized = head_lines.partition("\r\ncontent-length: ")[2]
+            length = int(sized.partition("\r\n")[0] or 0)
+            self.bodies.append(await reader.readexactly(length))
+            self.requests.append(head_lines)
             parts = self.parts
             for part in parts(len(self.requests)) if callable(parts) else parts:
                 for start in range(0, len(part), 65_536):

@@ -1,16 +1,24 @@
 """How much, and for how long, a server a client configured may answer.
 
-``api.services.security.egress_clients`` holds the httpx client it hands out to these limits, whatever address the
+``api.services.security.egress_clients`` holds the clients it hands out to these limits, whatever address the
 request goes to. ``api.services.security.egress_guard`` re-exports what a caller needs.
 """
 
 import asyncio
 import contextlib
 import zlib
-from collections.abc import AsyncIterable, Iterator, MutableMapping
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    AsyncIterator,
+    Iterator,
+    MutableMapping,
+)
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
+import httpx2
 
 _MIB = 1024 * 1024
 _MAX_BYTES = 2 * _MIB
@@ -24,6 +32,8 @@ _DECODED_CODINGS = _BOUNDED_CODINGS | {"br", "zstd"}
 _CHUNKS_PER_TURN = 32
 _REST_SECONDS = 0.001
 _MAX_CHUNKS = 20_000
+# A stream has no length to hold it to, so a compressed one is handed on in pieces of at most this length.
+_STREAM_PIECE_BYTES = 64 * 1024
 
 
 class _Refused(Exception):
@@ -32,6 +42,10 @@ class _Refused(Exception):
 
 class ResponseBodyRefused(httpx.RequestError):
     """The body is over the limit, or compressed in a way that cannot be held to it. The message holds none of it."""
+
+
+class Httpx2BodyRefused(httpx2.RequestError):
+    """``ResponseBodyRefused`` for a caller on httpx2 (the MCP SDK)."""
 
 
 @contextlib.contextmanager
@@ -84,6 +98,12 @@ class _Inflater:
             )
         return self._stream.decompress(data, max_bytes)
 
+    def pieces(self, data: bytes) -> Iterator[bytes]:
+        """All that ``data`` expands to, each piece only when it is asked for."""
+        while piece := self.expand(data, _STREAM_PIECE_BYTES):
+            yield piece
+            data = self._stream.unconsumed_tail
+
 
 def _inflater(content_encoding: str) -> _Inflater | None:
     """What expands a body with that ``Content-Encoding``, or None when it is not compressed."""
@@ -129,6 +149,21 @@ async def _read_body(chunks: AsyncIterable[bytes], content_encoding: str) -> byt
         if inflater and inflater.ended:
             break
     return bytes(body)
+
+
+async def _stream_pieces(
+    chunks: AsyncIterable[bytes], content_encoding: str
+) -> AsyncGenerator[bytes]:
+    """The chunks of a stream as they arrive, expanded, with a turn of the event loop after each one: a server can send
+    faster than the caller reads, and a small chunk can expand to a huge one."""
+    inflater = None
+    started = False
+    async for chunk in chunks:
+        if chunk and not started:
+            inflater, started = _inflater(content_encoding), True
+        for piece in inflater.pieces(chunk) if inflater else (chunk,):
+            yield piece
+            await asyncio.sleep(0)
 
 
 def _text_encoding(body: bytes) -> str:
@@ -201,5 +236,102 @@ def limited(client: httpx.AsyncClient) -> httpx.AsyncClient:
             raise
         return await _with_body(response, body)
 
+    client.send = limited_send
+    return client
+
+
+@dataclass(frozen=True)
+class _Asked:
+    """What the caller of a request asked for, kept in the request's extensions for the responses to it."""
+
+    stream: bool
+    deadline: float | None  # in the time of the event loop
+
+
+_ASKED = "api.answer_limits"
+
+
+class _HeldStream(httpx2.AsyncByteStream):
+    """The body of an httpx2 response, held to the limits when something reads it: what nobody reads is never refused.
+
+    A body comes whole, before ``deadline``. A stream comes piece by piece, for as long as the server sends it.
+    """
+
+    def __init__(
+        self, response: httpx2.Response, *, is_stream: bool, deadline: float | None
+    ):
+        self._received = response.stream
+        # Out of the headers, or the response would expand the body again.
+        self._content_encoding = response.headers.pop("content-encoding", "")
+        self._is_stream = is_stream
+        self._deadline = deadline
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        with _raising(Httpx2BodyRefused, httpx2.DecodingError):
+            async with contextlib.aclosing(aiter(self._received)) as chunks:
+                if not self._is_stream:
+                    yield await self._body(chunks)
+                    return
+                async for piece in _stream_pieces(chunks, self._content_encoding):
+                    yield piece
+
+    async def _body(self, chunks: AsyncIterable[bytes]) -> bytes:
+        try:
+            async with asyncio.timeout_at(self._deadline):
+                return await _read_body(chunks, self._content_encoding)
+        except TimeoutError as exc:
+            raise httpx2.TimeoutException("no complete answer in time") from exc
+
+    @property
+    def elapsed(self) -> Any:
+        """What ``httpx2.Response.elapsed`` reads."""
+        return self._received.elapsed
+
+    async def aclose(self) -> None:
+        await self._received.aclose()
+
+
+def _is_event_stream(response: httpx2.Response) -> bool:
+    content_type = response.headers.get("content-type", "").partition(";")[0]
+    return content_type.strip().lower() == "text/event-stream"
+
+
+def limited_httpx2(client: httpx2.AsyncClient) -> httpx2.AsyncClient:
+    """``client``, holding every response to the limits of :func:`limited`, except a stream of events: the MCP SDK asks
+    for every answer as a stream, so its content type decides which one is.
+
+    The hook sees every response, the redirects the client follows included. ``send`` is replaced as in
+    :func:`limited`, because no hook can end a wait for the headers.
+    """
+    send = client.send
+
+    async def hold(response: httpx2.Response) -> None:
+        asked: _Asked = response.request.extensions[_ASKED]
+        response.stream = _HeldStream(
+            response,
+            is_stream=asked.stream
+            and response.is_success
+            and _is_event_stream(response),
+            deadline=asked.deadline,
+        )
+
+    async def limited_send(
+        request: httpx2.Request, *, stream: bool = False, **kwargs: Any
+    ) -> httpx2.Response:
+        _ask_for_bounded_codings(request.headers)
+        seconds = request.extensions.get("timeout", {}).get("read")
+        try:
+            async with asyncio.timeout(seconds) as wait:
+                request.extensions[_ASKED] = _Asked(stream, wait.when())
+                response = await send(request, stream=True, **kwargs)
+        except TimeoutError as exc:
+            raise httpx2.TimeoutException(
+                f"no answer within {seconds} s", request=request
+            ) from exc
+        if not stream:
+            await response.aread()
+        return response
+
+    client.event_hooks["response"].append(hold)
     client.send = limited_send
     return client
