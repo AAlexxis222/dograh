@@ -4,6 +4,7 @@ resolves ends the run by name before any service is built."""
 from fastapi import HTTPException
 
 from api.errors.masked_secret import MaskedSecretUnmatched
+from api.errors.model_configuration import INVALID_MODEL_CONFIGURATION
 from api.services.workflow_run_failure import mark_workflow_run_failed
 
 
@@ -37,6 +38,6 @@ async def resolve_call_start_models(
         raise
     except HTTPException as e:
         await mark_workflow_run_failed(
-            workflow_run_id, f"invalid_model_configuration: {e.detail}"
+            workflow_run_id, f"{INVALID_MODEL_CONFIGURATION}: {e.detail}"
         )
         raise

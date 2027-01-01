@@ -7,7 +7,8 @@ from fastapi import HTTPException
 
 from api.errors.knob_refusal import HTTP_STATUS as KNOB_REFUSAL_STATUS
 from api.errors.masked_secret import MASKED_SECRET_UNMATCHED
-from api.services.quota_service import INVALID_MODEL_CONFIGURATION, QuotaCheckResult
+from api.errors.model_configuration import INVALID_MODEL_CONFIGURATION
+from api.services.quota_service import QuotaCheckResult
 
 # RFC 6455 §5.5: a close frame carries 125 bytes, two of them the status code.
 _CLOSE_REASON_BYTES = 123

@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from api.errors.masked_secret import SecretDestinationChanged
+from api.errors.model_configuration import INVALID_MODEL_CONFIGURATION
 from api.routes.run_start_refusal import websocket_close_reason
 from api.services.call_concurrency import (
     AdmissionBackendUnavailableError,
@@ -11,7 +12,6 @@ from api.services.call_concurrency import (
 )
 from api.services.configuration.client_urls import flux_tuned_url_refusal
 from api.services.quota_service import (
-    INVALID_MODEL_CONFIGURATION,
     OSS_HOSTED_KEY_QUOTA_EXCEEDED_MESSAGE,
     SERVICE_TOKEN_ORG_MISMATCH_MESSAGE,
     QuotaCheckResult,
