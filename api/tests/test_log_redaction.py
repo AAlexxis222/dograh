@@ -721,7 +721,9 @@ def test_redact_and_origins_only_are_composed_only_by_scrub_text():
         relative = path.relative_to(API_DIR)
         if relative.parts[0] == "tests":
             continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        inside_scrub_text = set()
+        for node in ast.walk(tree):
             if not isinstance(
                 node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
             ):
@@ -731,8 +733,12 @@ def test_redact_and_origins_only_are_composed_only_by_scrub_text():
                 "services/security/redaction.py",
                 "scrub_text",
             ):
+                # The lambda it hands on is part of it.
+                inside_scrub_text = set(ast.walk(node))
+            if node in inside_scrub_text:
                 continue
-            if {"redact", "origins_only"} <= _called_names(node):
+            called = _called_names(node)
+            if "origins_only" in called and called & {"redact", "_redact_whole"}:
                 offenders.append(f"{relative.as_posix()}::{name}")
     assert offenders == []
 

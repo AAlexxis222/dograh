@@ -65,6 +65,11 @@ def test_a_long_run_of_spaces_after_status_does_not_hold_the_reader():
     assert time.perf_counter() - started < 0.4
 
 
+def test_only_the_start_of_a_long_text_is_searched_for_a_status():
+    assert module.provider_http_status(message="x" * 16_000 + " HTTP 401") == 401
+    assert module.provider_http_status(message="x" * 17_000 + " HTTP 401") is None
+
+
 def test_structured_status_takes_precedence_over_nested_message():
     assert module.provider_http_status(ProviderError(500), "previous HTTP 402") == 500
     error = RuntimeError("rejected")

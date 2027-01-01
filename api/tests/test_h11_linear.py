@@ -88,7 +88,8 @@ def test_h11_is_the_version_these_patterns_replace():
     assert h11.__version__ == h11_linear.PATCHED_VERSION, (
         "Check whether this h11 has the linear patterns (python-hyper/h11 pull request 233): "
         "if it does, delete api/utils/h11_linear.py and its import in api/__init__.py; if not, "
-        "compare both patterns with h11/_abnf.py and h11/_readers.py and name the new version."
+        "compare both patterns with h11/_abnf.py and h11/_readers.py and name the new version. Either "
+        "way the h11 line of api/requirements.txt changes in the same commit."
     )
 
 
@@ -98,3 +99,21 @@ def test_another_h11_version_is_left_alone(monkeypatch):
     monkeypatch.setattr(_readers, "chunk_header_re", "theirs")
     importlib.reload(h11_linear)
     assert (_readers.header_field_re, _readers.chunk_header_re) == ("theirs", "theirs")
+
+
+def test_a_release_without_the_private_modules_is_left_alone(monkeypatch):
+    monkeypatch.setattr(h11, "__version__", "0.17.0")
+    for name in ("_abnf", "_readers"):
+        monkeypatch.delattr(h11, name)
+        monkeypatch.setitem(sys.modules, f"h11.{name}", None)
+    importlib.reload(h11_linear)
+
+
+def test_an_h11_that_lacks_a_dependency_of_its_own_is_not_taken_as_missing(
+    monkeypatch, tmp_path
+):
+    (tmp_path / "h11.py").write_text("import dependency_of_h11\n")
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.delitem(sys.modules, "h11")
+    with pytest.raises(ModuleNotFoundError, match="dependency_of_h11"):
+        importlib.reload(h11_linear)

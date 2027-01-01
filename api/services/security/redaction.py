@@ -11,7 +11,12 @@ import re
 import traceback
 from collections.abc import Iterable, Mapping
 
-from api.errors.failure import fold_for_gate, origins_only, redact_credentials
+from api.errors.failure import (
+    apply_to_start,
+    fold_for_gate,
+    origins_only,
+    redact_credentials,
+)
 from api.services.security import credential_box
 
 _PHONE = "<redacted:phone>"
@@ -37,11 +42,11 @@ _PATTERNS = [
     (("/telephony/ws/",), MEDIA_PATH_TOKEN_IN_TEXT, r"\1[REDACTED]"),
     # Userinfo of a URL with ANY scheme (postgresql+asyncpg://u:p@, redis://:p@).
     # redact_credentials already covers http(s)/ws(s); this covers the rest. The
-    # scheme is at most 64 characters: unbounded, the pattern restarts at every "."
-    # of a long run and reads to its end each time, seconds for a 40 KB text.
+    # scheme itself is not read: a pattern that reads it restarts at every "." of a
+    # long run and reads to its end each time.
     (
         ("@",),
-        re.compile(r"(?i)\b([a-z][a-z0-9+.\-]{0,63}://)[^/\s@]*@"),
+        re.compile(r"(://)[^/\s@]*@"),
         r"\1<redacted>@",
     ),
     (("sk-", "sk_"), re.compile(r"\bsk[-_][A-Za-z0-9_\-]{8,}"), "<redacted:key>"),
@@ -193,11 +198,15 @@ def argument_names(arguments: object) -> str:
 
 
 def redact(text: str, secrets: Iterable[str] | None = None) -> str:
-    """Redact ``text``. ``secrets`` must be ordered longest first (the output of
-    ``secret_values``); ``None`` uses ``secret_values()``, the set the log
-    patcher and the Sentry hooks redact with."""
-    if secrets is None:
-        secrets = secret_values()
+    """Redact ``text``; only the start of a very long one is read and kept (``apply_to_start``).
+    ``secrets`` must be ordered longest first (the output of ``secret_values``); ``None``
+    uses ``secret_values()``, the set the log patcher and the Sentry hooks redact with."""
+    values = secret_values() if secrets is None else tuple(secrets)
+    return apply_to_start(lambda part: _redact_whole(part, values), text)
+
+
+def _redact_whole(text: str, secrets: tuple[str, ...]) -> str:
+    """Every rule over all of ``text``, whatever its length: callers go through ``apply_to_start``."""
     for value in secrets:
         text = text.replace(value, "<redacted:secret>")
     # A credential_box token (v1:<key_id>:<nonce_b64>:<ct_b64>) is ciphertext, but it
@@ -223,9 +232,10 @@ def scrub_text(text: str) -> str:
     The only function that composes origins_only and redact (a test keeps it so). The
     order is the point: redact writes "<redacted...>" markers and the URL pattern stops
     at "<", so redacting first left the rest of a URL's path and query after the marker
-    (c156f595dc3e).
+    (c156f595dc3e). Only the start of a very long text is read and kept (``apply_to_start``).
     """
-    return redact(origins_only(text), secret_values())
+    secrets = secret_values()
+    return apply_to_start(lambda part: _redact_whole(origins_only(part), secrets), text)
 
 
 def redact_log_record(record: dict) -> None:

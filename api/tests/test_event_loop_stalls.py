@@ -76,8 +76,10 @@ async def test_a_malformed_answer_does_not_hold_the_event_loop(answer):
             },
         )
         async with LoopWatch() as watch:
-            await execute_http_tool(tool, {})
+            result = await execute_http_tool(tool, {})
 
+    # The answer came, and it was the HTTP parser that refused it.
+    assert "illegal" in result["error"], result
     assert watch.longest < _MAX_STALL_SECONDS
 
 
@@ -114,6 +116,10 @@ async def test_logging_a_long_key_name_does_not_hold_the_event_loop(caller):
                 workflow_run_id=1,
             )
         async with LoopWatch() as watch:
-            await call
+            result = await call
 
+    if caller == "pre-call":
+        assert list(result.initial_context) == [_LONG_KEY]
+    else:
+        assert result.destination == "+15550100"
     assert watch.longest < _MAX_STALL_SECONDS
