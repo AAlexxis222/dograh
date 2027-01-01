@@ -13,7 +13,14 @@ from loguru import logger
 
 # Regex for matching {{ variable }} template placeholders.
 # Captures: group(1) = variable path, group(2) = filter name, group(3) = filter value.
-TEMPLATE_VAR_PATTERN = r"\{\{\s*([^|\s}]+)(?:\s*\|\s*([^:}]+)(?::([^}]+))?)?\s*\}\}"
+# The filter name keeps the white space around it: strip it where it is read.
+# It runs on text a client's server sends, so it must take linear time: the quantifiers are
+# possessive, and no group holds "{{", which ends every read at the next placeholder.
+TEMPLATE_VAR_PATTERN = (
+    r"\{\{\s*+((?:(?!\{\{)[^|\s}])++)"
+    r"(?:\s*+\|((?:(?!\{\{)[^:}])++)(?::((?:(?!\{\{)[^}])++))?+)?+"
+    r"\s*+\}\}"
+)
 
 _CURRENT_TIME_PREFIX = "current_time"
 _CURRENT_WEEKDAY_PREFIX = "current_weekday"

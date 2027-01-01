@@ -12,9 +12,19 @@ from api.utils.template_renderer import render_template
         "{{a|" + " " * 2_000,
         "{{" * 10_000,
         "{{a|" * 10_000,
-        "{{a|b:" * 10_000,
+        "{{a|b:" * 20_000,
+        # Long enough to be slow if the quantifiers give characters back.
+        "{{a|x" + " " * 30_000,
+        "{{a|b:" + " " * 30_000,
     ],
-    ids=["spaces-after-pipe", "open-names", "open-filters", "open-values"],
+    ids=[
+        "spaces-after-pipe",
+        "open-names",
+        "open-filters",
+        "open-values",
+        "spaces-after-filter",
+        "spaces-after-colon",
+    ],
 )
 def test_a_long_unclosed_placeholder_does_not_hold_the_renderer(template):
     started = time.perf_counter()
