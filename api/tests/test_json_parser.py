@@ -1,9 +1,21 @@
+import time
+
 from api.services.gen_ai.json_parser import (
     _extract_json_array,
     _extract_json_object,
     _try_parse_json,
     parse_llm_json,
 )
+
+
+def test_an_unclosed_code_block_with_a_long_run_of_spaces_is_read_fast():
+    content = "```" + " " * 2_000 + "x"
+
+    started = time.perf_counter()
+    result = parse_llm_json(content)
+
+    assert time.perf_counter() - started < 0.4
+    assert result == {"raw": content}
 
 
 class TestParseLlmJson:
