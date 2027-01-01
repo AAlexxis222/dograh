@@ -450,8 +450,24 @@ def test_unsupported_or_disabled_calls_do_not_create_a_classifier(
     factory.assert_not_called()
 
 
+def test_a_detector_that_does_not_say_which_llm_it_uses_takes_the_workflows(
+    monkeypatch,
+):
+    workflow_factory, own_factory = Mock(), Mock()
+    monkeypatch.setattr(classifier_llm, "create_llm_service", workflow_factory)
+    monkeypatch.setattr(classifier_llm, "create_llm_service_from_provider", own_factory)
+    llm = classifier_llm.create_classifier_llm(
+        {"provider": "openai", "api_key": secrets.token_hex(8)},
+        user_config=object(),
+        correlation_id=None,
+        tuning=None,
+    )
+    assert llm is workflow_factory.return_value
+    own_factory.assert_not_called()
+
+
 @pytest.fixture
-def pipeline_warnings():
+def classifier_warnings():
     records = []
     sink = logger.add(
         lambda message: records.append(message.record["message"]),
@@ -496,7 +512,7 @@ def _supervisor_with_own_provider(provider, api_key, user_config):
     ids=["openai", "google", "aws_bedrock", "google_vertex", "azure", "speaches"],
 )
 async def test_an_own_provider_missing_a_setting_it_needs_leaves_the_workflows_llm_classifying(
-    monkeypatch, pipeline_warnings, provider, api_key, missing
+    monkeypatch, classifier_warnings, provider, api_key, missing
 ):
     # The platform's own credentials are there, and stay unused.
     for name in (
@@ -525,17 +541,17 @@ async def test_an_own_provider_missing_a_setting_it_needs_leaves_the_workflows_l
         llm.run_inference.assert_awaited_once()
     finally:
         await supervisor.close()
-    (warning,) = pipeline_warnings
+    (warning,) = classifier_warnings
     assert f"llm.{provider}.{missing}" in warning
 
 
-def test_a_workflow_llm_without_a_key_is_still_refused_by_name(pipeline_warnings):
+def test_a_workflow_llm_without_a_key_is_still_refused_by_name(classifier_warnings):
     user_config = SimpleNamespace(llm=REGISTRY[ServiceType.LLM]["openai"](api_key=""))
     with pytest.raises(HTTPException) as info:
         _supervisor_with_own_provider("google", "", user_config)
     assert info.value.detail["code"] == "api_key_missing"
     assert info.value.detail["where"] == "llm.openai.api_key"
-    assert pipeline_warnings == []
+    assert classifier_warnings == []
 
 
 @pytest.mark.parametrize(

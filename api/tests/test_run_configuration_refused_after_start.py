@@ -108,10 +108,7 @@ def _stub_pipeline_db(monkeypatch):
         AsyncMock(return_value=True),
     )
     mark_failed = AsyncMock()
-    # raising=False: before the fix the module has no such name, and the test must fail on the assertion, not here.
-    monkeypatch.setattr(
-        call_start_models, "mark_workflow_run_failed", mark_failed, raising=False
-    )
+    monkeypatch.setattr(call_start_models, "mark_workflow_run_failed", mark_failed)
     return workflow_run, mark_failed
 
 
