@@ -1,9 +1,10 @@
 """Every install of the API and Pipecat resolves to the versions of api/requirements.lock."""
 
+import json
 import re
 import site
 import sys
-from importlib.metadata import distributions
+from importlib.metadata import Distribution, distributions
 from pathlib import Path
 
 import pytest
@@ -121,12 +122,19 @@ def test_every_install_takes_the_same_pipecat_extras():
     assert different == {}, "These installs differ from api/Dockerfile in these extras"
 
 
+def _is_editable(dist: Distribution) -> bool:
+    direct_url = json.loads(dist.read_text("direct_url.json") or "{}")
+    return direct_url.get("dir_info", {}).get("editable", False)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="the lock is taken on Linux")
 def test_installed_packages_are_the_locked_ones():
     locked = dict(line.split("==") for line in LOCK.read_text().splitlines())
     installed = {
         canonicalize_name(dist.name): dist.version
         for dist in distributions(path=site.getsitepackages())
+        # The developer's own checkouts: the lock is taken with --exclude-editable.
+        if not _is_editable(dist)
     }
 
     different = {
@@ -134,4 +142,7 @@ def test_installed_packages_are_the_locked_ones():
         for name, version in installed.items()
         if name not in NOT_LOCKED and locked.get(name) != version
     }
-    assert different == {}, "Take the lock again: docs/contribution/reference.mdx"
+    assert different == {}, (
+        "Run scripts/setup_requirements.sh --dev again. Take the lock again only when a dependency changed "
+        "on purpose: docs/contribution/reference.mdx"
+    )
