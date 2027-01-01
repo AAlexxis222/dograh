@@ -72,6 +72,13 @@ def test_response_body_detail_handles_other_body_shapes(body, expected):
     assert response_body_detail(_rejected_handshake(502, body)) == expected
 
 
+def test_a_response_body_nested_too_deep_for_json_is_read_as_text():
+    exc = _rejected_handshake(502, b"[" * 200_000)
+
+    assert response_body_detail(exc) == "[" * 300
+    assert describe_exception(exc).endswith(f"({'[' * 300})")
+
+
 def test_unreadable_response_attribute_never_masks_the_original_error():
     class Flaky(Exception):
         @property

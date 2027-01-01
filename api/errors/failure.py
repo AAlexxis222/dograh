@@ -342,7 +342,7 @@ def response_body_detail(exc: BaseException) -> str | None:
         return None
     try:
         payload = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):  # a server can nest thousands of "["
         payload = None
     if isinstance(payload, dict):
         for key in _RESPONSE_MESSAGE_KEYS:
