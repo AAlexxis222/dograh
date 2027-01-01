@@ -22,6 +22,8 @@
     "deploy/**",
     "nginx/**",
     "api/Dockerfile",
+    "api/requirements.txt",
+    "api/requirements.lock",
     "scripts/xpand/call_entrypoint.sh",
     "scripts/xpand/require_db_head.sh",
     "api/services/runtime/cell_startup.py",
