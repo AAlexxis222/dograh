@@ -4,12 +4,15 @@ Context arrives from a third-party page, so the sanitizer caps it rather than
 rejecting it: a bad entry is dropped, the rest of the conversation still starts.
 """
 
+import json
+
 from api.services.workflow.embed_context import (
     MAX_CONTEXT_VARIABLES,
     MAX_KEY_LENGTH,
     MAX_VALUE_LENGTH,
     sanitize_embed_context_variables,
 )
+from api.utils.postgres_json import json_serializer
 
 
 def test_none_and_empty_yield_empty_dict():
@@ -66,6 +69,14 @@ def test_reserved_keys_are_dropped():
         }
     )
     assert result == {"customer_name": "Ada"}
+
+
+def test_a_nul_does_not_smuggle_a_reserved_key_into_the_stored_context():
+    result = sanitize_embed_context_variables(
+        {"provider\x00": "twilio", "mps_correlation_id\x00": "visitor-controlled"}
+    )
+    stored = json.loads(json_serializer(result))
+    assert not {"provider", "mps_correlation_id"} & stored.keys()
 
 
 def test_long_string_values_are_truncated():

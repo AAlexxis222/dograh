@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from loguru import logger
 
 from api.services.campaign import campaign_event_publisher, campaign_orchestrator
 from api.services.campaign.campaign_event_protocol import (
@@ -183,3 +184,24 @@ async def test_stalled_notification_does_not_hold_up_call_cleanup(monkeypatch):
         campaign_event_publisher.notify_campaign_call_completed(48, 123), 1
     )
     publisher.publish_call_completed.assert_awaited_once_with(48, 123)
+
+
+@pytest.mark.asyncio
+async def test_failed_dispatch_recovery_does_not_stop_the_pass(completion, monkeypatch):
+    s = completion
+    recovery = AsyncMock(side_effect=RuntimeError("row value"))
+    monkeypatch.setattr(
+        campaign_orchestrator.campaign_call_dispatcher,
+        "recover_stale_dispatches",
+        recovery,
+    )
+    errors = []
+    sink = logger.add(errors.append, level="ERROR", format="{message}")
+    try:
+        await s.orchestrator._check_stale_campaigns()
+    finally:
+        logger.remove(sink)
+
+    recovery.assert_awaited_once()
+    s.db.complete_campaign_if_idle.assert_awaited_once_with(48, 206)
+    assert errors == ["Stale dispatch recovery failed (RuntimeError)\n"]
