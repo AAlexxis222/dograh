@@ -251,3 +251,9 @@ class TestExtractJsonArray:
     def test_brackets_in_strings(self):
         result = _extract_json_array('["a[b]c"]')
         assert result == ["a[b]c"]
+
+
+def test_text_nested_too_deep_comes_back_raw():
+    text = "[" * 200_000
+
+    assert parse_llm_json(text) == {"raw": text}
