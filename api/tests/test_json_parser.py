@@ -1,5 +1,7 @@
 import time
 
+import pytest
+
 from api.services.gen_ai.json_parser import (
     _extract_json_array,
     _extract_json_object,
@@ -8,9 +10,17 @@ from api.services.gen_ai.json_parser import (
 )
 
 
-def test_an_unclosed_code_block_with_a_long_run_of_spaces_is_read_fast():
-    content = "```" + " " * 2_000 + "x"
-
+@pytest.mark.parametrize(
+    "content",
+    [
+        "```" + " " * 2_000 + "x",
+        # Long enough to be slow with a \s* on either side of the group.
+        "```" + " " * 10_000 + "x",
+        "```x" + " " * 20_000 + "x",
+    ],
+    ids=["short-run", "run-at-the-start", "run-after-text"],
+)
+def test_an_unclosed_code_block_with_a_long_run_of_spaces_is_read_fast(content):
     started = time.perf_counter()
     result = parse_llm_json(content)
 
