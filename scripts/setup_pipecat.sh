@@ -2,6 +2,8 @@
 
 # Setup script for using pipecat as a git submodule
 
+set -e
+
 # Get the project root directory (parent of scripts)
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 DOGRAH_DIR="$(dirname "$SCRIPT_DIR")"
