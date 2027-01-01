@@ -23,30 +23,23 @@ from api.services.pipecat.turns.absorber import TurnSignalAbsorberProcessor
 
 
 def test_hybrid_off_by_default():
-    assert resolve_hybrid_turn({}, uses_external_turns=True, is_realtime=False) is None
+    assert resolve_hybrid_turn({}, uses_external_turns=True) is None
     assert (
-        resolve_hybrid_turn(
-            {"turn": {"source": "auto"}}, uses_external_turns=True, is_realtime=False
-        )
+        resolve_hybrid_turn({"turn": {"source": "auto"}}, uses_external_turns=True)
         is None
     )
 
 
 def test_hybrid_needs_local_source_and_server_turn_stt():
     cfg = {"turn": {"source": "local", "hybrid": {"wait_ms": 0, "hold_ms": 800}}}
-    assert resolve_hybrid_turn(
-        cfg, uses_external_turns=True, is_realtime=False
-    ) == HybridTurn(0, 800)
+    assert resolve_hybrid_turn(cfg, uses_external_turns=True) == HybridTurn(0, 800)
     # Nova: local is plain config
-    assert (
-        resolve_hybrid_turn(cfg, uses_external_turns=False, is_realtime=False) is None
-    )
-    assert resolve_hybrid_turn(cfg, uses_external_turns=True, is_realtime=True) is None
+    assert resolve_hybrid_turn(cfg, uses_external_turns=False) is None
 
 
 def test_hybrid_defaults_when_knobs_absent():
     assert resolve_hybrid_turn(
-        {"turn": {"source": "local"}}, uses_external_turns=True, is_realtime=False
+        {"turn": {"source": "local"}}, uses_external_turns=True
     ) == HybridTurn(0, 1500)
 
 
@@ -55,9 +48,7 @@ def test_stored_document_values_are_bounded_or_defaulted():
     # numbers only: a string, a bad type or a section of the wrong shape must not fail the
     # call at pipeline construction.
     def resolve(turn):
-        return resolve_hybrid_turn(
-            {"turn": turn}, uses_external_turns=True, is_realtime=False
-        )
+        return resolve_hybrid_turn({"turn": turn}, uses_external_turns=True)
 
     assert resolve({"source": "local", "hybrid": {"hold_ms": "99999"}}) == HybridTurn(
         0, 10000
@@ -77,9 +68,7 @@ def test_stored_document_values_are_bounded_or_defaulted():
 
 def test_source_stt_without_server_turns_behaves_like_auto():
     cfg = {"turn": {"source": "stt"}}
-    assert (
-        resolve_hybrid_turn(cfg, uses_external_turns=False, is_realtime=False) is None
-    )
+    assert resolve_hybrid_turn(cfg, uses_external_turns=False) is None
     # part 2 turns this into a 422; today it is a warning (plan autoauditoría 1)
 
 

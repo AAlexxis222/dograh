@@ -71,14 +71,13 @@ def resolve_hybrid_turn(
     run_configs: dict,
     *,
     uses_external_turns: bool,
-    is_realtime: bool,
     workflow_run_id: int | None = None,
 ) -> HybridTurn | None:
     """``turn.source=local`` over a server-turn STT enables the hybrid (spec §6.1.1).
 
-    Realtime pipelines have no STT stage; ``local`` with an STT that has no server turns
-    is already what the local strategies do. ``stt`` is accepted and, until part 2 can
-    reject it at PUT time, falls back to today's behaviour with a warning.
+    ``local`` with an STT that has no server turns is already what the local strategies
+    do. ``stt`` is accepted and, until part 2 can reject it at PUT time, falls back to
+    today's behaviour with a warning.
 
     ``workflow_run_id`` only prefixes that warning, so the line can be read next to the
     other turn decisions of the same run.
@@ -93,7 +92,7 @@ def resolve_hybrid_turn(
             "turn signals; using auto"
         )
         return None
-    if source != "local" or is_realtime or not uses_external_turns:
+    if source != "local" or not uses_external_turns:
         return None
     hybrid = turn.get("hybrid")
     if not isinstance(hybrid, dict):
@@ -188,7 +187,6 @@ def build_turn_setup(
     hybrid_turn = resolve_hybrid_turn(
         run_configs,
         uses_external_turns=uses_external_turns,
-        is_realtime=False,
         workflow_run_id=workflow_run_id,
     )
     if hybrid_turn is not None:
