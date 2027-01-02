@@ -22,9 +22,11 @@ from api.schemas.workflow_recording import (
 )
 from api.sdk_expose import sdk_expose
 from api.services.auth.depends import get_user
+from api.services.direct_uploads import create_upload_form
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.pipecat.recording_audio_cache import invalidate_recording_cache
 from api.services.storage import storage_fs
+from api.services.upload_limits import RECORDING
 from api.utils.storage_keys import is_org_recording_key
 
 router = APIRouter(prefix="/workflow-recordings", tags=["workflow-recordings"])
@@ -71,13 +73,13 @@ def _build_response(rec) -> RecordingResponseSchema:
 @router.post(
     "/upload-url",
     response_model=BatchRecordingUploadResponseSchema,
-    summary="Get presigned URLs for recording uploads",
+    summary="Get signed POST forms for recording uploads",
 )
 async def get_upload_urls(
     request: BatchRecordingUploadRequestSchema,
     user=Depends(get_user),
 ):
-    """Generate presigned PUT URLs for uploading one or more audio recordings."""
+    """Get one signed POST form per audio recording to upload, in request order."""
     try:
         items = []
         for fd in request.files:
@@ -90,22 +92,17 @@ async def get_upload_urls(
                 f"recordings/{user.selected_organization_id}/{recording_id}/{filename}"
             )
 
-            upload_url = await storage_fs.aget_presigned_put_url(
-                file_path=storage_key,
-                expiration=1800,
+            form = await create_upload_form(
+                storage_fs,
+                key=storage_key,
                 content_type=fd.mime_type,
-                max_size=5_242_880,
+                limits=RECORDING,
+                file_size=fd.file_size,
             )
-
-            if not upload_url:
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"Failed to generate presigned upload URL for {fd.filename}",
-                )
 
             items.append(
                 RecordingUploadResponseSchema(
-                    upload_url=upload_url,
+                    **form.model_dump(),
                     recording_id=recording_id,
                     storage_key=storage_key,
                 )

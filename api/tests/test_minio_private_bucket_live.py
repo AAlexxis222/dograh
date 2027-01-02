@@ -13,8 +13,10 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 from minio import Minio
+from minio.error import S3Error
 
 from api.services.filesystem.minio import MinioFileSystem
+from api.tests.test_direct_uploads import BACKENDS, UPLOADS, s3_storage, use_storage
 
 ENDPOINT = os.getenv("MINIO_LIVE_ENDPOINT", "")
 pytestmark = pytest.mark.skipif(
@@ -87,14 +89,62 @@ async def test_an_upgraded_bucket_is_private_and_presigned_urls_open_it(
         )
         assert (await http.get(internal)).status_code == 200
 
-        upload = await fs.aget_presigned_put_url(
-            "campaigns/1/contacts.csv", expiration=60
+        contacts = f"campaigns/1/{uuid.uuid4().hex}.csv"
+        form = await fs.aget_presigned_post(
+            file_path=contacts, content_type="text/csv", max_size=3, expiration=60
         )
-        put = await http.put(
-            upload, content=b"a,b", headers={"Content-Type": "text/csv"}
+        posted = await http.post(
+            form["url"], data=form["fields"], files={"file": ("contacts.csv", b"a,b")}
         )
-        assert put.status_code == 200
-    assert admin.stat_object(name, "campaigns/1/contacts.csv").size == 3
+        assert posted.status_code == 204
+    assert admin.stat_object(name, contacts).size == 3
+
+
+def _backend_under_test(backend: str, admin: Minio, bucket: str, monkeypatch):
+    if backend == "minio":
+        return MinioFileSystem(
+            endpoint=ENDPOINT,
+            bucket_name=bucket,
+            public_endpoint=f"http://{ENDPOINT}",
+        )
+    # The S3 backend reads its credentials where boto looks for them: those of the MinIO root.
+    root = admin._provider.retrieve()
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", root.access_key)
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", root.secret_key)
+    return s3_storage(
+        bucket, backend, endpoint_url=f"http://{ENDPOINT}", addressing_style="path"
+    )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("upload_name", UPLOADS)
+async def test_the_storage_server_refuses_a_file_above_the_limit(
+    upgraded_bucket, monkeypatch, backend, upload_name
+):
+    admin, bucket = upgraded_bucket
+    use_storage(monkeypatch, _backend_under_test(backend, admin, bucket, monkeypatch))
+    upload = UPLOADS[upload_name]
+    form, object_name = await upload.route(upload.limit)
+
+    async with httpx.AsyncClient(timeout=60) as http:
+
+        async def post(size: int, **changed: str) -> httpx.Response:
+            return await http.post(
+                form.upload_url,
+                data={**form.upload_fields, **changed},
+                files={"file": ("upload", b"a" * size, upload.content_type)},
+            )
+
+        above = await post(upload.limit + 1)
+        assert (above.status_code, "EntityTooLarge" in above.text) == (400, True)
+        elsewhere = {"key": f"{object_name}.other"}
+        assert (await post(1, **elsewhere)).status_code == 403
+        assert (await post(1, **{"Content-Type": "text/html"})).status_code == 403
+        with pytest.raises(S3Error):
+            admin.stat_object(bucket, object_name)
+
+        assert (await post(upload.limit)).status_code == 204
+    assert admin.stat_object(bucket, object_name).size == upload.limit
 
 
 async def test_a_presigned_url_opens_only_for_the_host_it_was_signed_for(

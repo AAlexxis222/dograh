@@ -22,6 +22,7 @@ from api.schemas.knowledge_base import (
 )
 from api.sdk_expose import sdk_expose
 from api.services.auth.depends import get_user
+from api.services.direct_uploads import create_upload_form
 from api.services.knowledge_base_content import (
     DocumentContentConflictError,
     DocumentContentTooLargeError,
@@ -32,6 +33,7 @@ from api.services.knowledge_base_content import (
 )
 from api.services.posthog_tenant import capture_tenant_event
 from api.services.storage import storage_fs
+from api.services.upload_limits import DOCUMENT
 from api.utils.storage_keys import is_under_org_prefix
 
 router = APIRouter(prefix="/knowledge-base", tags=["knowledge-base"])
@@ -75,62 +77,44 @@ def _to_document_response(
 @router.post(
     "/upload-url",
     response_model=DocumentUploadResponseSchema,
-    summary="Get presigned URL for document upload",
+    summary="Get a signed POST form for a document",
 )
 async def get_upload_url(
     request: DocumentUploadRequestSchema,
     user=Depends(get_user),
 ):
-    """Generate a presigned PUT URL for uploading a document.
+    """Get a signed POST form for uploading a document.
 
     This endpoint:
     1. Generates a unique document UUID for organizing the S3 key
-    2. Generates a presigned S3/MinIO URL for uploading the file
-    3. Returns the upload URL and document metadata
+    2. Signs a S3/MinIO POST form for uploading the file
+    3. Returns the form and document metadata
 
-    After uploading to the returned URL, call /process-document to create
+    After posting the form, call /process-document to create
     the document record and trigger processing.
 
     Access Control:
     * All authenticated users can upload documents scoped to their organization.
     """
 
-    try:
-        # Generate unique document UUID for S3 organization
-        document_uuid = str(uuid.uuid4())
+    # Generate unique document UUID for S3 organization
+    document_uuid = str(uuid.uuid4())
 
-        # Generate S3 key: knowledge_base/{org_id}/{document_uuid}/{filename}
-        s3_key = f"knowledge_base/{user.selected_organization_id}/{document_uuid}/{request.filename}"
+    # Generate S3 key: knowledge_base/{org_id}/{document_uuid}/{filename}
+    s3_key = f"knowledge_base/{user.selected_organization_id}/{document_uuid}/{request.filename}"
 
-        # Generate presigned PUT URL (valid for 30 minutes)
-        upload_url = await storage_fs.aget_presigned_put_url(
-            file_path=s3_key,
-            expiration=1800,  # 30 minutes
-            content_type=request.mime_type,
-            max_size=100_000_000,  # 100MB max
-        )
+    form = await create_upload_form(
+        storage_fs, key=s3_key, content_type=request.mime_type, limits=DOCUMENT
+    )
 
-        if not upload_url:
-            raise HTTPException(
-                status_code=500, detail="Failed to generate presigned upload URL"
-            )
+    logger.info(
+        f"Signed upload form for document {document_uuid}, "
+        f"user {user.id}, org {user.selected_organization_id}"
+    )
 
-        logger.info(
-            f"Generated upload URL for document {document_uuid}, "
-            f"user {user.id}, org {user.selected_organization_id}"
-        )
-
-        return DocumentUploadResponseSchema(
-            upload_url=upload_url,
-            document_uuid=document_uuid,
-            s3_key=s3_key,
-        )
-
-    except Exception as exc:
-        logger.error(f"Error generating upload URL: {exc}")
-        raise HTTPException(
-            status_code=500, detail="Failed to generate upload URL"
-        ) from exc
+    return DocumentUploadResponseSchema(
+        **form.model_dump(), document_uuid=document_uuid, s3_key=s3_key
+    )
 
 
 @router.post(
@@ -144,7 +128,7 @@ async def process_document(
 ):
     """Trigger asynchronous processing of an uploaded document.
 
-    This endpoint should be called after successfully uploading a file to the presigned URL.
+    This endpoint should be called after the signed upload form was posted successfully.
     It will:
     1. Create a document record in the database with the specified UUID
     2. Enqueue a background task to process the document (chunking and embedding)
