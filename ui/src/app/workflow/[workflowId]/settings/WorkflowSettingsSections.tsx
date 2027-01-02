@@ -27,6 +27,7 @@ import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedCh
 import { useAudioPlayback } from "@/hooks/useAudioPlayback";
 import { saveErrorMessage } from "@/lib/apiError";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { uploadToStorage } from "@/lib/directUpload";
 import logger from "@/lib/logger";
 import { cn } from "@/lib/utils";
 import {
@@ -372,7 +373,7 @@ function GeneralSection({
         setAudioUploadError(null);
 
         try {
-            // 1. Get presigned upload URL
+            // 1. Get signed upload form
             const res = await getAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPost({
                 body: {
                     workflow_id: Number(workflowId),
@@ -389,14 +390,7 @@ function GeneralSection({
             const data = res.data;
 
             // 2. Upload file to storage
-            const uploadRes = await fetch(data.upload_url, {
-                method: "PUT",
-                body: file,
-                headers: { "Content-Type": file.type || "audio/wav" },
-            });
-            if (!uploadRes.ok) {
-                throw new Error("File upload failed");
-            }
+            await uploadToStorage(data, file);
 
             // 3. Update config with storage reference
             showUploadedAudio({

@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Progress } from '@/components/ui/progress';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { uploadToStorage } from '@/lib/directUpload';
 import logger from '@/lib/logger';
 
 import ExternalProcessingNotice from './ExternalProcessingNotice';
@@ -72,7 +73,7 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
     setUploadProgress(0);
 
     try {
-      logger.info('Requesting presigned upload URL for:', selectedFile.name);
+      logger.info('Requesting upload form for:', selectedFile.name);
       const uploadUrlResponse = await getUploadUrlApiV1KnowledgeBaseUploadUrlPost({
         body: {
           filename: selectedFile.name,
@@ -91,17 +92,7 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
       const uploadData: DocumentUploadResponseSchema = uploadUrlResponse.data;
       setUploadProgress(25);
 
-      const uploadResponse = await fetch(uploadData.upload_url, {
-        method: 'PUT',
-        body: selectedFile,
-        headers: {
-          'Content-Type': selectedFile.type || 'application/octet-stream',
-        },
-      });
-
-      if (!uploadResponse.ok) {
-        throw new Error('Failed to upload file to storage');
-      }
+      await uploadToStorage(uploadData, selectedFile);
 
       setUploadProgress(75);
 

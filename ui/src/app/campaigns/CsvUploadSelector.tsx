@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { getPresignedUploadUrlApiV1S3PresignedUploadUrlPost } from '@/client/sdk.gen';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
+import { uploadToStorage } from '@/lib/directUpload';
 import logger from '@/lib/logger';
 
 interface CsvUploadSelectorProps {
@@ -40,8 +41,8 @@ export default function CsvUploadSelector({ onFileUploaded, selectedFileName }: 
     setUploadProgress(0);
 
     try {
-      // Step 1: Request presigned upload URL
-      logger.info('Requesting presigned upload URL for:', file.name);
+      // Step 1: Request signed upload form
+      logger.info('Requesting upload form for:', file.name);
       const { data: presignedData, error } = await getPresignedUploadUrlApiV1S3PresignedUploadUrlPost({
         body: {
           file_name: file.name,
@@ -54,20 +55,10 @@ export default function CsvUploadSelector({ onFileUploaded, selectedFileName }: 
         throw new Error('Failed to get upload URL');
       }
 
-      logger.info('Received presigned URL, uploading file...');
+      logger.info('Received upload form, uploading file...');
 
       // Step 2: Upload file directly to S3/MinIO
-      const uploadResponse = await fetch(presignedData.upload_url, {
-        method: 'PUT',
-        body: file,
-        headers: {
-          'Content-Type': 'text/csv',
-        },
-      });
-
-      if (!uploadResponse.ok) {
-        throw new Error('Failed to upload file to storage');
-      }
+      await uploadToStorage(presignedData, file);
 
       setUploadProgress(100);
       logger.info('File uploaded successfully, file_key:', presignedData.file_key);

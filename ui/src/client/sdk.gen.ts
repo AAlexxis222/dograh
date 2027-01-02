@@ -681,9 +681,9 @@ export const duplicateWorkflowTemplateApiV1WorkflowTemplatesDuplicatePost = <Thr
 });
 
 /**
- * Get a presigned URL to upload a custom ambient noise audio file
+ * Get a signed POST form for a custom ambient noise audio file
  *
- * Generate a presigned PUT URL for uploading a custom ambient noise file.
+ * Get a signed POST form for uploading a custom ambient noise file.
  */
 export const getAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPost = <ThrowOnError extends boolean = false>(options: Options<GetAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPostData, ThrowOnError>): RequestResult<GetAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPostResponses, GetAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPostErrors, ThrowOnError> => (options.client ?? client).post<GetAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPostResponses, GetAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPostErrors, ThrowOnError>({
     url: '/api/v1/workflow/ambient-noise/upload-url',
@@ -1657,9 +1657,9 @@ export const getSignedUrlApiV1S3SignedUrlGet = <ThrowOnError extends boolean = f
 export const getFileMetadataApiV1S3FileMetadataGet = <ThrowOnError extends boolean = false>(options: Options<GetFileMetadataApiV1S3FileMetadataGetData, ThrowOnError>): RequestResult<GetFileMetadataApiV1S3FileMetadataGetResponses, GetFileMetadataApiV1S3FileMetadataGetErrors, ThrowOnError> => (options.client ?? client).get<GetFileMetadataApiV1S3FileMetadataGetResponses, GetFileMetadataApiV1S3FileMetadataGetErrors, ThrowOnError>({ url: '/api/v1/s3/file-metadata', ...options });
 
 /**
- * Generate a presigned URL for direct CSV upload
+ * Get a signed POST form for a campaign CSV
  *
- * Generate a presigned PUT URL for direct CSV file upload to S3/MinIO.
+ * Get a signed POST form for direct CSV file upload to S3/MinIO.
  *
  * This endpoint enables browser-to-storage uploads without passing through the backend
  *
@@ -1668,9 +1668,9 @@ export const getFileMetadataApiV1S3FileMetadataGet = <ThrowOnError extends boole
  * * Files are stored with organization-scoped keys for multi-tenancy.
  *
  * Returns:
- * * upload_url: Presigned URL (valid for 15 minutes) for PUT request
+ * * upload_url, upload_fields: POST the fields, then the file, as multipart/form-data
  * * file_key: Unique storage key to use as source_id in campaign creation
- * * expires_in: URL expiration time in seconds
+ * * expires_in: Form lifetime in seconds
  */
 export const getPresignedUploadUrlApiV1S3PresignedUploadUrlPost = <ThrowOnError extends boolean = false>(options: Options<GetPresignedUploadUrlApiV1S3PresignedUploadUrlPostData, ThrowOnError>): RequestResult<GetPresignedUploadUrlApiV1S3PresignedUploadUrlPostResponses, GetPresignedUploadUrlApiV1S3PresignedUploadUrlPostErrors, ThrowOnError> => (options.client ?? client).post<GetPresignedUploadUrlApiV1S3PresignedUploadUrlPostResponses, GetPresignedUploadUrlApiV1S3PresignedUploadUrlPostErrors, ThrowOnError>({
     url: '/api/v1/s3/presigned-upload-url',
@@ -2179,16 +2179,16 @@ export const createOrUpdateEmbedTokenApiV1WorkflowWorkflowIdEmbedTokenPost = <Th
 });
 
 /**
- * Get presigned URL for document upload
+ * Get a signed POST form for a document
  *
- * Generate a presigned PUT URL for uploading a document.
+ * Get a signed POST form for uploading a document.
  *
  * This endpoint:
  * 1. Generates a unique document UUID for organizing the S3 key
- * 2. Generates a presigned S3/MinIO URL for uploading the file
- * 3. Returns the upload URL and document metadata
+ * 2. Signs a S3/MinIO POST form for uploading the file
+ * 3. Returns the form and document metadata
  *
- * After uploading to the returned URL, call /process-document to create
+ * After posting the form, call /process-document to create
  * the document record and trigger processing.
  *
  * Access Control:
@@ -2208,7 +2208,7 @@ export const getUploadUrlApiV1KnowledgeBaseUploadUrlPost = <ThrowOnError extends
  *
  * Trigger asynchronous processing of an uploaded document.
  *
- * This endpoint should be called after successfully uploading a file to the presigned URL.
+ * This endpoint should be called after the signed upload form was posted successfully.
  * It will:
  * 1. Create a document record in the database with the specified UUID
  * 2. Enqueue a background task to process the document (chunking and embedding)
@@ -2312,9 +2312,9 @@ export const searchChunksApiV1KnowledgeBaseSearchPost = <ThrowOnError extends bo
 });
 
 /**
- * Get presigned URLs for recording uploads
+ * Get signed POST forms for recording uploads
  *
- * Generate presigned PUT URLs for uploading one or more audio recordings.
+ * Get one signed POST form per audio recording to upload, in request order.
  */
 export const getUploadUrlsApiV1WorkflowRecordingsUploadUrlPost = <ThrowOnError extends boolean = false>(options: Options<GetUploadUrlsApiV1WorkflowRecordingsUploadUrlPostData, ThrowOnError>): RequestResult<GetUploadUrlsApiV1WorkflowRecordingsUploadUrlPostResponses, GetUploadUrlsApiV1WorkflowRecordingsUploadUrlPostErrors, ThrowOnError> => (options.client ?? client).post<GetUploadUrlsApiV1WorkflowRecordingsUploadUrlPostResponses, GetUploadUrlsApiV1WorkflowRecordingsUploadUrlPostErrors, ThrowOnError>({
     url: '/api/v1/workflow-recordings/upload-url',
