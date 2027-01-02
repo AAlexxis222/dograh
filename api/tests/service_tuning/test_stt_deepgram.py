@@ -204,14 +204,6 @@ async def test_nova_endpointing_null_omits_it():
 # --- Model-dependent drops are logged, one line per knob (#8) --------------
 
 
-@pytest.fixture
-def warnings():
-    records = []
-    sink = logger.add(lambda m: records.append(m.record["message"]), level="WARNING")
-    yield records
-    logger.remove(sink)
-
-
 def _dropped(warnings):
     return [w for w in warnings if w.startswith("service_tuning:")]
 

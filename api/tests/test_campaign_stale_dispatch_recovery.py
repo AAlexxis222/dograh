@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from api.db import db_client
 from api.db.models import QueuedRunModel, WorkflowRunModel
@@ -128,6 +128,30 @@ async def test_recovery_preserves_recent_and_provider_observed_calls(
         values["gathered_context"] = {}
     await make_uncertain(sessions, s.run.id, **values)
     assert await db_client.recover_stale_campaign_dispatches(stale_before=cutoff) == []
+
+
+@pytest.mark.asyncio
+async def test_a_workflow_variable_with_the_marker_name_does_not_stop_recovery(
+    finished_campaign, sessions
+):
+    s = finished_campaign
+    async with sessions() as session:
+        other = await session.scalar(
+            select(WorkflowRunModel.id)
+            .where(
+                WorkflowRunModel.campaign_id == s.campaign.id,
+                WorkflowRunModel.id != s.run.id,
+            )
+            .limit(1)
+        )
+    await make_uncertain(
+        sessions, other, gathered_context={"call_initiation_uncertain": "maybe"}
+    )
+    await make_uncertain(sessions, s.run.id)
+    pending = await db_client.recover_stale_campaign_dispatches(
+        stale_before=datetime.now(UTC) - timedelta(minutes=20)
+    )
+    assert [row["workflow_run_id"] for row in pending] == [s.run.id]
 
 
 @pytest.mark.asyncio

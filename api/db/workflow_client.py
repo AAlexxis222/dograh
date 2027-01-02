@@ -20,6 +20,7 @@ from api.db.models import (
     WorkflowModel,
     WorkflowRunModel,
 )
+from api.utils.postgres_json import readable_json
 from api.utils.workflow_revision import workflow_revision
 
 
@@ -41,6 +42,8 @@ class WorkflowClient(BaseDBClient):
         numbers, API triggers), not only from editor test calls. Later builder
         saves go to a draft via ``save_workflow_draft``.
         """
+        # Compared below with the stored document.
+        workflow_definition = readable_json(workflow_definition)
         async with self.async_session() as session:
 
             async def existing():
@@ -444,6 +447,8 @@ class WorkflowClient(BaseDBClient):
         If a draft already exists, it is updated in place.
         If no draft exists, a new one is created with the next version number.
         """
+        # Compared below with the stored document.
+        workflow_definition = readable_json(workflow_definition)
         async with self.async_session() as session:
             organization_id = await self._lock_workflow_model_catalog(
                 session, workflow_id
@@ -1378,6 +1383,8 @@ class WorkflowClient(BaseDBClient):
         """
         if not disposition_code:
             return
+        # Looked up below in the stored list.
+        disposition_code = readable_json(disposition_code)
 
         async with self.async_session() as session:
             result = await session.execute(

@@ -7,6 +7,7 @@ today so the refactor exposes the behaviour instead of changing it.
 """
 
 import re
+import secrets
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -17,12 +18,14 @@ from openai.types.responses import (
     ResponseFunctionToolCall,
     ResponseOutputItemAddedEvent,
     ResponseOutputItemDoneEvent,
+    ResponseReasoningItem,
     ResponseTextDeltaEvent,
 )
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     FunctionCallsFromLLMInfoFrame,
+    LLMMessagesAppendFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.llm_service import LLMService
@@ -34,6 +37,7 @@ from pipecat.services.openai.responses.llm import (
 from api.errors.knob_refusal import KnobRefusal
 from api.schemas.ai_model_configuration import EffectiveAIModelConfiguration
 from api.services.configuration.temperature import resolve_temperature
+from api.services.pipecat import service_tuning_specs
 from api.services.pipecat.openai_efforts import (
     _ROWS,
     row_for,
@@ -415,7 +419,9 @@ def test_an_untuned_conversation_starts_with_one_warning_of_the_tools_limit(mode
     assert ("to none" in said) is (model in ("gpt-6-luna", "gpt-6-sol"))
 
 
-def test_an_untuned_fallback_target_is_warned_of_by_its_own_name():
+def test_an_untuned_fallback_left_over_chat_is_warned_of_by_its_own_name(monkeypatch):
+    # On, the Responses API takes its tools and there is nothing to warn of.
+    monkeypatch.setattr(service_tuning_specs, "RESPONSES_API_AVAILABLE", False)
     _, warnings = _untuned_build(
         "openai", "gpt-4.1", fallback="gpt-6-luna", role="conversation"
     )
@@ -627,7 +633,8 @@ async def test_responses_sends_top_p_with_effort_none():
         ("gpt-6-sol", {"reasoning": {"effort": "low"}}),
     ],
 )
-def test_chat_refuses_a_model_that_cannot_take_tools_there(model, options):
+@pytest.mark.parametrize("role", [None, "conversation"])
+def test_chat_refuses_a_model_that_cannot_take_tools_there(model, options, role):
     # The service_tuning row reaches the LLM that carries the workflow's tools.
     with pytest.raises(HTTPException) as info:
         create_llm_service_from_provider(
@@ -635,6 +642,7 @@ def test_chat_refuses_a_model_that_cannot_take_tools_there(model, options):
             model=model,
             api_key="k",
             tuning={"llm": {"openai": {"options": options}}},
+            role=role,
         )
     detail = info.value.detail
     assert info.value.status_code == 400 and detail["code"] == "knob_out_of_range"
@@ -643,6 +651,56 @@ def test_chat_refuses_a_model_that_cannot_take_tools_there(model, options):
     # astra and 6.1-sol take no tools by chat at any effort ("never"), so the
     # hint must not offer effort none; luna and sol take them only with none.
     assert ("to none" in detail["hint"]) is (model in ("gpt-6-luna", "gpt-6-sol"))
+
+
+_SAMPLING = {"top_p": 0.5, "frequency_penalty": 0.3, "presence_penalty": 0.2}
+
+
+def _chat_llm(model, settings, *, provider="openai", effort=None, role="extraction"):
+    llm = {"_all": {"settings": settings}}
+    if effort:
+        llm["openai"] = {"options": {"reasoning": {"effort": effort}}}
+    return create_llm_service_from_provider(
+        provider=provider, model=model, api_key="k", tuning={"llm": llm}, role=role
+    )
+
+
+@pytest.mark.parametrize("role", ["extraction", "voicemail", "qa", "inference"])
+@pytest.mark.parametrize("setting", sorted(_SAMPLING))
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6-astra"])
+def test_chat_refuses_a_sampling_setting_next_to_an_effort_on_gpt6(
+    model, setting, role
+):
+    # These roles send no tools, so the limit on tools no longer stops them first.
+    with pytest.raises(HTTPException) as info:
+        _chat_llm(model, {setting: _SAMPLING[setting], "seed": 7}, role=role)
+    detail = info.value.detail
+    assert info.value.status_code == 400 and detail["code"] == "knob_out_of_range"
+    assert detail["where"] == f"llm.openai.settings.{setting}"
+    assert model in detail["reason"] and "'medium'" in detail["reason"]
+    # astra always reasons, so the hint must not offer effort none.
+    assert ("to none" in detail["hint"]) is (model == "gpt-6-luna")
+
+
+def test_the_conversations_gpt6_is_still_refused_for_its_tools_first():
+    with pytest.raises(HTTPException) as info:
+        _chat_llm("gpt-6-luna", _SAMPLING, role="conversation")
+    assert info.value.detail["where"] == "llm.openai.options.api"
+
+
+@pytest.mark.parametrize(
+    "model, provider, effort",
+    [
+        ("gpt-6-luna", "openai", "none"),
+        ("gpt-5-mini", "openai", None),
+        ("gpt-5.4", "openai", "low"),
+        ("gpt-6-luna", "atlascloud", None),
+    ],
+    ids=["gpt6_effort_none", "gpt5", "numbered_gpt5", "atlascloud"],
+)
+def test_chat_sends_the_sampling_settings_everywhere_else(model, provider, effort):
+    sent = chat_payload(_chat_llm(model, _SAMPLING, provider=provider, effort=effort))
+    assert {name: sent[name] for name in _SAMPLING} == _SAMPLING
 
 
 def test_atlascloud_keeps_todays_per_turn_behaviour_for_tools_over_chat():
@@ -677,8 +735,6 @@ def test_chat_checks_an_explicit_effort_on_the_gpt6_rows(model, effort):
 
 
 def test_the_responses_gate_stops_stored_workflows_at_run_start(monkeypatch):
-    from api.services.pipecat import service_tuning_specs
-
     monkeypatch.setattr(service_tuning_specs, "RESPONSES_API_AVAILABLE", False)
     with pytest.raises(HTTPException) as info:
         create_llm_service_from_provider(
@@ -808,6 +864,99 @@ def test_pipecats_own_table_is_switched_off():
     llm = _built_without_the_factory("gpt-6-luna")
     OpenAIResponsesHttpLLMService._maybe_apply_thinking_default(llm, params)
     assert params == {}
+
+
+# --- encrypted reasoning stays with the account that can read it --------------
+
+
+async def _reasoning_of_a_turn(llm):
+    """What a turn of ``llm`` that reasoned adds to the shared history."""
+    item = ResponseReasoningItem(
+        id="rs_1", type="reasoning", summary=[], encrypted_content="opaque"
+    )
+    done = ResponseOutputItemDoneEvent.model_construct(
+        type="response.output_item.done", item=item
+    )
+    await one_responses_turn(llm, [done])
+    frames = [call.args[0] for call in llm.push_frame.call_args_list]
+    (added,) = [f.messages for f in frames if isinstance(f, LLMMessagesAppendFrame)]
+    return added
+
+
+@pytest.mark.parametrize(
+    "target, same_maker",
+    [
+        ({"model": "gpt-5.4"}, True),
+        ({"model": "gpt-5.6"}, False),
+        ({"model": "gpt-4.1"}, False),
+        ({"api_key": secrets.token_hex(8)}, False),
+        ({"base_url": "https://eu.api.openai.com/v1"}, False),
+    ],
+    ids=[
+        "rebuilt",
+        "another_model",
+        "a_model_that_does_not_reason",
+        "another_account",
+        "another_address",
+    ],
+)
+async def test_encrypted_reasoning_reaches_only_the_model_and_connection_that_made_it(
+    target, same_maker, warnings
+):
+    primary = {
+        "provider": "openai",
+        "model": "gpt-5.4",
+        "api_key": secrets.token_hex(8),
+    }
+    rules = [{"condition": {"type": "error"}, "target": {**primary, **target}}]
+    llm = create_llm_service(
+        EffectiveAIModelConfiguration.model_validate(
+            {"llm": primary, "llm_fallback": {"rules": rules}}
+        ),
+        tuning=responses_tuning(),
+    )
+    one, other = llm._services
+    call = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": ""}}
+    spoken = [
+        {"role": "assistant", "content": "Un momento."},
+        {"role": "assistant", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+    ]
+    for maker, reader, carried in (
+        (one, one, True),
+        (one, other, same_maker),
+        (other, one, same_maker),
+    ):
+        reasoning = await _reasoning_of_a_turn(maker)
+        assert primary["api_key"] not in reasoning[0].llm
+        sent = await one_responses_turn(reader, history=[*reasoning, *spoken])
+        kinds = [item.get("type", item.get("role")) for item in sent["input"]]
+        assert ("reasoning" in kinds) is carried
+        assert {"assistant", "function_call", "function_call_output"} <= set(kinds)
+    # Leaving it out is expected, so it is not logged as an error.
+    assert not [w for w in warnings if "incompatible" in w]
+
+
+async def test_a_live_service_that_changes_model_does_not_send_its_old_reasoning():
+    llm = create_llm_service_from_provider(
+        "openai", "gpt-5.4", secrets.token_hex(8), tuning=responses_tuning()
+    )
+    reasoning = await _reasoning_of_a_turn(llm)
+    await llm._update_settings(type(llm._settings)(model="gpt-4.1"))
+    sent = await one_responses_turn(llm, history=reasoning)
+    assert [item["role"] for item in sent["input"]] == ["user"]
+
+
+def test_no_address_and_openais_own_are_the_same_connection():
+    key = secrets.token_hex(8)
+    settings = DograhOpenAIResponsesLLMService.Settings(model="gpt-5.4")
+    ids = {
+        DograhOpenAIResponsesLLMService(api_key=key, settings=settings, **address)
+        .get_llm_adapter()
+        .id_for_llm_specific_messages
+        for address in ({}, {"base_url": "https://api.openai.com/v1"})
+    }
+    assert len(ids) == 1
 
 
 # --- node-transition deferral, ported from the chat service ------------------

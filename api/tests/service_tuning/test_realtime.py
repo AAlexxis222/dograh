@@ -97,14 +97,6 @@ def test_grok_realtime_language_hint_es_is_sent_as_es_es(stored, sent):
     assert sp.audio.input.transcription.language_hint == sent
 
 
-@pytest.fixture
-def warnings():
-    records = []
-    sink = logger.add(lambda m: records.append(m.record["message"]), level="WARNING")
-    yield records
-    logger.remove(sink)
-
-
 @pytest.mark.parametrize("stored", ["en-US", "es-es", "", 5, ["es"], "x" * 500])
 def test_grok_realtime_language_hint_outside_the_set_is_dropped_at_build(
     stored, warnings

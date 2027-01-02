@@ -28,6 +28,7 @@ from api.services.pipecat.openai_efforts import (
     reasons,
     row_for,
     takes_temperature,
+    takes_top_p,
     wire_params,
 )
 from api.services.pipecat.openai_responses import DograhOpenAIResponsesLLMService
@@ -39,6 +40,7 @@ from api.services.pipecat.service_tuning import (
     build_settings,
     warn_dropped,
 )
+from api.services.pipecat.service_urls import goes_to_openai
 from pipecat.services.openai.base_llm import OpenAILLMSettings
 from pipecat.services.openai.llm import OpenAILLMService as BaseOpenAILLMService
 from pipecat.services.openai.responses.llm import OpenAIResponsesReasoningConfig
@@ -58,10 +60,15 @@ OPENAI_CHAT_WIRES = frozenset(
 OPENAI_BUILD_WIRES = frozenset(
     {ServiceProviders.OPENAI.value, ServiceProviders.ATLASCLOUD.value}
 )
+# The LLMs that send no tools, which no limit on tools concerns.
+_ROLES_WITHOUT_TOOLS = frozenset({"extraction", "voicemail", "qa", "inference"})
 _API_LABELS = {"chat_completions": "chat/completions", "responses": "the Responses API"}
 # Declared on ``OpenAILLMSettings`` but never read by the Responses service
 # (responses/llm.py:378-390 sends only temperature, top_p and the cap).
 _RESPONSES_UNREAD = frozenset({"frequency_penalty", "presence_penalty", "seed"})
+# What a model that reasons does not take. OpenAI's guide to gpt-6 names top_p; the
+# penalties are reported by third parties, on gpt-5.
+_SAMPLING = frozenset({"top_p", "frequency_penalty", "presence_penalty"})
 
 
 # Defined here and not in the factory, which imports this module.
@@ -115,11 +122,9 @@ def _reject_top_p_on_responses(
 ) -> None:
     """``top_p`` travels over Responses only where the row's rule lets it
     (UV-51d); anything else 400s every turn."""
-    if "top_p" not in plan.settings:
+    if "top_p" not in plan.settings or takes_top_p(model, effort):
         return
     rule = row_for(model).top_p
-    if rule == "any" or (rule == "only_with_effort_none" and effort == "none"):
-        return
     raise KnobRefusal(
         code="knob_out_of_range",
         where="llm.openai.settings.top_p",
@@ -136,15 +141,38 @@ def _reject_top_p_on_responses(
     )
 
 
+def _reject_sampling_by_chat(plan: TuningPlan, model: str, effort: str | None) -> None:
+    """The same limit over chat/completions, on the rows that check the effort there;
+    the older ones send these settings as they did."""
+    tuned = sorted(_SAMPLING & set(plan.settings))
+    row = row_for(model)
+    if not tuned or not row.chat_effort_checked or takes_top_p(model, effort):
+        return
+    raise KnobRefusal(
+        code="knob_out_of_range",
+        where=f"llm.openai.settings.{tuned[0]}",
+        reason=f"{model} takes no {', '.join(tuned)} over chat/completions with "
+        f"effort {effort!r}",
+        hint="remove it"
+        + (
+            " or set llm.openai.options.reasoning.effort to none"
+            if "none" in row.allowed
+            else ""
+        ),
+    )
+
+
 def _refuse_temperature(model: str, api: str) -> None:
     reason = f"llm temperature is not accepted by {model} over {_API_LABELS[api]}"
     if api == "chat_completions":
         # Today's text and status, pinned by the chat tests ("exponer ≠
-        # cambiar"); it predates the B0-28 shape.
+        # cambiar"); it predates the B0-28 shape, which goes as the cause.
+        where = "llm.*.settings.temperature"
+        hint = f"remove {where} or choose another model"
         raise HTTPException(
-            status_code=400,
-            detail=f"{reason}; remove llm.*.settings.temperature or choose "
-            "another model",
+            status_code=400, detail=f"{reason}; {hint}"
+        ) from KnobRefusal(
+            code="knob_out_of_range", where=where, reason=reason, hint=hint
         )
     raise KnobRefusal(
         code="knob_out_of_range",
@@ -272,7 +300,7 @@ def build_openai_llm(
         dropped = {"reasoning", "verbosity"} & set(options)
         warn_dropped(
             "options",
-            f"llm.{provider}",
+            f"llm.{ServiceProviders(provider).value}",
             model,
             dropped,
             "only a reasoning model takes reasoning_effort/verbosity",
@@ -284,13 +312,14 @@ def build_openai_llm(
     base = {"model": model, **_temperature_of(model, effort, temperature)}
     if api == "responses":
         return _responses_llm(api_key, model, wire, plan, base, kwargs)
-    # The service_tuning row reaches the LLM that carries the workflow's
-    # tools; tool-less builds (voicemail classifier, extraction, QA) get no
-    # row unless their scope opts in, so they are not checked here. Only
-    # ``llm.openai`` declares the options the refusal's hint names, so the
+    # Only ``llm.openai`` declares the options the refusal's hint names, so the
     # other wires (Atlas Cloud included) keep today's per-turn behaviour.
     tuned = plan != EMPTY_PLAN
-    if provider == ServiceProviders.OPENAI.value and (tuned or role == "conversation"):
+    if (
+        provider == ServiceProviders.OPENAI.value
+        and role not in _ROLES_WITHOUT_TOOLS
+        and (tuned or role == "conversation")
+    ):
         try:
             check_tools_by_chat(model, effort)
         except KnobRefusal as limit:
@@ -302,6 +331,12 @@ def build_openai_llm(
                 f"llm.openai runs untuned with effort {effort!r}: {limit.reason}, so "
                 f"turns that carry tools may be rejected; {limit.hint}"
             )
+    if provider == ServiceProviders.OPENAI.value:
+        _reject_sampling_by_chat(plan, model, effort)
     settings = build_settings(OpenAILLMSettings, base, plan)
     settings.extra.update(wire)
+    if goes_to_openai(provider, kwargs.get("base_url")):
+        # Every Responses request says so; over chat/completions the default is the
+        # OpenAI project's.
+        settings.extra["store"] = False
     return OpenAILLMService(api_key=api_key, settings=settings, **kwargs)
