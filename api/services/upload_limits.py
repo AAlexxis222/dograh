@@ -15,3 +15,6 @@ DOCUMENT = UploadLimits(5 * 1024 * 1024)
 RECORDING = UploadLimits(5 * 1024 * 1024)
 CAMPAIGN_CSV = UploadLimits(10 * 1024 * 1024, expires_in=900)
 AMBIENT_NOISE = UploadLimits(10 * 1024 * 1024)
+
+# A small compressed file can hold hours of audio, and playback keeps the decoded audio in memory.
+MAX_AUDIO_SECONDS = 15 * 60

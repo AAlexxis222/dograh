@@ -332,9 +332,10 @@ async def transcribe_audio(
     user=Depends(get_user),
 ):
     """Transcribe an uploaded audio file using MPS STT."""
+    audio_data = await file.read(RECORDING.max_bytes + 1)
+    if len(audio_data) > RECORDING.max_bytes:
+        raise HTTPException(status_code=413, detail="The audio file is too large")
     try:
-        audio_data = await file.read()
-
         if DEPLOYMENT_MODE == "oss":
             result = await mps_service_key_client.transcribe_audio(
                 audio_data=audio_data,
