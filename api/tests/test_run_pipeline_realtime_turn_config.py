@@ -204,6 +204,18 @@ def test_external_turn_stt_honors_an_explicit_min_words_request():
     assert strategies[0]._min_words == 4
 
 
+@pytest.mark.parametrize("min_words", [0, -1])
+def test_min_words_start_strategy_never_asks_for_less_than_one_word(min_words):
+    # The schema refuses these, but a document written straight to the store skips it.
+    # With no word required, an empty transcription would interrupt the agent.
+    strategies = _create_non_realtime_user_turn_start_strategies(
+        {"turn_start_strategy": "min_words", "turn_start_min_words": min_words},
+        uses_external_turns=False,
+    )
+
+    assert strategies[0]._min_words == 1
+
+
 @pytest.mark.parametrize("uses_external_turns", [False, True])
 @pytest.mark.parametrize(
     "config",
