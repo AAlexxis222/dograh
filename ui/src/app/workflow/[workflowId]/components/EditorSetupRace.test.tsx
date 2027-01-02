@@ -173,7 +173,7 @@ it("cannot save General while an audio is uploading, and saves it once it is the
     await act(async () => { fireEvent.change(document.querySelector("input[type=file]")!, { target: { files: [file] } }); });
     expect(saveButton.disabled).toBe(true);
     const uploaded = createUuid();
-    await act(async () => { answer({ data: { upload_url: "https://storage.test/office", storage_key: uploaded, storage_backend: "s3" } }); });
+    await act(async () => { answer({ data: { upload_url: "https://storage.test/office", upload_fields: {}, storage_key: uploaded, storage_backend: "s3" } }); });
     expect(saveButton.disabled).toBe(false);
     await click(saveButton);
     expect(lastSave().workflow_configurations.ambient_noise_configuration).toMatchObject({ enabled: true, storage_key: uploaded });

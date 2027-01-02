@@ -32,6 +32,7 @@ import { LANGUAGE_DISPLAY_NAMES } from "@/constants/languages";
 import { PostHogEvent } from "@/constants/posthog-events";
 import { useUserConfig } from "@/context/UserConfigContext";
 import { useAudioPlayback } from "@/hooks/useAudioPlayback";
+import { uploadToStorage } from "@/lib/directUpload";
 
 interface RecordingsDialogProps {
     open: boolean;
@@ -270,7 +271,7 @@ export const RecordingsDialog = ({
         setError(null);
 
         try {
-            // Step 1: Get presigned URLs for all files
+            // Step 1: Get signed upload forms for all files
             const uploadUrlResponse =
                 await getUploadUrlsApiV1WorkflowRecordingsUploadUrlPost({
                     body: {
@@ -290,19 +291,7 @@ export const RecordingsDialog = ({
 
             // Step 2: Upload all files to storage in parallel
             await Promise.all(
-                items.map(async (item: RecordingUploadResponseSchema, idx: number) => {
-                    const file = ready[idx].file;
-                    const uploadResponse = await fetch(item.upload_url, {
-                        method: "PUT",
-                        body: file,
-                        headers: {
-                            "Content-Type": file.type || "audio/wav",
-                        },
-                    });
-                    if (!uploadResponse.ok) {
-                        throw new Error(`File upload failed for ${file.name}`);
-                    }
-                })
+                items.map((item: RecordingUploadResponseSchema, idx: number) => uploadToStorage(item, ready[idx].file))
             );
 
             // Step 3: Create all recording records

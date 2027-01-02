@@ -14,9 +14,10 @@ from api.services.campaign.source_sync import (
     ValidationResult,
 )
 from api.services.storage import storage_fs
+from api.services.upload_limits import CAMPAIGN_CSV
 from api.utils.storage_keys import is_under_org_prefix
 
-MAX_CAMPAIGN_CSV_BYTES = 10_485_760  # same limit as PresignedUploadUrlRequest.file_size
+MAX_CAMPAIGN_CSV_BYTES = CAMPAIGN_CSV.max_bytes  # the upload form's own limit
 # Memory bounds, not product limits: a contact row needs about 10 bytes. The others bound
 # what the sync adds to a file: the cells padding short rows to the header's width, and
 # the header names stored on every row. The byte cap alone bounds the file's own cells.

@@ -15,9 +15,10 @@ from api.db.models import KnowledgeBaseChunkModel
 from api.services.gen_ai import build_embedding_service
 from api.services.mps_service_key_client import mps_service_key_client
 from api.services.storage import storage_fs
+from api.services.upload_limits import DOCUMENT
 from api.utils.storage_keys import is_under_org_prefix
 
-MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024
+MAX_FILE_SIZE_BYTES = DOCUMENT.max_bytes
 EMBEDDING_BATCH_SIZE = 64
 
 

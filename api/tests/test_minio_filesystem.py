@@ -164,12 +164,22 @@ async def test_internal_signed_url_is_presigned_for_the_internal_endpoint(minio_
     assert parse_qs(parts.query)["X-Amz-Expires"] == ["3600"]
 
 
-async def test_upload_url_is_a_presigned_put(minio_calls):
-    url = await _fs().aget_presigned_put_url("campaigns/7/contacts.csv", expiration=900)
-    parts = urlsplit(url)
-    assert parts.netloc == "voice.example.com"
-    assert parse_qs(parts.query)["X-Amz-Expires"] == ["900"]
-    assert parse_qs(parts.query)["X-Amz-Signature"][0]
+async def _upload_form(fs: MinioFileSystem):
+    return await fs.aget_presigned_post(
+        file_path="campaigns/7/contacts.csv",
+        content_type="text/csv",
+        max_size=10,
+        expiration=900,
+    )
+
+
+async def test_upload_is_a_signed_post_to_the_public_bucket(minio_calls):
+    fs = MinioFileSystem(
+        endpoint="minio:9000", public_endpoint="https://Voice.Example.com"
+    )
+    form = await _upload_form(fs)
+    assert form["url"] == "https://voice.example.com/voice-audio/"
+    assert form["fields"]["x-amz-signature"]
 
 
 async def test_urls_are_signed_for_the_configured_region(minio_calls):
@@ -180,11 +190,11 @@ async def test_urls_are_signed_for_the_configured_region(minio_calls):
     urls = [
         await fs.aget_signed_url("recordings/42.wav"),
         await fs.aget_signed_url("recordings/42.wav", use_internal_endpoint=True),
-        await fs.aget_presigned_put_url("campaigns/7/contacts.csv"),
     ]
-    for url in urls:
-        credential = parse_qs(urlsplit(url).query)["X-Amz-Credential"][0]
-        assert credential.endswith("/eu-west-1/s3/aws4_request"), url
+    credentials = [parse_qs(urlsplit(url).query)["X-Amz-Credential"][0] for url in urls]
+    credentials.append((await _upload_form(fs))["fields"]["x-amz-credential"])
+    for credential in credentials:
+        assert credential.endswith("/eu-west-1/s3/aws4_request"), credential
 
 
 async def test_urls_are_signed_for_the_lowercase_host_browsers_send(minio_calls):

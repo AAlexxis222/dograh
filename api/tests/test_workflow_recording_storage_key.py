@@ -86,7 +86,7 @@ async def test_create_accepts_a_key_of_the_own_org(recordings_api):
 
 
 async def test_upload_url_key_is_accepted_by_the_shared_pattern(recordings_api):
-    put_url = AsyncMock(return_value="https://upload.example/put")
+    sign = AsyncMock(return_value={"url": "https://upload.example/", "fields": {}})
     with (
         patch.object(
             workflow_recording,
@@ -96,7 +96,7 @@ async def test_upload_url_key_is_accepted_by_the_shared_pattern(recordings_api):
         patch.object(
             workflow_recording,
             "storage_fs",
-            SimpleNamespace(aget_presigned_put_url=put_url),
+            SimpleNamespace(aget_presigned_post=sign),
         ),
     ):
         response = await recordings_api.http.post(
@@ -123,7 +123,9 @@ async def test_upload_url_gives_a_name_without_one_a_fallback(recordings_api, fi
             workflow_recording,
             "storage_fs",
             SimpleNamespace(
-                aget_presigned_put_url=AsyncMock(return_value="https://upload/put")
+                aget_presigned_post=AsyncMock(
+                    return_value={"url": "https://upload/", "fields": {}}
+                )
             ),
         ),
     ):

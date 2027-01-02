@@ -11,7 +11,7 @@ vi.mock("../components/EmbedDialog", () => ({ EmbedDialog: () => null }));
 vi.mock("@/client/sdk.gen", async (original) => ({
     ...(await original<object>()),
     getAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPost: vi.fn(async () => ({
-        data: { upload_url: "http://storage.test/put", storage_key: "up.wav", storage_backend: "s3" },
+        data: { upload_url: "http://storage.test/bucket/", upload_fields: { key: "up.wav" }, storage_key: "up.wav", storage_backend: "s3" },
     })),
 }));
 vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
@@ -290,6 +290,14 @@ describe("general settings taken from the organization", () => {
             expect(save.mock.lastCall![0].set.map(({ value }) => value)).toEqual(["up.wav", "new.wav"]);
         },
     );
+
+    it("posts the signed form to storage with the audio in it", async () => {
+        const { container } = open({});
+        await act(async () => { upload(container); });
+        const [url, request] = vi.mocked(fetch).mock.lastCall!;
+        expect([url, request?.method]).toEqual(["http://storage.test/bucket/", "POST"]);
+        expect([...(request!.body as FormData).keys()]).toEqual(["key", "file"]);
+    });
 
     it("offers no other way back while an upload is in flight, and shows the file once it lands", async () => {
         let land: (response: object) => void = () => {};

@@ -124,7 +124,7 @@ AWS_SECRET_ACCESS_KEY=...
 ```
 
 <Note>
-Presigned URLs point at `S3_ENDPOINT_URL`, so that host must be reachable from the browser. Because browsers fetch transcripts cross-origin, the bucket also needs a CORS rule allowing your app's origin for `GET`/`HEAD` — configure this on the storage server (e.g. via `PutBucketCors`), not in Dograh.
+Presigned URLs point at `S3_ENDPOINT_URL`, so that host must be reachable from the browser. Because browsers fetch transcripts cross-origin, the bucket also needs a CORS rule allowing your app's origin for `POST` (browser uploads) and `GET`/`HEAD` — configure this on the storage server (e.g. via `PutBucketCors`), not in Dograh.
 </Note>
 
 ---

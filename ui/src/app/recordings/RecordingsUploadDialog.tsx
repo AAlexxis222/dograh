@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { LANGUAGE_DISPLAY_NAMES } from "@/constants/languages";
+import { uploadToStorage } from "@/lib/directUpload";
 interface RecordingsUploadDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
@@ -232,17 +233,7 @@ export const RecordingsUploadDialog = ({
             const items = uploadUrlResponse.data.items;
 
             await Promise.all(
-                items.map(async (item: RecordingUploadResponseSchema, idx: number) => {
-                    const file = ready[idx].file;
-                    const uploadResponse = await fetch(item.upload_url, {
-                        method: "PUT",
-                        body: file,
-                        headers: { "Content-Type": file.type || "audio/wav" },
-                    });
-                    if (!uploadResponse.ok) {
-                        throw new Error(`File upload failed for ${file.name}`);
-                    }
-                })
+                items.map((item: RecordingUploadResponseSchema, idx: number) => uploadToStorage(item, ready[idx].file))
             );
 
             await createRecordingsApiV1WorkflowRecordingsPost({

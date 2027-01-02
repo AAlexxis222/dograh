@@ -1,14 +1,15 @@
 import asyncio
 import io
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
 from loguru import logger
 from minio import Minio
+from minio.datatypes import PostPolicy
 from minio.error import S3Error
 
-from .base import AsyncReadable, BaseFileSystem
+from .base import AsyncReadable, BaseFileSystem, PresignedPost
 
 # Buckets whose policy this process may not delete (AccessDenied): each one is warned about once.
 _POLICY_NOT_CHECKED_WARNED: set[str] = set()
@@ -17,8 +18,8 @@ _POLICY_NOT_CHECKED_WARNED: set[str] = set()
 class MinioFileSystem(BaseFileSystem):
     """MinIO implementation of the filesystem interface for OSS users.
 
-    The bucket is private: it carries no bucket policy, and every URL handed out is
-    presigned for the host that will send it.
+    The bucket is private: it carries no bucket policy, every URL handed out is
+    presigned for the host that will send it, and uploads are signed POST forms.
     - endpoint (host:port) + secure (bool): the SDK's container-to-container address,
       also used to sign URLs for internal callers.
     - public_endpoint (an origin, e.g. "https://example.com"): the address browsers use.
@@ -66,6 +67,7 @@ class MinioFileSystem(BaseFileSystem):
             )
 
         self.bucket_name = bucket_name
+        self._public_origin = f"{public.scheme}://{public.netloc.lower()}"
         # Client for internal operations (uploads, etc.)
         self.client = Minio(
             endpoint, access_key=access_key, secret_key=secret_key, secure=secure
@@ -215,25 +217,21 @@ class MinioFileSystem(BaseFileSystem):
         except S3Error:
             return None
 
-    async def aget_presigned_put_url(
-        self,
-        file_path: str,
-        expiration: int = 900,
-        content_type: str = "text/csv",
-        max_size: int = 10_485_760,
-    ) -> Optional[str]:
-        """Presigned PUT URL for a direct upload from the browser.
-
-        MinIO's presigned PUT binds the key and the expiry only: content_type and max_size are
-        not part of the signature.
-        """
-        try:
-            return self._public_signer.presigned_put_object(
-                self.bucket_name, file_path, expires=timedelta(seconds=expiration)
-            )
-        except Exception as e:
-            logger.error(f"Error generating MinIO upload URL: {e}")
-            return None
+    async def aget_presigned_post(
+        self, *, file_path: str, content_type: str, max_size: int, expiration: int
+    ) -> PresignedPost:
+        policy = PostPolicy(
+            self.bucket_name, datetime.now(UTC) + timedelta(seconds=expiration)
+        )
+        policy.add_equals_condition("key", file_path)
+        policy.add_equals_condition("Content-Type", content_type)
+        policy.add_content_length_range_condition(1, max_size)
+        # The SDK returns the signature fields only: the form also carries the two exact values.
+        signed = self._public_signer.presigned_post_policy(policy)
+        return {
+            "url": f"{self._public_origin}/{self.bucket_name}/",
+            "fields": {**signed, "key": file_path, "Content-Type": content_type},
+        }
 
     async def adownload_file(self, source_path: str, local_path: str) -> bool:
         """Download a file from MinIO to local path."""

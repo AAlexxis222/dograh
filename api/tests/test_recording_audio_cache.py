@@ -79,7 +79,7 @@ def recordings(monkeypatch, tmp_path):
     storage_factory = Mock(return_value=object())
     monkeypatch.setattr(storage, "get_storage_for_backend", storage_factory)
 
-    async def download(key, backend, get_storage):
+    async def download(key, backend, get_storage, *, max_bytes):
         get_storage(backend)
         path = tmp_path / f"download-{download_mock.await_count}.wav"
         path.write_text(key)
@@ -287,10 +287,10 @@ async def test_warm_and_concurrent_calls_share_one_download(recordings):
     entered, release = asyncio.Event(), asyncio.Event()
     original = recordings.download.side_effect
 
-    async def held_download(*args):
+    async def held_download(*args, **kwargs):
         entered.set()
         await release.wait()
-        return await original(*args)
+        return await original(*args, **kwargs)
 
     recordings.download.side_effect = held_download
     warming = asyncio.create_task(cache.warm_recording_cache(1, 8000))
