@@ -9,7 +9,10 @@ import api.db
 from api.services.security.egress_guard import EgressBlocked
 from api.services.telephony import call_transfer_manager
 from api.services.telephony.providers.ari.external_pbx import create_adapter, vicidial
-from api.services.telephony.providers.ari.strategies import ARIBridgeSwapStrategy
+from api.services.telephony.providers.ari.strategies import (
+    ARIBridgeSwapStrategy,
+    CallScope,
+)
 
 
 @pytest.mark.asyncio
@@ -28,7 +31,7 @@ async def test_bridge_swap_preserves_context_saved_after_its_read(monkeypatch):
         api.db,
         "db_client",
         SimpleNamespace(
-            get_workflow_run_by_id=AsyncMock(
+            get_workflow_run=AsyncMock(
                 return_value=SimpleNamespace(gathered_context=snapshot)
             ),
             update_workflow_run=AsyncMock(side_effect=save_patch),
@@ -54,7 +57,8 @@ async def test_bridge_swap_preserves_context_saved_after_its_read(monkeypatch):
         request.return_value.__aenter__.return_value = SimpleNamespace(status=204)
     monkeypatch.setattr(aiohttp, "ClientSession", lambda **_: session)
 
-    result = await ARIBridgeSwapStrategy().execute_transfer(
+    scope = CallScope(workflow_run_id=123, organization_id=1, configuration_id=10)
+    result = await ARIBridgeSwapStrategy(scope).execute_transfer(
         {
             "channel_id": "caller-chan",
             "ari_endpoint": "http://asterisk.test:8088",

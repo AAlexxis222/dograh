@@ -111,6 +111,15 @@ class TransferRedisChannels:
         return f"transfer:by_call_sid:{original_call_sid}"
 
     @staticmethod
+    def transfer_context_by_run_key(workflow_run_id: int) -> str:
+        """Redis key for the workflow_run_id -> transfer_id secondary index.
+
+        For carriers whose call ids are not unique: two PBXs can have the same
+        caller channel id in a transfer at once.
+        """
+        return f"transfer:by_run:{workflow_run_id}"
+
+    @staticmethod
     def transfer_step_key(transfer_id: str, step: str) -> str:
         """Key used to make provider webhook side effects idempotent."""
         return f"transfer:step:{transfer_id}:{step}"

@@ -13,7 +13,7 @@ from api.services.telephony.factory import load_credentials_for_transport
 
 from .external_pbx import create_adapter
 from .serializers import AsteriskFrameSerializer
-from .strategies import ARIBridgeSwapStrategy, ARIHangupStrategy
+from .strategies import ARIBridgeSwapStrategy, ARIHangupStrategy, CallScope
 
 
 async def create_transport(
@@ -42,14 +42,20 @@ async def create_transport(
             f"Required: ari_endpoint, app_name, app_password"
         )
 
+    scope = CallScope(
+        workflow_run_id=workflow_run_id,
+        organization_id=organization_id,
+        configuration_id=telephony_configuration_id,
+    )
     serializer = AsteriskFrameSerializer(
         channel_id=channel_id,
         ari_endpoint=ari_endpoint,
         app_name=app_name,
         app_password=app_password,
-        transfer_strategy=ARIBridgeSwapStrategy(),
+        transfer_strategy=ARIBridgeSwapStrategy(scope),
         hangup_strategy=ARIHangupStrategy(
-            external_pbx_adapter=create_adapter(config.get("external_pbx"))
+            external_pbx_adapter=create_adapter(config.get("external_pbx")),
+            scope=scope,
         ),
         params=AsteriskFrameSerializer.InputParams(
             asterisk_sample_rate=audio_config.transport_in_sample_rate,

@@ -4,11 +4,17 @@ This module contains the business logic for Asterisk ARI call operations.
 """
 
 import asyncio
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict
 
 from loguru import logger
 from pipecat.serializers.call_strategies import HangupStrategy, TransferStrategy
 
+from api.services.telephony.providers.ari.channel_registry import (
+    CHANNEL_KEY_PREFIX,
+    TRANSFER_CHANNEL_KEY_PREFIX,
+    scoped_key,
+)
 from api.services.telephony.providers.ari.egress import ari_session
 
 if TYPE_CHECKING:
@@ -20,6 +26,35 @@ if TYPE_CHECKING:
 _BYE_POLL_INTERVAL_SECS = 0.15
 
 
+@dataclass(frozen=True)
+class CallScope:
+    """The run a media pipeline was started for, and whose PBX it is on."""
+
+    workflow_run_id: int
+    organization_id: int
+    # None only on outbound runs without one; those are under the shared key.
+    configuration_id: int | None
+
+    async def run_of_caller(self, redis: Any, channel_id: str) -> Any:
+        """This call's run while its caller channel is mapped, else None.
+
+        The mapping only tells that the caller has not left. Its value is not
+        used: an earlier manager wrote inbound channels under the shared key too,
+        where it can be the run of another PBX that uses the same channel id.
+        """
+        from api.db import db_client
+
+        shared = f"{CHANNEL_KEY_PREFIX}{channel_id}"
+        if not (
+            await redis.get(scoped_key(self.configuration_id, shared))
+            or await redis.get(shared)
+        ):
+            return None
+        return await db_client.get_workflow_run(
+            self.workflow_run_id, organization_id=self.organization_id
+        )
+
+
 class ARIBridgeSwapStrategy(TransferStrategy):
     """Implements bridge swap transfer for Asterisk ARI.
 
@@ -27,6 +62,9 @@ class ARIBridgeSwapStrategy(TransferStrategy):
     bridges, managing transfer contexts, and publishing
     transfer completion events.
     """
+
+    def __init__(self, scope: CallScope):
+        self._scope = scope
 
     async def execute_transfer(self, context: Dict[str, Any]) -> bool:
         """Execute bridge swap transfer for Asterisk ARI."""
@@ -62,7 +100,9 @@ class ARIBridgeSwapStrategy(TransferStrategy):
 
             # 1. Find active transfer context for this caller channel
             transfer_context = (
-                await call_transfer_manager.find_transfer_context_for_call(channel_id)
+                await call_transfer_manager.find_transfer_context_for_call(
+                    channel_id, workflow_run_id=self._scope.workflow_run_id
+                )
             )
             if not transfer_context:
                 logger.error(
@@ -77,14 +117,8 @@ class ARIBridgeSwapStrategy(TransferStrategy):
 
             # 2. Get workflow run to find current bridge and external media channel
             redis = aioredis.from_url(REDIS_URL, decode_responses=True)
-            workflow_run_id = await redis.get(f"ari:channel:{channel_id}")
-            if not workflow_run_id:
-                logger.error(
-                    f"[ARI Transfer] No workflow run found for caller {channel_id}"
-                )
-                return False
-
-            workflow_run = await db_client.get_workflow_run_by_id(int(workflow_run_id))
+            workflow_run_id = self._scope.workflow_run_id
+            workflow_run = await self._scope.run_of_caller(redis, channel_id)
             if not workflow_run or not workflow_run.gathered_context:
                 logger.error(
                     f"[ARI Transfer] No workflow context found for run {workflow_run_id}"
@@ -119,7 +153,7 @@ class ARIBridgeSwapStrategy(TransferStrategy):
                 # Set transfer state to prevent StasisEnd auto-teardown and
                 # persist the transferred pair for post-handoff participant cleanup.
                 await db_client.update_workflow_run(
-                    run_id=int(workflow_run_id),
+                    run_id=workflow_run_id,
                     gathered_context={
                         "transfer_state": "in-progress",
                         "transfer_bridge_id": bridge_id,
@@ -193,7 +227,8 @@ class ARIBridgeSwapStrategy(TransferStrategy):
             )
 
             # 5. Clean up transfer context after successful completion
-            await redis.delete(f"ari:transfer_channel:{destination_channel_id}")
+            shared = f"{TRANSFER_CHANNEL_KEY_PREFIX}{destination_channel_id}"
+            await redis.delete(shared, scoped_key(self._scope.configuration_id, shared))
 
             call_transfer_manager = await get_call_transfer_manager()
             await call_transfer_manager.remove_transfer_context(
@@ -209,8 +244,14 @@ class ARIBridgeSwapStrategy(TransferStrategy):
 class ARIHangupStrategy(HangupStrategy):
     """Implements hangup for Asterisk ARI channels."""
 
-    def __init__(self, external_pbx_adapter: "ExternalPBXAdapter | None" = None):
+    def __init__(
+        self,
+        external_pbx_adapter: "ExternalPBXAdapter | None" = None,
+        *,
+        scope: CallScope,
+    ):
         self._external_pbx_adapter = external_pbx_adapter
+        self._scope = scope
 
     async def execute_hangup(self, context: Dict[str, Any]) -> bool:
         """Hang up the Asterisk channel via ARI REST API."""
@@ -329,7 +370,7 @@ class ARIHangupStrategy(HangupStrategy):
         """If configured, hang up the external PBX's customer leg first.
 
         Reuses the same channel->run lookup the transfer strategy uses
-        (Redis ``ari:channel:{id}`` -> run_id -> ``initial_context``).
+        (``CallScope.run_of_caller`` -> ``initial_context``).
 
         Returns how long the caller should wait for the PBX to send its own BYE
         before deleting the channel. Zero whenever Dograh has to end the call
@@ -342,13 +383,9 @@ class ARIHangupStrategy(HangupStrategy):
             import redis.asyncio as aioredis
 
             from api.constants import REDIS_URL
-            from api.db import db_client
 
             redis = aioredis.from_url(REDIS_URL, decode_responses=True)
-            run_id = await redis.get(f"ari:channel:{channel_id}")
-            if not run_id:
-                return 0.0
-            run = await db_client.get_workflow_run_by_id(int(run_id))
+            run = await self._scope.run_of_caller(redis, channel_id)
             if not run:
                 return 0.0
             identity = (run.initial_context or {}).get("external_pbx_call")

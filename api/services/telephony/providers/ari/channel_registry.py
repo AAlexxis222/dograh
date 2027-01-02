@@ -11,6 +11,12 @@ event that releases its concurrency slot and finalizes its workflow run.
 
 Explicit origination errors remove the mapping. Transport failures leave it
 until destruction or expiry because Asterisk may have accepted the call.
+
+Asterisk numbers its own channels (epoch.sequence), so two PBXs reuse an ID, and
+a PBX can send any ID it likes. An ID received from a PBX is therefore only ever
+written under that PBX's configuration (``scoped_key``). The shared keys hold IDs
+Dograh generates, which are unique, and what earlier versions wrote; whoever reads
+one checks who owns the run it names.
 """
 
 from __future__ import annotations
@@ -21,10 +27,17 @@ from loguru import logger
 from api.constants import REDIS_URL
 
 CHANNEL_KEY_PREFIX = "ari:channel:"
+TRANSFER_CHANNEL_KEY_PREFIX = "ari:transfer_channel:"
 
 # Long enough to outlive any call, short enough that a mapping whose teardown
 # never ran cannot accumulate. Cleanup deletes the key; this is the backstop.
 CHANNEL_KEY_TTL = 3600
+
+
+def scoped_key(configuration_id: int, shared_key: str) -> str:
+    """``shared_key`` as one ARI configuration sees it, out of reach of the others."""
+    return f"ari:config:{configuration_id}:{shared_key.removeprefix('ari:')}"
+
 
 _redis_client: aioredis.Redis | None = None
 
