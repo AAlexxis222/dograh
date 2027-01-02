@@ -1,9 +1,9 @@
 """What ``_run_pipeline`` wires to decide when the agent listens and speaks.
 
 One started call per turn mode and per setting that changes its turns. Everything
-asserted is read from the captured pipeline or from what the call asks of the
-engine, never from the functions that assemble it, so the assembly can move
-without touching this file.
+asserted is read from the captured pipeline, from what the call asks of the engine
+or from what it logs, never from the functions that assemble it, so the assembly
+can move without touching this file.
 """
 
 import asyncio
@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregator
 from pipecat.tests.mock_transport import MockTransport
@@ -202,6 +203,8 @@ CASES = {
         {"user_turn_stop_timeout": 12.5},
         {**REALTIME, "stop_timeout": 12.5},
     ),
+    # A realtime call has no STT whose turns could be replaced by local ones.
+    "local_source_realtime": (_realtime("gpt-realtime-2"), HYBRID_TURN, REALTIME),
     "realtime_gpt_live": (
         _realtime("gpt-live-1"),
         {},
@@ -366,3 +369,16 @@ async def test_each_turn_mode_wires_its_own_listening(stored_run, case):
     models, run_configurations, expected = CASES[case]
     processors, greeted = await _start_call(stored_run, models, run_configurations)
     assert _observed_wiring(processors, greeted) == expected
+
+
+async def test_the_turn_log_line_names_the_run_of_the_call(stored_run):
+    lines = []
+    sink = logger.add(
+        lambda message: lines.append(message.record["message"]), level="INFO"
+    )
+    try:
+        await _start_call(stored_run, {}, {})
+    finally:
+        logger.remove(sink)
+    [line] = [line for line in lines if "Non-realtime interrupt strategy" in line]
+    assert line.startswith(f"[run {stored_run.id}] ")

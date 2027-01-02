@@ -1,7 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from typing import Optional
 
 from fastapi import HTTPException
@@ -14,18 +13,9 @@ from api.schemas.answer_supervisor import (
     resolve_answer_supervisor_config,
     resolve_listening_window_ms,
 )
-from api.schemas.turn_configuration import (
-    DEFAULT_HYBRID_HOLD_MS,
-    DEFAULT_HYBRID_WAIT_MS,
-    MAX_HYBRID_HOLD_MS,
-    MAX_HYBRID_WAIT_MS,
-)
 from api.schemas.workflow_configurations import (
     DEFAULT_MAX_CALL_DURATION_SECONDS,
     DEFAULT_MAX_USER_IDLE_TIMEOUT_SECONDS,
-    DEFAULT_SMART_TURN_STOP_SECS,
-    DEFAULT_TURN_START_MIN_WORDS,
-    DEFAULT_TURN_START_STRATEGY,
     PromptVariablesConfiguration,
     WorkflowConfigurationDefaults,
 )
@@ -53,6 +43,8 @@ from api.services.pipecat.audio_mixer import scope_ambient_noise_to_org
 from api.services.pipecat.call_opening import OpeningInputGate
 from api.services.pipecat.call_start_models import resolve_call_start_models
 from api.services.pipecat.classifier_llm import create_classifier_llm
+from api.services.pipecat.engines.contract import resolve_user_turn_stop_timeout
+from api.services.pipecat.engines.turn.assembly import build_turn_setup
 from api.services.pipecat.event_handlers import (
     register_audio_data_handler,
     register_event_handlers,
@@ -94,7 +86,6 @@ from api.services.pipecat.tracing_config import (
 )
 from api.services.pipecat.transcript_log_coordinator import TranscriptLogCoordinator
 from api.services.pipecat.transport_setup import create_webrtc_transport
-from api.services.pipecat.turns.absorber import TurnSignalAbsorberProcessor
 from api.services.pipecat.turns.hybrid_user_aggregator import build_context_aggregators
 from api.services.pipecat.worker_runner import (
     create_worker_runner,
@@ -109,10 +100,7 @@ from api.services.workflow.answer_classification_service import (
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.initial_context import merge_external_initial_context
 from api.services.workflow.pipecat_engine import PipecatEngine
-from api.services.workflow.voz_bug_18 import resolve_turn_start
 from api.services.workflow.workflow_graph import WorkflowGraph
-from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
-from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.processors.aggregators.llm_response_universal import (
@@ -124,20 +112,13 @@ from pipecat.turns.user_mute import (
     CallbackUserMuteStrategy,
     FunctionCallUserMuteStrategy,
 )
-from pipecat.turns.user_start import (
-    ExternalUserTurnStartStrategy,
-    MinWordsUserTurnStartStrategy,
-)
-from pipecat.turns.user_start.transcription_user_turn_start_strategy import (
-    TranscriptionUserTurnStartStrategy,
-)
+from pipecat.turns.user_start import ExternalUserTurnStartStrategy
 from pipecat.turns.user_start.vad_user_turn_start_strategy import (
     VADUserTurnStartStrategy,
 )
 from pipecat.turns.user_stop import (
     ExternalUserTurnStopStrategy,
     SpeechTimeoutUserTurnStopStrategy,
-    TurnAnalyzerUserTurnStopStrategy,
 )
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.utils.enums import RealtimeFeedbackType
@@ -145,9 +126,6 @@ from pipecat.utils.run_context import set_current_org_id, set_current_run_id
 
 # Setup tracing if enabled
 ensure_tracing()
-
-DEFAULT_USER_TURN_STOP_TIMEOUT = 5.0
-EXTERNAL_TURN_USER_STOP_TIMEOUT = 30.0
 
 
 def _create_answer_supervisor(
@@ -205,74 +183,6 @@ def _create_user_mute_strategies(engine, answer_supervisor):
     return strategies
 
 
-def _resolve_user_turn_stop_timeout(
-    run_configs: dict, *, uses_external_turns: bool
-) -> float:
-    if "user_turn_stop_timeout" in run_configs:
-        return float(run_configs["user_turn_stop_timeout"])
-    if uses_external_turns:
-        return EXTERNAL_TURN_USER_STOP_TIMEOUT
-    return DEFAULT_USER_TURN_STOP_TIMEOUT
-
-
-@dataclass(frozen=True)
-class HybridTurn:
-    wait_ms: int
-    hold_ms: int
-
-
-def _hybrid_knob(hybrid: dict, key: str, default: int, maximum: int) -> int:
-    """A document written straight to the store bypasses the schema, and the cascade
-    clamps numbers only: a value it cannot bound falls back to the default here rather
-    than failing the call at pipeline construction."""
-    try:
-        value = int(hybrid.get(key, default))
-    except (TypeError, ValueError):
-        return default
-    return min(max(value, 0), maximum)
-
-
-def resolve_hybrid_turn(
-    run_configs: dict,
-    *,
-    uses_external_turns: bool,
-    is_realtime: bool,
-    workflow_run_id: int | None = None,
-) -> HybridTurn | None:
-    """``turn.source=local`` over a server-turn STT enables the hybrid (spec §6.1.1).
-
-    Realtime pipelines have no STT stage; ``local`` with an STT that has no server turns
-    is already what the local strategies do. ``stt`` is accepted and, until part 2 can
-    reject it at PUT time, falls back to today's behaviour with a warning.
-
-    ``workflow_run_id`` only prefixes that warning, so the line can be read next to the
-    other turn decisions of the same run.
-    """
-    turn = run_configs.get("turn")
-    if not isinstance(turn, dict):
-        turn = {}
-    source = turn.get("source", "auto")
-    if source == "stt" and not uses_external_turns:
-        logger.warning(
-            f"[run {workflow_run_id}] turn.source=stt requested but the STT emits no "
-            "turn signals; using auto"
-        )
-        return None
-    if source != "local" or is_realtime or not uses_external_turns:
-        return None
-    hybrid = turn.get("hybrid")
-    if not isinstance(hybrid, dict):
-        hybrid = {}
-    return HybridTurn(
-        wait_ms=_hybrid_knob(
-            hybrid, "wait_ms", DEFAULT_HYBRID_WAIT_MS, MAX_HYBRID_WAIT_MS
-        ),
-        hold_ms=_hybrid_knob(
-            hybrid, "hold_ms", DEFAULT_HYBRID_HOLD_MS, MAX_HYBRID_HOLD_MS
-        ),
-    )
-
-
 def build_user_aggregator_params(**params) -> LLMUserAggregatorParams:
     """Single construction point for user aggregator params.
 
@@ -280,61 +190,6 @@ def build_user_aggregator_params(**params) -> LLMUserAggregatorParams:
     behaviour until a measured decision changes it (VOZ-AC-B2-28).
     """
     return LLMUserAggregatorParams(empty_user_turn=None, **params)
-
-
-def _resolve_turn_start_min_words(run_configs: dict) -> int:
-    min_words = run_configs.get("turn_start_min_words")
-    return max(
-        1,
-        int(DEFAULT_TURN_START_MIN_WORDS if min_words is None else min_words),
-    )
-
-
-def _create_non_realtime_user_turn_start_strategies(
-    run_configs: dict, *, uses_external_turns: bool
-):
-    """Return user turn start strategies for non-realtime pipelines."""
-
-    turn_start_strategy = resolve_turn_start(run_configs)
-    if turn_start_strategy not in ("default", "min_words"):
-        turn_start_strategy = DEFAULT_TURN_START_STRATEGY
-
-    if turn_start_strategy == "min_words":
-        return [
-            MinWordsUserTurnStartStrategy(
-                min_words=_resolve_turn_start_min_words(run_configs)
-            )
-        ]
-
-    # Voice activity mode follows provider turn starts when available. Keep local VAD
-    # out of that path so it cannot interrupt before the provider confirms speech.
-    if uses_external_turns:
-        return [ExternalUserTurnStartStrategy(enable_interruptions=True)]
-
-    return [TranscriptionUserTurnStartStrategy(), VADUserTurnStartStrategy()]
-
-
-def _create_non_realtime_user_turn_stop_strategies(
-    run_configs: dict, *, uses_external_turns: bool
-):
-    """Return user turn stop strategies for non-realtime pipelines."""
-
-    if uses_external_turns:
-        return [ExternalUserTurnStopStrategy()]
-
-    if run_configs.get("turn_stop_strategy") == "turn_analyzer":
-        smart_turn_params = SmartTurnParams(
-            stop_secs=run_configs.get(
-                "smart_turn_stop_secs", DEFAULT_SMART_TURN_STOP_SECS
-            )
-        )
-        return [
-            TurnAnalyzerUserTurnStopStrategy(
-                turn_analyzer=LocalSmartTurnAnalyzerV3(params=smart_turn_params)
-            )
-        ]
-
-    return [SpeechTimeoutUserTurnStopStrategy()]
 
 
 def _create_realtime_user_turn_config(provider: str, model: str | None = None):
@@ -1062,53 +917,24 @@ async def _run_pipeline_impl(
 
     # Configure turn strategies based on STT provider, model, and workflow configuration
     if is_realtime:
-        uses_external_turns = False
-        hybrid_turn = None
         # Realtime services still need user-turn tracking even when the model
         # itself owns speech generation and interruption behavior.
         user_turn_strategies, user_vad_analyzer = _create_realtime_user_turn_config(
             user_config.realtime.provider, user_config.realtime.model
         )
+        user_turn_stop_timeout = resolve_user_turn_stop_timeout(
+            run_configs, uses_external_turns=False
+        )
+        turn_signal_absorber = None
     else:
-        # Provider turn endings stay authoritative even when a word threshold
-        # controls when the caller can interrupt.
-        uses_external_turns = stt_uses_external_turns(user_config)
-        hybrid_turn = resolve_hybrid_turn(
+        turn_setup = build_turn_setup(
             run_configs,
-            uses_external_turns=uses_external_turns,
-            is_realtime=False,
+            uses_external_turns=stt_uses_external_turns(user_config),
             workflow_run_id=workflow_run_id,
         )
-        if hybrid_turn is not None:
-            # The absorber swallows the STT's turn signals; the aggregator runs the local
-            # strategies, the local stop timeout and Silero (spec §6.1.1).
-            uses_external_turns = False
-        user_turn_start_strategies = _create_non_realtime_user_turn_start_strategies(
-            run_configs,
-            uses_external_turns=uses_external_turns,
-        )
-        turn_start_strategy = resolve_turn_start(run_configs)
-        # Log the configured choice alongside the concrete strategies it selects.
-        logger.info(
-            f"[run {workflow_run_id}] Non-realtime interrupt strategy "
-            f"requested={turn_start_strategy} "
-            f"resolved={','.join(type(s).__name__ for s in user_turn_start_strategies)} "
-            f"uses_external_turns={uses_external_turns} hybrid={hybrid_turn is not None}"
-        )
-
-        user_turn_stop_strategies = _create_non_realtime_user_turn_stop_strategies(
-            run_configs,
-            uses_external_turns=uses_external_turns,
-        )
-        user_turn_strategies = UserTurnStrategies(
-            start=user_turn_start_strategies,
-            stop=user_turn_stop_strategies,
-        )
-
-    user_turn_stop_timeout = _resolve_user_turn_stop_timeout(
-        run_configs,
-        uses_external_turns=uses_external_turns,
-    )
+        user_turn_strategies = turn_setup.strategies
+        user_turn_stop_timeout = turn_setup.stop_timeout
+        turn_signal_absorber = turn_setup.absorber
 
     user_params = build_user_aggregator_params(
         user_turn_strategies=user_turn_strategies,
@@ -1134,19 +960,12 @@ async def _run_pipeline_impl(
             if is_realtime
             else False
         ),
-        hybrid=hybrid_turn is not None,
+        hybrid=turn_signal_absorber is not None,
     )
     user_context_aggregator = context_aggregator.user()
     assistant_context_aggregator = context_aggregator.assistant()
     if not is_realtime:
         engine.greeting.bind(user_context_aggregator)
-    turn_signal_absorber = (
-        TurnSignalAbsorberProcessor(
-            wait_ms=hybrid_turn.wait_ms, hold_ms=hybrid_turn.hold_ms
-        )
-        if hybrid_turn is not None
-        else None
-    )
 
     # Every cascade call runs the split pipeline: everything call-scoped stays
     # here and the generation stage (LLM through TTS) runs in a worker per

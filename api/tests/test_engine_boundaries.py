@@ -15,7 +15,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PIPECAT = Path("api/services/pipecat")
 TURNS = PIPECAT / "turns"
-ENGINES = PIPECAT / "engines"  # One directory per engine; no engine yet.
+ENGINES = PIPECAT / "engines"  # One directory per engine.
 REALTIME_DIR = PIPECAT / "realtime"
 SERVICE_FACTORY = PIPECAT / "service_factory.py"
 TESTS = Path("api/tests")
@@ -116,13 +116,9 @@ def _scan(files: list[Path], rule) -> list[str]:
 
 
 def test_turn_code_imports_only_what_is_listed():
-    directories = [TURNS]
-    if _python_files(ENGINES):
-        directories.append(ENGINES)
-
     violations = [
         violation
-        for directory in directories
+        for directory in (TURNS, ENGINES)
         for violation in _scan(_python_files(directory), turn_code_violations)
     ]
 
@@ -140,8 +136,6 @@ def test_engines_do_not_import_each_other():
         for path in _python_files(ENGINES)
         if len(path.relative_to(ENGINES).parts) > 1
     ]
-    if not files:
-        pytest.skip(f"there is no engine under {ENGINES.as_posix()} yet")
     engines = {path.relative_to(ENGINES).parts[0] for path in files}
 
     violations = _scan(

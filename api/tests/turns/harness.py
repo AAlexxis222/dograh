@@ -184,9 +184,10 @@ def _start_strategies(kind: str):
     if kind == "min_words":
         return [MinWordsUserTurnStartStrategy(min_words=3), VADUserTurnStartStrategy()]
     if kind == "min_words_only":
-        # What production runs for min_words, hybrid included (run_pipeline.py:293-298): no VAD.
+        # What production runs for min_words, hybrid included (engines/turn/assembly.py): no VAD.
         return [MinWordsUserTurnStartStrategy(min_words=3)]
-    return [TranscriptionUserTurnStartStrategy(), VADUserTurnStartStrategy()]  # rp:189
+    # As assembly._create_non_realtime_user_turn_start_strategies without server turns.
+    return [TranscriptionUserTurnStartStrategy(), VADUserTurnStartStrategy()]
 
 
 def _stub_transcripts_pushed(stub: FluxStub, sc: Scenario) -> int:
@@ -277,7 +278,7 @@ async def run_scenario(
     user_params = LLMUserAggregatorParams(
         user_turn_strategies=strategies,  # explicit: survives Flux's STTMetadataFrame (agg:957-977)
         user_mute_strategies=mute,
-        user_turn_stop_timeout=5.0,  # rp:127 local value
+        user_turn_stop_timeout=5.0,  # contract.DEFAULT_USER_TURN_STOP_TIMEOUT
         vad_analyzer=vad,
     )
     context = LLMContext(messages=[{"role": "system", "content": "scenario"}])

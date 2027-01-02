@@ -35,17 +35,19 @@ from pipecat.turns.user_stop import (
 )
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
-import api.services.pipecat.run_pipeline as run_pipeline_module
+from api.schemas.workflow_configurations import DEFAULT_TURN_START_MIN_WORDS
 from api.services.configuration.registry import ServiceProviders
-from api.services.pipecat.run_pipeline import (
-    DEFAULT_TURN_START_MIN_WORDS,
+from api.services.pipecat.engines.contract import (
     DEFAULT_USER_TURN_STOP_TIMEOUT,
     EXTERNAL_TURN_USER_STOP_TIMEOUT,
+    resolve_user_turn_stop_timeout,
+)
+from api.services.pipecat.engines.turn import assembly
+from api.services.pipecat.engines.turn.assembly import (
     _create_non_realtime_user_turn_start_strategies,
     _create_non_realtime_user_turn_stop_strategies,
-    _create_realtime_user_turn_config,
-    _resolve_user_turn_stop_timeout,
 )
+from api.services.pipecat.run_pipeline import _create_realtime_user_turn_config
 
 
 def test_gemini_realtime_uses_local_vad_without_local_interruptions():
@@ -202,6 +204,18 @@ def test_external_turn_stt_honors_an_explicit_min_words_request():
     assert strategies[0]._min_words == 4
 
 
+@pytest.mark.parametrize("min_words", [0, -1])
+def test_min_words_start_strategy_never_asks_for_less_than_one_word(min_words):
+    # The schema refuses these, but a document written straight to the store skips it.
+    # With no word required, an empty transcription would interrupt the agent.
+    strategies = _create_non_realtime_user_turn_start_strategies(
+        {"turn_start_strategy": "min_words", "turn_start_min_words": min_words},
+        uses_external_turns=False,
+    )
+
+    assert strategies[0]._min_words == 1
+
+
 @pytest.mark.parametrize("uses_external_turns", [False, True])
 @pytest.mark.parametrize(
     "config",
@@ -261,7 +275,7 @@ def test_non_realtime_default_uses_speech_timeout_stop():
 
 def test_non_realtime_can_use_turn_analyzer_stop_strategy(monkeypatch):
     monkeypatch.setattr(
-        run_pipeline_module,
+        assembly,
         "LocalSmartTurnAnalyzerV3",
         lambda *, params: params,
     )
@@ -278,21 +292,21 @@ def test_non_realtime_can_use_turn_analyzer_stop_strategy(monkeypatch):
 
 def test_external_turn_stt_uses_longer_stop_timeout():
     assert (
-        _resolve_user_turn_stop_timeout({}, uses_external_turns=True)
+        resolve_user_turn_stop_timeout({}, uses_external_turns=True)
         == EXTERNAL_TURN_USER_STOP_TIMEOUT
     )
 
 
 def test_standard_stt_keeps_default_stop_timeout():
     assert (
-        _resolve_user_turn_stop_timeout({}, uses_external_turns=False)
+        resolve_user_turn_stop_timeout({}, uses_external_turns=False)
         == DEFAULT_USER_TURN_STOP_TIMEOUT
     )
 
 
 def test_workflow_config_can_override_user_turn_stop_timeout():
     assert (
-        _resolve_user_turn_stop_timeout(
+        resolve_user_turn_stop_timeout(
             {"user_turn_stop_timeout": "12.5"},
             uses_external_turns=True,
         )

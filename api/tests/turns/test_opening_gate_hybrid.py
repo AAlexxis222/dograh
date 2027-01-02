@@ -23,13 +23,12 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.turns.user_mute import CallbackUserMuteStrategy
-from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from api.services.pipecat import run_pipeline
 from api.services.pipecat.call_opening import OpeningInputGate
+from api.services.pipecat.engines.turn import assembly
 from api.services.pipecat.pipeline_builder import build_pipeline
-from api.services.pipecat.turns.absorber import TurnSignalAbsorberProcessor
 from api.tests.turns.flux_stub import FluxStub
 from api.tests.turns.timeline import Timeline
 
@@ -86,19 +85,17 @@ class Opening:
         async def should_mute(_frame):
             return self.muted
 
+        setup = assembly.build_turn_setup(
+            {"turn": {"source": "local", "hybrid": {"hold_ms": hold_ms}}},
+            uses_external_turns=True,
+            workflow_run_id=1,
+        )
         pair = run_pipeline.build_context_aggregators(
             self.context,
             user_params=run_pipeline.build_user_aggregator_params(
-                user_turn_strategies=UserTurnStrategies(
-                    start=run_pipeline._create_non_realtime_user_turn_start_strategies(
-                        {}, uses_external_turns=False
-                    ),
-                    stop=run_pipeline._create_non_realtime_user_turn_stop_strategies(
-                        {}, uses_external_turns=False
-                    ),
-                ),
+                user_turn_strategies=setup.strategies,
                 user_mute_strategies=[CallbackUserMuteStrategy(should_mute)],
-                user_turn_stop_timeout=5.0,
+                user_turn_stop_timeout=setup.stop_timeout,
                 vad_analyzer=_AudioVAD(params=VADParams(stop_secs=0.2, min_volume=0.0)),
             ),
             assistant_params=LLMAssistantAggregatorParams(),
@@ -136,9 +133,7 @@ class Opening:
             [_Pass()],
             _Pass(),
             _Pass(),
-            turn_signal_absorber=TurnSignalAbsorberProcessor(
-                wait_ms=0, hold_ms=hold_ms
-            ),
+            turn_signal_absorber=setup.absorber,
             opening_input=self.gate,
         )
 
