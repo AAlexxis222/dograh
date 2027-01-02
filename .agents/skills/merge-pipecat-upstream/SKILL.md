@@ -104,6 +104,8 @@ Also check non-subclass consumers: `pipecat_engine*.py` and frame/type imports a
 
 ## 6. Validate
 
+`api/requirements.txt` pins `pipecat-ai` to the release of the submodule: move that pin and take `api/requirements.lock` again, as "Dependency lock" in `docs/contribution/reference.mdx` says. Then:
+
 ```bash
 ./scripts/setup_requirements.sh        # reinstall; first check its hardcoded extras list still matches upstream pyproject extras
 source venv/bin/activate && python -c "import api.app"   # import smoke test

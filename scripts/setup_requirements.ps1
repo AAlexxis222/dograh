@@ -51,11 +51,13 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 # Install dograh API requirements first so pipecat's extras win on any
 # shared transitive dependencies (matches api/Dockerfile and CI workflow).
 Write-Host "Installing dograh API requirements..."
-uv pip install -r api/requirements.txt
+uv pip install -c api/requirements.lock -r api/requirements.txt
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($Dev) {
     Write-Host "Installing dograh API dev requirements..."
-    uv pip install -r api/requirements.dev.txt
+    uv pip install -c api/requirements.lock -r api/requirements.dev.txt
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
 # Install pipecat in editable mode with all extras
@@ -67,6 +69,7 @@ if ($Dev) {
     # override pipecat's protobuf version constraint.
     $PipecatInstallArgs += @('--group', 'pipecat/pyproject.toml:dev')
 }
-uv pip install @PipecatInstallArgs
+uv pip install -c api/requirements.lock @PipecatInstallArgs
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "Setup complete! Requirements are installed."
