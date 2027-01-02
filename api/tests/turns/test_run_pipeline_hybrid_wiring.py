@@ -14,8 +14,7 @@ from pipecat.turns.user_stop import (
 
 from api.services.pipecat.engines.turn.assembly import (
     HybridTurn,
-    _create_non_realtime_user_turn_start_strategies,
-    _create_non_realtime_user_turn_stop_strategies,
+    build_turn_setup,
     resolve_hybrid_turn,
 )
 from api.services.pipecat.pipeline_builder import build_pipeline
@@ -73,23 +72,15 @@ def test_source_stt_without_server_turns_behaves_like_auto():
 
 
 def test_hybrid_uses_local_strategies_not_external():
-    start = _create_non_realtime_user_turn_start_strategies(
-        {}, uses_external_turns=False
-    )
-    stop = _create_non_realtime_user_turn_stop_strategies({}, uses_external_turns=False)
-    assert isinstance(start[0], TranscriptionUserTurnStartStrategy)
-    assert isinstance(stop[0], SpeechTimeoutUserTurnStopStrategy)
+    hybrid = build_turn_setup(
+        {"turn": {"source": "local"}}, uses_external_turns=True, workflow_run_id=1
+    ).strategies
+    assert isinstance(hybrid.start[0], TranscriptionUserTurnStartStrategy)
+    assert isinstance(hybrid.stop[0], SpeechTimeoutUserTurnStopStrategy)
     # Control: with external turns the stock strategies are still the external ones.
-    assert isinstance(
-        _create_non_realtime_user_turn_start_strategies({}, uses_external_turns=True)[
-            0
-        ],
-        ExternalUserTurnStartStrategy,
-    )
-    assert isinstance(
-        _create_non_realtime_user_turn_stop_strategies({}, uses_external_turns=True)[0],
-        ExternalUserTurnStopStrategy,
-    )
+    stock = build_turn_setup({}, uses_external_turns=True, workflow_run_id=1).strategies
+    assert isinstance(stock.start[0], ExternalUserTurnStartStrategy)
+    assert isinstance(stock.stop[0], ExternalUserTurnStopStrategy)
 
 
 class _Transport:
