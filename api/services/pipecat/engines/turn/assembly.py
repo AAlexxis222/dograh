@@ -15,6 +15,10 @@ from api.schemas.workflow_configurations import (
     DEFAULT_TURN_START_MIN_WORDS,
     DEFAULT_TURN_START_STRATEGY,
 )
+from api.services.pipecat.engines.contract import (
+    TurnSetup,
+    resolve_user_turn_stop_timeout,
+)
 from api.services.pipecat.turns.absorber import TurnSignalAbsorberProcessor
 from api.services.workflow.voz_bug_18 import resolve_turn_start
 from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
@@ -35,19 +39,6 @@ from pipecat.turns.user_stop import (
     TurnAnalyzerUserTurnStopStrategy,
 )
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
-
-DEFAULT_USER_TURN_STOP_TIMEOUT = 5.0
-EXTERNAL_TURN_USER_STOP_TIMEOUT = 30.0
-
-
-def resolve_user_turn_stop_timeout(
-    run_configs: dict, *, uses_external_turns: bool
-) -> float:
-    if "user_turn_stop_timeout" in run_configs:
-        return float(run_configs["user_turn_stop_timeout"])
-    if uses_external_turns:
-        return EXTERNAL_TURN_USER_STOP_TIMEOUT
-    return DEFAULT_USER_TURN_STOP_TIMEOUT
 
 
 @dataclass(frozen=True)
@@ -160,13 +151,6 @@ def _create_non_realtime_user_turn_stop_strategies(
         ]
 
     return [SpeechTimeoutUserTurnStopStrategy()]
-
-
-@dataclass(frozen=True)
-class TurnSetup:
-    strategies: UserTurnStrategies
-    stop_timeout: float
-    absorber: TurnSignalAbsorberProcessor | None  # Only in the hybrid turn mode.
 
 
 def build_turn_setup(

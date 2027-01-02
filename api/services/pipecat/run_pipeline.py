@@ -43,10 +43,8 @@ from api.services.pipecat.audio_mixer import scope_ambient_noise_to_org
 from api.services.pipecat.call_opening import OpeningInputGate
 from api.services.pipecat.call_start_models import resolve_call_start_models
 from api.services.pipecat.classifier_llm import create_classifier_llm
-from api.services.pipecat.engines.turn.assembly import (
-    build_turn_setup,
-    resolve_user_turn_stop_timeout,
-)
+from api.services.pipecat.engines.contract import resolve_user_turn_stop_timeout
+from api.services.pipecat.engines.turn.assembly import build_turn_setup
 from api.services.pipecat.event_handlers import (
     register_audio_data_handler,
     register_event_handlers,

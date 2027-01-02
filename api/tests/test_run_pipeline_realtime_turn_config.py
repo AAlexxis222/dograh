@@ -37,13 +37,15 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from api.schemas.workflow_configurations import DEFAULT_TURN_START_MIN_WORDS
 from api.services.configuration.registry import ServiceProviders
-from api.services.pipecat.engines.turn import assembly
-from api.services.pipecat.engines.turn.assembly import (
+from api.services.pipecat.engines.contract import (
     DEFAULT_USER_TURN_STOP_TIMEOUT,
     EXTERNAL_TURN_USER_STOP_TIMEOUT,
+    resolve_user_turn_stop_timeout,
+)
+from api.services.pipecat.engines.turn import assembly
+from api.services.pipecat.engines.turn.assembly import (
     _create_non_realtime_user_turn_start_strategies,
     _create_non_realtime_user_turn_stop_strategies,
-    resolve_user_turn_stop_timeout,
 )
 from api.services.pipecat.run_pipeline import _create_realtime_user_turn_config
 
