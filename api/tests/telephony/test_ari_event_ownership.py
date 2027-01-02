@@ -28,6 +28,9 @@ from api.services.telephony.transfer_event_protocol import (
     TransferContext,
     TransferEventType,
 )
+from api.tests.test_run_model_snapshot_db import snapshot_db as snapshot_db_fixture
+
+stored_run = snapshot_db_fixture
 
 CALLER = "+34600111222"
 SECRET = "pbx-password"
@@ -370,6 +373,137 @@ async def outcome(world, transfer_id):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("config", [20, None])
+async def test_a_start_event_cannot_take_another_client_s_run(world, config):
+    run = world.db.add_run(7, 2, config, "outbound")
+    channel_id = await world.b.call_dialed(7)
+    before = dict(world.redis.store)
+
+    await world.a.answered("a-channel", 7)
+
+    assert run.gathered_context == {}
+    assert world.a.media == []
+    assert world.redis.store == before
+    # B's call still connects.
+    await world.b.answered(channel_id, 7)
+    assert run.gathered_context["call_id"] == channel_id
+
+
+@pytest.mark.asyncio
+async def test_a_start_event_with_a_run_that_is_not_a_number_is_refused(world):
+    await world.a.send(
+        "StasisStart", "a-channel", args=["workflow_run_id=seven", "workflow_id=1"]
+    )
+    assert world.a.media == []
+    assert len(refusals(world)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direction", ["inbound", "outbound"])
+@pytest.mark.parametrize("event", ["StasisEnd", "ChannelDestroyed"])
+async def test_the_end_of_a_channel_cannot_end_another_client_s_call(
+    world, direction, event
+):
+    if direction == "inbound":
+        run = await world.b.call_arrives(SAME_ID)
+    else:
+        run = world.db.add_run(7, 2, 20, "outbound")
+        channel_id = await world.b.call_dialed(7)
+        await world.b.answered(channel_id, 7)
+        await world.b.send("StasisStart", world.b.media[-1])
+    channel_id = run.gathered_context["call_id"]
+    before = deepcopy(run), dict(world.redis.store)
+
+    await world.a.send(event, channel_id, cause=16, cause_txt="Normal Clearing")
+
+    assert (run, world.redis.store) == before
+    assert world.released == []
+    # B's own hangup still ends it, media channel and bridge included.
+    await world.b.send("StasisEnd", channel_id)
+    assert world.released == [run.id]
+    assert world.b.bridges_deleted == ["bridge-of-2"]
+    assert world.b.hung_up == [world.b.media[-1]]
+
+
+@pytest.mark.asyncio
+async def test_a_call_not_answered_yet_cannot_be_ended_by_another_client(world):
+    run = world.db.add_run(7, 2, 20, "outbound")
+    channel_id = await world.b.call_dialed(7)
+
+    await world.a.send("StasisEnd", channel_id)
+    await world.a.send("ChannelDestroyed", channel_id, cause=17, cause_txt="Busy")
+
+    assert world.released == []
+    assert run.gathered_context == {}
+    assert world.redis.store[f"ari:channel:{channel_id}"] == "7"
+
+
+@pytest.mark.asyncio
+async def test_a_start_event_cannot_take_another_client_s_media_channel(world):
+    await world.b.send("StasisStart", SAME_ID, state="Ring")
+    media = world.b.media[-1]
+
+    await world.a.send("StasisStart", media)
+
+    assert world.a.bridged == []
+    await world.b.send("StasisStart", media)
+    assert world.b.bridged == [f"{SAME_ID},{media}"]
+
+
+@pytest.mark.asyncio
+async def test_a_pbx_cannot_mark_another_client_s_channel_as_media(world):
+    """A's Asterisk answers the media request with the id B's next call will have."""
+    world.a.media_answer = SAME_ID
+    await world.a.send("StasisStart", "a-channel", state="Ring")
+
+    run = await world.b.call_arrives(SAME_ID)
+
+    assert run.gathered_context["bridge_id"] == "bridge-of-2"
+
+
+@pytest.mark.asyncio
+async def test_a_transfer_cannot_be_answered_by_another_client(world):
+    run = await world.b.call_arrives("b-caller")
+    destination = await world.b.transfers_call(run, "transfer-b")
+    before = dict(world.redis.store)
+
+    await world.a.send("StasisStart", "a-channel", args=["transfer", "transfer-b"])
+
+    assert await outcome(world, "transfer-b") is None
+    assert world.redis.store == before
+    await world.b.send("StasisStart", destination, args=["transfer", "transfer-b"])
+    answered = (TransferEventType.DESTINATION_ANSWERED, destination)
+    assert await outcome(world, "transfer-b") == answered
+
+
+@pytest.mark.asyncio
+async def test_a_transfer_cannot_be_failed_by_another_client(world):
+    run = await world.b.call_arrives("b-caller")
+    destination = await world.b.transfers_call(run, "transfer-b")
+
+    await world.a.send("ChannelDestroyed", destination, cause=17, cause_txt="Busy")
+
+    assert await outcome(world, "transfer-b") is None
+    await world.b.send("ChannelDestroyed", destination, cause=17, cause_txt="Busy")
+    failed = (TransferEventType.TRANSFER_FAILED, destination)
+    assert await outcome(world, "transfer-b") == failed
+
+
+@pytest.mark.asyncio
+async def test_an_own_transfer_cannot_claim_another_client_s_destination(world):
+    run_a = await world.a.call_arrives("a-caller")
+    run_b = await world.b.call_arrives("b-caller")
+    await world.a.transfers_call(run_a, "transfer-a")
+    destination = await world.b.transfers_call(run_b, "transfer-b")
+
+    await world.a.send("StasisStart", destination, args=["transfer", "transfer-a"])
+
+    await world.b.send("ChannelDestroyed", destination, cause=17, cause_txt="Busy")
+    failed = (TransferEventType.TRANSFER_FAILED, destination)
+    assert await outcome(world, "transfer-b") == failed
+
+
+@pytest.mark.asyncio
 async def test_a_pbx_cannot_answer_a_transfer_with_another_client_s_channel(world):
     world.db.add_run(7, 2, 20, "outbound")
     victim = await world.b.call_dialed(7)
@@ -385,6 +519,36 @@ async def test_a_pbx_cannot_answer_a_transfer_with_another_client_s_channel(worl
 
 
 @pytest.mark.asyncio
+async def test_an_own_call_that_names_another_client_s_channel_leaves_it_alone(world):
+    """The channel ids kept in a run are only as good as the PBX that sent them."""
+    run_b = world.db.add_run(7, 2, 20, "outbound")
+    victim = await world.b.call_dialed(7)
+    run_a = world.db.add_run(8, 1, 10, "outbound")
+
+    await world.a.answered(victim, 8)
+    await world.a.send("StasisEnd", victim)
+
+    assert world.released == [run_a.id]
+    await world.b.send("ChannelDestroyed", victim, cause=17, cause_txt="Busy")
+    assert world.processed == [run_b.id]
+
+
+@pytest.mark.asyncio
+async def test_the_database_itself_keeps_another_client_s_run_out(world, stored_run):
+    client, organization_id, run_id = stored_run
+    await client.update_workflow_run(run_id, gathered_context={"call_id": SAME_ID})
+    world.monkeypatch.setattr(ari_manager, "db_client", client)
+    world.a.conn.organization_id = organization_id + 1000000
+
+    await world.a.conn._handle_stasis_end(SAME_ID, str(run_id))
+    assert world.released == world.a.hung_up == []
+
+    world.a.conn.organization_id = organization_id
+    await world.a.conn._handle_stasis_end(SAME_ID, str(run_id))
+    assert world.released == [run_id]
+
+
+@pytest.mark.asyncio
 async def test_a_pipeline_acts_only_on_a_run_of_its_organization(world):
     run_b = await world.b.call_arrives(SAME_ID)
     await world.b.transfers_call(run_b, "transfer-b")
@@ -396,9 +560,48 @@ async def test_a_pipeline_acts_only_on_a_run_of_its_organization(world):
     assert "transfer_state" not in run_b.gathered_context
 
 
+@pytest.mark.asyncio
+async def test_a_refusal_is_logged_without_numbers_or_secrets(world):
+    world.db.add_run(7, 2, 20, "outbound")
+    await world.a.answered("a-channel", 7)
+
+    (line,) = refusals(world)
+    assert "org=1" in line and "config=10" in line and "run 7" in line
+    assert CALLER not in "".join(world.log)
+    assert SECRET not in "".join(world.log)
+
+
 # ---------------------------------------------------------------------------
 # Two PBXs use the same channel id, both calls alive, no bad intent
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["a", "b"])
+async def test_the_same_inbound_channel_id_on_two_pbxs(world, first):
+    run_a = await world.a.call_arrives(SAME_ID)
+    run_b = await world.b.call_arrives(SAME_ID)
+    pbxs = {"a": (world.a, run_a), "b": (world.b, run_b)}
+    pbx, run = pbxs.pop(first)
+    ((other, other_run),) = pbxs.values()
+    untouched = deepcopy(other_run)
+    # An id a PBX sent is never written where another PBX looks.
+    own = ("ari:config:10:", "ari:config:20:")
+    assert all(key.startswith(own) for key in world.redis.store)
+
+    await pbx.send("StasisEnd", SAME_ID)
+    await pbx.send("ChannelDestroyed", SAME_ID, cause=16, cause_txt="Normal Clearing")
+
+    assert world.released == [run.id]
+    assert pbx.hung_up == [run.gathered_context["ext_channel_id"]]
+    assert other_run == untouched
+    assert (other.hung_up, other.bridges_deleted) == ([], [])
+
+    await other.send("StasisEnd", SAME_ID)
+    assert world.released == [run.id, other_run.id]
+    assert other.hung_up == [other_run.gathered_context["ext_channel_id"]]
+    assert world.redis.store == {}
+    assert refusals(world) == []
 
 
 @pytest.mark.asyncio
@@ -478,6 +681,33 @@ async def test_an_outbound_call_connects_and_ends(world, config):
 
 
 @pytest.mark.asyncio
+async def test_a_transfer_from_the_answer_to_the_last_hangup(world):
+    run = await world.a.call_arrives(SAME_ID)
+    destination = await world.a.transfers_call(run, "transfer-a")
+    await world.a.send("StasisStart", destination, args=["transfer", "transfer-a"])
+    answered = (TransferEventType.DESTINATION_ANSWERED, destination)
+    assert await outcome(world, "transfer-a") == answered
+
+    transfer, _ = await world.a.strategies_for(run)
+    assert await transfer.execute_transfer(world.a.call_context(run)) is True
+    # From here the destination is a leg of the call, no longer a dial to report.
+    left = [k for k in world.redis.store if k.startswith(("transfer:", "ari:transfer"))]
+    assert left == ["transfer:result:transfer-a"]
+    assert not [k for k in world.redis.store if "transfer_channel" in k]
+    # The previous version of the API does not know this key and leaves it.
+    await world.a.conn._set_transfer_channel_mapping(destination, "transfer-a")
+    await world.a.send("StasisEnd", run.gathered_context["ext_channel_id"])
+    assert run.gathered_context["transfer_state"] == "complete"
+    assert world.a.hung_up == []
+
+    await world.a.send("StasisEnd", destination)
+    assert run.gathered_context["transfer_state"] == "terminated"
+    assert world.a.hung_up == [SAME_ID]
+    assert list(world.redis.store) == ["transfer:result:transfer-a"]
+    assert refusals(world) == []
+
+
+@pytest.mark.asyncio
 async def test_an_outbound_run_without_a_configuration_can_be_transferred(world):
     run = world.db.add_run(7, 1, None, "outbound")
     await world.a.answered(await world.a.call_dialed(7), 7)
@@ -553,6 +783,40 @@ async def test_a_call_started_by_the_previous_version_goes_on(world):
 
 
 @pytest.mark.asyncio
+async def test_a_call_of_the_previous_version_is_closed_to_another_client(world):
+    run, media = previous_version_call(world, world.b, 7)
+    before = deepcopy(run), dict(world.redis.store)
+
+    await world.a.send("StasisStart", media)
+    await world.a.send("StasisEnd", SAME_ID)
+    await world.a.send("ChannelDestroyed", SAME_ID, cause=17, cause_txt="Busy")
+
+    assert (run, world.redis.store) == before
+    assert world.released == world.a.bridged == []
+
+
+@pytest.mark.asyncio
+async def test_a_call_of_the_previous_version_is_closed_to_the_client_s_other_pbx(
+    world,
+):
+    run, _ = previous_version_call(world, world.a, 7)
+    before = deepcopy(run), dict(world.redis.store)
+    other = Pbx(world, 1, 11)
+
+    await other.send("StasisEnd", SAME_ID)
+
+    assert (run, world.redis.store) == before
+    assert world.released == []
+
+
+@pytest.mark.asyncio
+async def test_a_media_mark_the_previous_version_took_from_a_pbx_hides_no_call(world):
+    world.redis.store[f"ari:ext_channel:{SAME_ID}"] = "1"
+    run = await world.b.call_arrives(SAME_ID)
+    assert run.gathered_context["bridge_id"] == "bridge-of-2"
+
+
+@pytest.mark.asyncio
 async def test_a_transfer_dialed_by_the_previous_version_still_fails_at_once(world):
     """It kept the destination under the id Asterisk chose."""
     run, _ = previous_version_call(world, world.a, 7)
@@ -563,6 +827,22 @@ async def test_a_transfer_dialed_by_the_previous_version_still_fails_at_once(wor
 
     failed = (TransferEventType.TRANSFER_FAILED, "1767261600.99")
     assert await outcome(world, "transfer-a") == failed
+
+
+@pytest.mark.asyncio
+async def test_a_previous_transfer_key_of_another_client_hides_no_hangup(world):
+    """B's old key has the id of a channel of A: A's hangup is still a hangup."""
+    run_b, _ = previous_version_call(world, world.b, 7)
+    await world.b.transfers_call(run_b, "transfer-b")
+    run_a = await world.a.call_arrives("1767261600.99")
+    world.redis.store["ari:transfer_channel:1767261600.99"] = "transfer-b"
+
+    await world.a.send(
+        "ChannelDestroyed", "1767261600.99", cause=16, cause_txt="Normal"
+    )
+
+    assert await outcome(world, "transfer-b") is None
+    assert world.released == [run_a.id]
 
 
 @pytest.mark.asyncio

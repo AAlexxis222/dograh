@@ -308,8 +308,10 @@ async def test_transfer_cleanup_preserves_extraction_committed_after_its_read(
     )
     await client.claim_workflow_completion(run_id, organization_id, "owner")
 
-    async def read_before_extraction_commit(run_id):
-        snapshot = await client.get_workflow_run_by_id(run_id)
+    async def read_before_extraction_commit(run_id, organization_id):
+        snapshot = await client.get_workflow_run(
+            run_id, organization_id=organization_id
+        )
         assert await client.finish_final_extraction(
             run_id,
             organization_id,
@@ -329,7 +331,7 @@ async def test_transfer_cleanup_preserves_extraction_committed_after_its_read(
         ari_manager,
         "db_client",
         SimpleNamespace(
-            get_workflow_run_by_id=read_before_extraction_commit,
+            get_workflow_run=read_before_extraction_commit,
             update_workflow_run=client.update_workflow_run,
         ),
     )

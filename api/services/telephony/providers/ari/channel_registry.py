@@ -11,6 +11,12 @@ event that releases its concurrency slot and finalizes its workflow run.
 
 Explicit origination errors remove the mapping. Transport failures leave it
 until destruction or expiry because Asterisk may have accepted the call.
+
+Asterisk numbers its own channels (epoch.sequence), so two PBXs reuse an ID, and
+a PBX can send any ID it likes. An ID received from a PBX is therefore only ever
+written under that PBX's configuration (``scoped_key``). The shared keys hold IDs
+Dograh generates, which are unique, and what earlier versions wrote; whoever reads
+one checks who owns the run it names.
 """
 
 from __future__ import annotations
