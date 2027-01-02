@@ -58,8 +58,8 @@ email-validator==2.3.0
 exceptiongroup==1.3.2
 execnet==2.1.2
 fastapi==0.135.3
-fastmcp==4.0.10
-fastmcp-slim==4.0.10
+fastmcp==4.1.8
+fastmcp-slim==4.1.8
 filelock==4.7.0
 flatbuffers==26.12.11
 frozenlist==1.8.0
@@ -112,7 +112,7 @@ keyring==25.7.0
 langchain-core==1.6.6
 langchain-protocol==0.0.22
 langfuse==4.14.3
-langgraph==1.2.12
+langgraph==1.2.14
 langgraph-checkpoint==4.2.0
 langgraph-prebuilt==1.1.3
 langgraph-sdk==0.4.17
@@ -130,7 +130,7 @@ mdurl==0.1.2
 meteorjson==3.13.0
 minio==7.2.16
 more-itertools==11.2.1
-msgpack==1.1.2
+msgpack==1.2.4
 multidict==6.9.1
 mypy==2.0.0
 mypy-extensions==1.2.0
@@ -190,7 +190,7 @@ pytest-xdist==3.8.0
 python-dateutil==2.9.0.post0
 python-discovery==1.9.16
 python-dotenv==1.2.5
-python-multipart==0.0.27
+python-multipart==0.0.34
 pytokens==0.4.1
 pyyaml==6.0.5
 readme-renderer==46.0
