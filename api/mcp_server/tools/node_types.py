@@ -18,10 +18,9 @@ async def list_node_types() -> dict:
     Use this first to discover what nodes exist, then call `get_node_type`
     for the full schema of any node you intend to use.
 
-    Returns:
-        A dict with `spec_version` (pin against this in any generated workflow
-        code) and `node_types` (list of {name, display_name, description,
-        category}).
+    The result has `spec_version` (pin against this in any generated workflow
+    code) and `node_types` (list of {name, display_name, description,
+    category}).
     """
     await authenticate_mcp_request()
     return {

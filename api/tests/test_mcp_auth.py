@@ -108,6 +108,15 @@ async def test_mounted_mcp_endpoint_authenticates_tool_calls(headers, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_the_published_description_says_to_pin_the_spec_version():
+    # FastMCP leaves the "Returns:" section of a docstring out of what it publishes.
+    async with _mounted_mcp_client({}) as client:
+        tools = {tool.name: tool.description for tool in await client.list_tools()}
+
+    assert "`spec_version` (pin against this" in tools["list_node_types"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer invalid-key"}])
 async def test_mounted_mcp_endpoint_rejects_unauthenticated_tool_calls(
     headers, monkeypatch
