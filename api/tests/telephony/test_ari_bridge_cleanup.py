@@ -77,9 +77,10 @@ async def test_transfer_refused_at_the_ari_session_writes_no_transfer_state(enfo
     monkeypatch.setattr("redis.asyncio.from_url", lambda *a, **k: redis)
     run = SimpleNamespace(gathered_context={"bridge_id": "b1", "ext_channel_id": "ext-1"})
     db = AsyncMock()
-    db.get_workflow_run_by_id.return_value = run
+    db.get_workflow_run.return_value = run
     monkeypatch.setattr("api.db.db_client", db)
     context = {"channel_id": "caller-1", "ari_endpoint": "http://10.20.0.5:8088", "app_name": "a", "app_password": "p"}
-    assert await strategies.ARIBridgeSwapStrategy().execute_transfer(context) is False  # the guard refuses 10.20.0.5
+    scope = strategies.CallScope(workflow_run_id=42, organization_id=1, configuration_id=10)
+    assert await strategies.ARIBridgeSwapStrategy(scope).execute_transfer(context) is False  # the guard refuses 10.20.0.5
     db.update_workflow_run.assert_not_awaited()
     assert "transfer_state" not in run.gathered_context

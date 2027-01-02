@@ -522,10 +522,13 @@ class ARIProvider(TelephonyProvider):
 
         # Build transfer appArgs for event correlation
         app_args = f"transfer,{transfer_id}"
+        # Our own id, as for an outbound call: two PBXs would name theirs alike.
+        destination_channel_id = f"dograh-transfer-{uuid.uuid4()}"
 
         try:
             endpoint = f"{self.base_url}/channels"
             params = {
+                "channelId": destination_channel_id,
                 "endpoint": dial_string,
                 "app": self.stasis_app_name,
                 "appArgs": app_args,
@@ -548,8 +551,7 @@ class ARIProvider(TelephonyProvider):
 
                     result = json.loads(response_text)
 
-            destination_channel_id = result.get("id", "")
-            if not destination_channel_id:
+            if not result.get("id"):
                 logger.error(
                     f"[ARI Transfer] Failed to get channel ID from response: {result}"
                 )
