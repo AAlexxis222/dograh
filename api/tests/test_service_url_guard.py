@@ -63,6 +63,7 @@ from api.services.security.egress_guard import (
     check_tool_url,
 )
 from api.tests.service_tuning._golden import REALTIME_CASES
+from api.tests.support.event_loop import LoopWatch
 from api.tests.test_service_builds_resolve_off_the_loop import FACTORY_CASES
 
 PUBLIC_IP = "93.184.216.34"  # what conftest's public_dns resolves every name to
@@ -227,37 +228,6 @@ async def test_validator_resolves_no_service_host_on_the_event_loop(
     assert threading.get_ident() not in threads
 
 
-class _LoopWatch:
-    """The longest time, in seconds, the event loop went without running a ticker task of the test."""
-
-    def __init__(self):
-        self.longest = 0.0
-        self._last = time.monotonic()
-        self._ticker = None
-
-    async def _tick(self):
-        while True:
-            await asyncio.sleep(0.01)
-            self._note()
-
-    def _note(self):
-        now = time.monotonic()
-        self.longest = max(self.longest, now - self._last)
-        self._last = now
-
-    async def __aenter__(self):
-        self._ticker = asyncio.create_task(self._tick())
-        await asyncio.sleep(0.02)
-        self.longest, self._last = 0.0, time.monotonic()
-        return self
-
-    async def __aexit__(self, *exc):
-        self._note()  # a block that ended the body is counted although the ticker did not run after it
-        self._ticker.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await self._ticker
-
-
 @contextlib.asynccontextmanager
 async def _dripping_server(seconds: float, every: float):
     """A local HTTP server that answers every request one byte of a response every ``every`` s for ``seconds``."""
@@ -306,7 +276,7 @@ async def test_a_dripping_tenant_server_holds_neither_the_loop_nor_the_save(
             llm_fallback=None,
         )
         started = time.monotonic()
-        async with _LoopWatch() as watch:
+        async with LoopWatch() as watch:
             with pytest.raises(ValueError) as e:
                 await UserConfigurationValidator().validate(configuration)
         elapsed = time.monotonic() - started
@@ -412,7 +382,7 @@ async def test_an_async_build_with_a_cold_host_does_not_hold_the_event_loop(
         qa_api_key=f"hf_{KEY}",
         qa_endpoint=None,
     )
-    async with _LoopWatch() as watch:
+    async with LoopWatch() as watch:
         try:
             outcome = await create_qa_llm_service(qa, None)
         except HTTPException as e:
@@ -432,7 +402,7 @@ async def test_a_factory_default_host_is_resolved_without_holding_the_loop(
         return [(socket.AF_INET, 1, 6, "", (PUBLIC_IP, port))]
 
     monkeypatch.setattr("socket.getaddrinfo", slow_getaddrinfo)
-    async with _LoopWatch() as watch:
+    async with LoopWatch() as watch:
         llm = await build_resolving_service_hosts(
             create_llm_service_from_provider,
             provider=ServiceProviders.HUGGINGFACE.value,

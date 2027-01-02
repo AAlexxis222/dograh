@@ -1,9 +1,31 @@
+import time
+
+import pytest
+
 from api.services.gen_ai.json_parser import (
     _extract_json_array,
     _extract_json_object,
     _try_parse_json,
     parse_llm_json,
 )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "```" + " " * 2_000 + "x",
+        # Long enough to be slow with a \s* on either side of the group.
+        "```" + " " * 10_000 + "x",
+        "```x" + " " * 20_000 + "x",
+    ],
+    ids=["short-run", "run-at-the-start", "run-after-text"],
+)
+def test_an_unclosed_code_block_with_a_long_run_of_spaces_is_read_fast(content):
+    started = time.perf_counter()
+    result = parse_llm_json(content)
+
+    assert time.perf_counter() - started < 0.4
+    assert result == {"raw": content}
 
 
 class TestParseLlmJson:
@@ -229,3 +251,9 @@ class TestExtractJsonArray:
     def test_brackets_in_strings(self):
         result = _extract_json_array('["a[b]c"]')
         assert result == ["a[b]c"]
+
+
+def test_text_nested_too_deep_comes_back_raw():
+    text = "[" * 200_000
+
+    assert parse_llm_json(text) == {"raw": text}
