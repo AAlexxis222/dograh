@@ -13,6 +13,7 @@ from typing import Literal, Optional
 from loguru import logger
 
 from api.constants import APP_ROOT_DIR
+from api.services.upload_limits import AMBIENT_NOISE
 
 # ---------------------------------------------------------------------------
 # Filesystem cache directory (shared by all audio caches)
@@ -31,10 +32,13 @@ async def download_storage_file(
     storage_key: str,
     storage_backend: str,
     get_storage_fn,
+    *,
+    max_bytes: int,
 ) -> Optional[str]:
     """Download a file from object storage to a local temp file.
 
-    Returns the temp file path on success, or None on failure.
+    Returns the temp file path on success, or None on failure (also when the file is
+    above ``max_bytes``: the caller would decode all of it into memory).
     The caller is responsible for cleaning up the temp file.
     """
     ext = ext_from_key(storage_key)
@@ -46,6 +50,14 @@ async def download_storage_file(
         success = await storage.adownload_file(storage_key, tmp_path)
         if not success:
             logger.error(f"Failed to download {storage_key}")
+            _safe_unlink(tmp_path)
+            return None
+        # Files stored before uploads were size-limited can be any size.
+        size = os.path.getsize(tmp_path)
+        if size > max_bytes:
+            logger.error(
+                f"Not using {storage_key}: {size} bytes, above the {max_bytes} byte limit"
+            )
             _safe_unlink(tmp_path)
             return None
         return tmp_path
@@ -199,7 +211,12 @@ async def get_cached_ambient_noise_path(
     def _get_storage(backend: str):
         return get_storage_for_backend(backend)
 
-    tmp_path = await download_storage_file(storage_key, storage_backend, _get_storage)
+    tmp_path = await download_storage_file(
+        storage_key,
+        storage_backend,
+        _get_storage,
+        max_bytes=AMBIENT_NOISE.max_bytes,
+    )
     if not tmp_path:
         return None
 

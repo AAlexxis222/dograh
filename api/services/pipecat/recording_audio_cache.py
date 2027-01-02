@@ -19,6 +19,7 @@ from weakref import WeakValueDictionary
 import numpy as np
 from loguru import logger
 
+from api.services.upload_limits import RECORDING
 from api.services.worker_sync.manager import get_worker_sync_manager
 from api.services.worker_sync.protocol import WorkerSyncEvent, WorkerSyncEventType
 from api.utils.storage_keys import is_org_recording_key
@@ -378,7 +379,10 @@ async def _download_and_convert(
         return None
 
     tmp_path = await download_storage_file(
-        recording.storage_key, recording.storage_backend, get_storage_fn
+        recording.storage_key,
+        recording.storage_backend,
+        get_storage_fn,
+        max_bytes=RECORDING.max_bytes,
     )
     if not tmp_path:
         return None
