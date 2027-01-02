@@ -36,9 +36,10 @@ from api.services.organization_workflow_configuration_defaults import (
 
 
 def test_schema_defaults_document_has_no_null_and_no_user_turn_stop_timeout():
-    """The effective document is materialised from these defaults and the
-    engine does ``float(run_configs["user_turn_stop_timeout"])`` when the key
-    is present (run_pipeline.py:129), so nullable shadows must stay absent."""
+    """The effective document is materialised from these defaults and
+    ``resolve_user_turn_stop_timeout`` (engines/contract.py) does
+    ``float(run_configs["user_turn_stop_timeout"])`` when the key is present,
+    so nullable shadows must stay absent."""
     document = schema_defaults_document()
     assert None not in document.values()
     assert "user_turn_stop_timeout" not in document
