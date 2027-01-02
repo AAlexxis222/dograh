@@ -97,13 +97,13 @@ If you already had an `api/.env` or `api/.env.test` from host-managed developmen
 The workspace bind mount and the `venv` / `node_modules` named volumes persist across container restarts, so you rarely need to rebuild. Rebuild only when one of these changes:
 
 - `.devcontainer/Dockerfile` or `.devcontainer/devcontainer.json`
-- `api/requirements.txt` or `api/requirements.dev.txt`
+- `api/requirements.txt`, `api/requirements.dev.txt` or `api/requirements.lock`
 - The `pipecat/` submodule
 
 Plain source edits, `ui/package.json`, and the `.env.example` templates do **not** require a rebuild. After a `git pull`, a quick check:
 
 ```bash
-git diff HEAD@{1} HEAD -- .devcontainer api/requirements.txt api/requirements.dev.txt pipecat
+git diff HEAD@{1} HEAD -- .devcontainer api/requirements.txt api/requirements.dev.txt api/requirements.lock pipecat
 ```
 
 If the diff is empty, you can keep your current container.
@@ -123,6 +123,24 @@ command -v codex  >/dev/null 2>&1 || npm i -g @openai/codex
 ```
 
 Keep entries idempotent with `command -v` or a marker file so re-runs are cheap and safe.
+
+## Dependency lock
+
+`api/requirements.lock` holds the version of every Python package that the API and Pipecat install, including the ones they bring with them. Every install passes it as a constraint (`-c`), so two installs of the same commit get the same versions. It is taken on Linux with Python 3.13, the platform of the image and of CI. On Windows or macOS it fixes the packages they share with Linux, and the platform-only ones stay free.
+
+When you change a requirement or the `pipecat/` submodule, take the lock again:
+
+1. Delete from `api/requirements.lock` the lines of the packages that have to move. The rest keep their version.
+2. In an empty Linux environment with Python 3.13, run `./scripts/setup_requirements.sh --dev`.
+3. Write the result. `uv` must be on the `PATH`: if step 2 had to install it, it is in `~/.local/bin`.
+
+```bash
+uv pip freeze --exclude-editable > /tmp/freeze.txt &&
+  grep -vE '^(noveum-trace|pip)[ =]' /tmp/freeze.txt > /tmp/requirements.lock &&
+  mv /tmp/requirements.lock api/requirements.lock
+```
+
+`pipecat-ai` stays out because the submodule fixes it, and `noveum-trace` because `api/requirements.txt` pins it by hash. The `pipecat-ai` line of `api/requirements.txt` names the release of the submodule: move both together. Installing `api/requirements.txt` on its own replaces the editable Pipecat with that release from PyPI, so install with the script.
 
 ## Dev Container CLI
 

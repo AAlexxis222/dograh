@@ -26,6 +26,7 @@ Importer count is NOT the only axis. In this repo the deciding question is: **is
 | `api/services/configuration/model_connections.py`, `run_model_configuration.py` | the model catalog (importers 10 / 9): resolves the models, keys and destinations of every run, pins them on the run and reads them back for the call, text chat, transfers, final extraction, QA and the quota check; also every catalog write. A wrong refusal stops every call; a wrong acceptance sends a stored key to another destination |
 | `api/routes/telephony.py` | exposed telephony route (call webhooks and media websocket on top of `api/services/telephony/`): always high risk |
 | `docker-compose*.yaml`, `deploy/`, `nginx/`, `api/Dockerfile` | deploy and capacity (`max_conns`, grace periods) |
+| `api/requirements.txt`, `api/requirements.lock` | decide the library versions of every process and every call |
 | `.github/workflows/` | CI, release automation |
 | `scripts/xpand/call_entrypoint.sh`, `scripts/xpand/require_db_head.sh` | PID 1 of the `call` role, and the start gate of every cell role |
 | `api/services/runtime/cell_startup.py` | the start check of every cell role (api lifespan, and `python -m` from `require_db_head.sh`); a wrong refusal stops every role of the cell |

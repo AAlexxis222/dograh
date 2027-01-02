@@ -15,7 +15,10 @@ on:
       - "sdk/**"
       - "docker-compose*.yaml"
       - "deploy/**"
-      - ".github/workflows/api-tests.yml"
+      # api/tests/test_requirements_lock.py reads the install commands of its Dockerfile.
+      - ".devcontainer/**"
+      # api/tests/test_requirements_lock.py reads the install commands of every workflow.
+      - ".github/workflows/**"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

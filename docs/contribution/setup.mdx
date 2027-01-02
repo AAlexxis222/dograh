@@ -55,7 +55,7 @@ The devcontainer also runs headless via the [Dev Container CLI](/contribution/re
 | Stop the backend | `bash scripts/stop_services.sh` |
 | Backend logs | `tail -f logs/latest/*.log` |
 | Code reload | Edits under `api/` auto-reload; `ari_manager`, `campaign_orchestrator`, and `arq` need a backend restart |
-| Rebuild the container | Only when `.devcontainer/`, `api/requirements*.txt`, or `pipecat/` change — plain source edits never need it |
+| Rebuild the container | Only when `.devcontainer/`, `api/requirements*.txt`, `api/requirements.lock` or `pipecat/` change — plain source edits never need it |
 | Sync the pipecat submodule | `git submodule update --init --recursive` after pulling a submodule bump |
 
 ## Debugging
