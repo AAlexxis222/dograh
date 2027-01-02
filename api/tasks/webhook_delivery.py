@@ -42,7 +42,14 @@ from api.services.security.credential_origin import (
     auth_header_for,
     headers_beside_credential,
 )
-from api.services.security.egress_guard import EgressBlocked, RefusalKind, guard_egress
+from api.services.security.egress_guard import (
+    EgressBlocked,
+    EgressTarget,
+    RefusalKind,
+    ResponseBodyRefused,
+    answered_status,
+    guard_egress,
+)
 from api.tasks.function_names import FunctionNames
 
 # HTTP statuses that are worth retrying even though the server answered.
@@ -326,6 +333,39 @@ async def _handle_refusal(
     )
 
 
+async def _send(
+    target: EgressTarget,
+    delivery: WebhookDeliveryModel,
+    method: str,
+    headers: dict[str, str],
+    timeout: float,
+) -> httpx.Response:
+    """The receiver's answer. When its body cannot be read its status still decides: the receiver got the payload, and
+    sending it again after a 2xx would deliver it twice."""
+    try:
+        async with target.httpx_client() as client:
+            return await client.request(
+                method=method,
+                url=delivery.endpoint_url,
+                json=delivery.payload if method in ("POST", "PUT", "PATCH") else None,
+                headers=headers,
+                timeout=timeout,
+            )
+    except httpx.RequestError as e:
+        status = answered_status(e)
+        if status is None:
+            raise
+        # Only these two write their own text; a protocol error may repeat a piece of the body.
+        ours = isinstance(e, (ResponseBodyRefused, httpx.TimeoutException))
+        reason = f"{type(e).__name__}: {e}" if ours else type(e).__name__
+        if httpx.codes.is_success(status):
+            logger.warning(
+                f"Webhook '{delivery.webhook_name}' delivery {delivery.id} was accepted "
+                f"({status}), but its answer could not be read: {reason}"
+            )
+        return httpx.Response(status, text=reason, request=e.request)
+
+
 async def deliver_webhook(_ctx, delivery_id: int) -> None:
     """Send one webhook delivery attempt and record the outcome.
 
@@ -366,23 +406,7 @@ async def deliver_webhook(_ctx, delivery_id: int) -> None:
             headers=headers,
         )
 
-        async with target.httpx_client() as client:
-            if method in ("POST", "PUT", "PATCH"):
-                response = await client.request(
-                    method=method,
-                    url=delivery.endpoint_url,
-                    json=delivery.payload,
-                    headers=headers,
-                    timeout=timeout,
-                )
-            else:  # GET, DELETE
-                response = await client.request(
-                    method=method,
-                    url=delivery.endpoint_url,
-                    headers=headers,
-                    timeout=timeout,
-                )
-
+        response = await _send(target, delivery, method, headers, timeout)
         response.raise_for_status()
     except EgressBlocked as e:
         await _handle_refusal(delivery, attempt, e, _url_refused_failure(e))

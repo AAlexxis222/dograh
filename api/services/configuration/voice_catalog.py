@@ -5,11 +5,13 @@ from random import choice
 
 import httpx
 from fastapi import HTTPException
+from loguru import logger
 
 from api.db import db_client
 from api.schemas.voices import VoicesResponse
 from api.services.configuration.voice_catalog_adapters import (
     VOICE_CATALOGS,
+    VoiceListTooLarge,
     VoiceQuery,
     create_voice_catalog,
 )
@@ -17,6 +19,7 @@ from api.services.security.egress_guard import (
     EgressBlocked,
     EgressTarget,
     RefusalKind,
+    ResponseBodyRefused,
     check_service_url,
 )
 
@@ -33,6 +36,26 @@ def _url_refused(name: str, exc: ValueError) -> HTTPException:
     if isinstance(exc, EgressBlocked) and exc.kind is RefusalKind.UNRESOLVED:
         return _listing_failed(name)
     return HTTPException(status_code=400, detail=f"Invalid {name} connection base URL")
+
+
+def _status_refused(name: str, provider: str, status_code: int) -> HTTPException:
+    """The answer to a listing the provider turned down with ``status_code``."""
+    if status_code in {401, 403}:
+        permission = (
+            "Voices read permission"
+            if provider == "elevenlabs"
+            else "voice catalog permissions"
+        )
+        return HTTPException(
+            status_code=400,
+            detail=f"{name} could not list voices. Check the connection's API key and its {permission}.",
+        )
+    if status_code == 429:
+        return HTTPException(
+            status_code=429,
+            detail=f"{name} voice requests are rate limited. Try again shortly.",
+        )
+    return _listing_failed(name)
 
 
 async def get_connection_voices(
@@ -98,24 +121,26 @@ async def get_connection_voices(
         raise HTTPException(
             status_code=504, detail=f"{name} took too long to load voices. Try again."
         ) from None
+    except (ResponseBodyRefused, VoiceListTooLarge) as exc:
+        # Our own limits: asking again gets the same answer, and their text holds nothing of the provider's.
+        logger.warning(
+            f"Voice list of {name} refused, connection {connection_uuid} "
+            f"(organization {organization_id}): {exc}"
+        )
+        raise HTTPException(
+            status_code=502, detail=f"Could not load voices from {name}: {exc}."
+        ) from None
     except httpx.HTTPStatusError as exc:
-        if exc.response.status_code in {401, 403}:
-            permission = (
-                "Voices read permission"
-                if provider == "elevenlabs"
-                else "voice catalog permissions"
-            )
-            raise HTTPException(
-                status_code=400,
-                detail=f"{name} could not list voices. Check the connection's API key and its {permission}.",
-            ) from None
-        if exc.response.status_code == 429:
-            raise HTTPException(
-                status_code=429,
-                detail=f"{name} voice requests are rate limited. Try again shortly.",
-            ) from None
-        raise _listing_failed(name) from None
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        raise _status_refused(name, provider, exc.response.status_code) from None
+    except (
+        httpx.HTTPError,
+        httpx.InvalidURL,  # a cursor too long for a URL
+        RecursionError,  # JSON nested too deep
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ):
         # Provider bodies/request exceptions can contain credentials or account
         # details. Never return or log them.
         raise _listing_failed(name) from None

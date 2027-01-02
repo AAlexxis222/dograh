@@ -1,5 +1,6 @@
 """Connection writes reuse credential checks without probing on model edits."""
 
+import secrets
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
@@ -15,6 +16,11 @@ from api.routes import model_connections as routes
 from api.services.auth.depends import get_user_with_selected_organization
 from api.services.configuration import check_validity
 
+SAVED, VALID, VALID_TOO = (f"valid-{secrets.token_hex(8)}" for _ in range(3))
+BAD, BAD_TOO = (
+    f"bad-{secrets.token_hex(8)}" for _ in range(2)
+)  # the fake API rejects these
+
 
 @pytest.fixture
 async def api(monkeypatch):
@@ -23,7 +29,7 @@ async def api(monkeypatch):
         organization_id=7,
         name="OpenAI",
         provider="openai",
-        credentials={"api_key": "valid-saved"},
+        credentials={"api_key": SAVED},
         connection_settings={},
         revision=3,
         is_active=True,
@@ -56,10 +62,10 @@ async def api(monkeypatch):
                     ),
                     body={"key": kwargs["api_key"]},
                 )
-            return []
+            return SimpleNamespace(content=b"{}")
 
         client = MagicMock()  # the validator enters it with ``async with``
-        client.models.list = list_models
+        client.models.with_raw_response.list = list_models
         return client
 
     monkeypatch.setattr(check_validity.openai, "AsyncOpenAI", openai_client)
@@ -91,15 +97,13 @@ async def test_rejected_openai_key_is_not_saved_or_returned(api):
         json={
             "name": "OpenAI",
             "provider": "openai",
-            "credentials": {"api_key": "bad-secret"},
+            "credentials": {"api_key": BAD},
         },
     )
     assert response.status_code == 422
     assert "Invalid OpenAI API key" in response.json()["detail"]
-    assert "bad-secret" not in response.text
-    api.probe.assert_called_once_with(
-        api_key="bad-secret", base_url="https://api.openai.com/v1"
-    )
+    assert BAD not in response.text
+    api.probe.assert_called_once_with(api_key=BAD, base_url="https://api.openai.com/v1")
     api.create.assert_not_awaited()
 
 
@@ -110,20 +114,18 @@ async def test_every_key_in_a_pool_is_validated_before_create(api):
         json={
             "name": "OpenAI",
             "provider": "openai",
-            "credentials": {"api_key": ["valid-one", "valid-two"]},
+            "credentials": {"api_key": [VALID, VALID_TOO]},
         },
     )
     assert response.status_code == 201
     assert [call.kwargs["api_key"] for call in api.probe.call_args_list] == [
-        "valid-one",
-        "valid-two",
+        VALID,
+        VALID_TOO,
     ]
     assert api.create.call_args.args == (7,)
-    assert api.create.call_args.kwargs["credentials"] == {
-        "api_key": ["valid-one", "valid-two"]
-    }
-    assert "valid-one" not in response.text
-    assert "valid-two" not in response.text
+    assert api.create.call_args.kwargs["credentials"] == {"api_key": [VALID, VALID_TOO]}
+    assert VALID not in response.text
+    assert VALID_TOO not in response.text
 
 
 @pytest.mark.asyncio
@@ -133,13 +135,13 @@ async def test_invalid_second_key_rejects_the_entire_pool(api):
         json={
             "name": "OpenAI",
             "provider": "openai",
-            "credentials": {"api_key": ["valid-one", "bad-second"]},
+            "credentials": {"api_key": [VALID, BAD]},
         },
     )
     assert response.status_code == 422
     assert [call.kwargs["api_key"] for call in api.probe.call_args_list] == [
-        "valid-one",
-        "bad-second",
+        VALID,
+        BAD,
     ]
     api.create.assert_not_awaited()
 
@@ -148,12 +150,12 @@ async def test_invalid_second_key_rejects_the_entire_pool(api):
 async def test_rejected_replacement_keeps_existing_credentials(api):
     response = await api.client.patch(
         f"/model-connections/provider-connections/{api.row.uuid}",
-        json={"revision": 3, "credentials": {"api_key": "bad-replacement"}},
+        json={"revision": 3, "credentials": {"api_key": BAD}},
     )
     assert response.status_code == 422
     api.update.assert_not_awaited()
-    assert api.row.credentials == {"api_key": "valid-saved"}
-    assert "bad-replacement" not in response.text
+    assert api.row.credentials == {"api_key": SAVED}
+    assert BAD not in response.text
 
 
 @pytest.mark.asyncio
@@ -169,7 +171,7 @@ async def test_a_new_endpoint_without_the_key_is_refused_before_any_probe(api):
     error = response.json()["error"]
     assert error["code"] == "masked_secret_unmatched"
     assert error["where"] == f"provider_connections:{api.row.uuid}.api_key"
-    assert "valid-saved" not in response.text
+    assert SAVED not in response.text
     api.probe.assert_not_called()
     api.update.assert_not_awaited()
 
@@ -180,13 +182,13 @@ async def test_a_new_endpoint_is_validated_with_the_key_typed_for_it(api):
         f"/model-connections/provider-connections/{api.row.uuid}",
         json={
             "revision": 3,
-            "credentials": {"api_key": "valid-new"},
+            "credentials": {"api_key": VALID},
             "connection_settings": {"base_url": "https://models.example.com/v1"},
         },
     )
     assert response.status_code == 200, response.text
     api.probe.assert_called_once_with(
-        api_key="valid-new", base_url="https://models.example.com/v1"
+        api_key=VALID, base_url="https://models.example.com/v1"
     )
     api.update.assert_awaited_once()
 
@@ -199,9 +201,7 @@ async def test_writing_the_default_endpoint_keeps_the_saved_key(api):
         json={"connection_settings": {"base_url": "https://api.openai.com/v1/"}},
     )
     assert response.status_code == 200, response.text
-    assert [call.kwargs["api_key"] for call in api.probe.call_args_list] == [
-        "valid-saved"
-    ]
+    assert [call.kwargs["api_key"] for call in api.probe.call_args_list] == [SAVED]
     api.update.assert_awaited_once()
     assert "credentials" not in api.update.await_args.kwargs["changes"]
 
@@ -227,7 +227,7 @@ async def test_missing_or_cross_org_connection_is_rejected_before_probing(api):
     api.lookup.return_value = None
     response = await api.client.patch(
         f"/model-connections/provider-connections/{api.row.uuid}",
-        json={"credentials": {"api_key": "valid-replacement"}},
+        json={"credentials": {"api_key": VALID}},
     )
     assert response.status_code == 404
     api.lookup.assert_awaited_once_with(7, api.row.uuid)
@@ -239,7 +239,7 @@ async def test_missing_or_cross_org_connection_is_rejected_before_probing(api):
 async def test_stale_revision_is_rejected_before_probing(api):
     response = await api.client.patch(
         f"/model-connections/provider-connections/{api.row.uuid}",
-        json={"revision": 2, "credentials": {"api_key": "valid-replacement"}},
+        json={"revision": 2, "credentials": {"api_key": VALID}},
     )
     assert response.status_code == 409
     api.probe.assert_not_called()
@@ -257,13 +257,11 @@ async def test_dograh_checks_keep_organization_context(api, monkeypatch):
         json={
             "name": "Dograh",
             "provider": "dograh",
-            "credentials": {"api_key": "mps-valid"},
+            "credentials": {"api_key": VALID},
         },
     )
     assert response.status_code == 201
-    validate.assert_called_once_with(
-        "mps-valid", organization_id=7, created_by="user-7"
-    )
+    validate.assert_called_once_with(VALID, organization_id=7, created_by="user-7")
 
 
 @pytest.mark.asyncio
@@ -273,13 +271,13 @@ async def test_every_bad_key_is_reported_without_exposing_the_pool(api):
         json={
             "name": "Pool",
             "provider": "openai",
-            "credentials": {"api_key": ["bad-one", "valid-two", "bad-three"]},
+            "credentials": {"api_key": [BAD, VALID_TOO, BAD_TOO]},
         },
     )
     assert response.status_code == 422
     assert api.probe.call_count == 3
     assert "Key 1:" in response.text and "Key 3:" in response.text
-    assert "bad-one" not in response.text and "bad-three" not in response.text
+    assert BAD not in response.text and BAD_TOO not in response.text
     api.create.assert_not_awaited()
 
 
@@ -300,7 +298,7 @@ async def test_structural_errors_do_not_probe_the_provider(api):
         json={
             "name": "OpenAI",
             "provider": "openai",
-            "credentials": {"api_key": ["valid", ""]},
+            "credentials": {"api_key": [VALID, ""]},
         },
     )
     assert response.status_code == 422

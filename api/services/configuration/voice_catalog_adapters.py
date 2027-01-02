@@ -14,6 +14,14 @@ from api.services.configuration.options.sarvam import (
     SARVAM_V4_VOICES,
 )
 
+# What one listing may hold, in bytes over all its pages and in voices.
+MAX_LISTING_MIB = 8
+MAX_LISTED_VOICES = 5000
+
+
+class VoiceListTooLarge(Exception):
+    """The provider's list is over a limit of ours, so asking again gets the same. The message holds nothing of it."""
+
 
 @dataclass(frozen=True)
 class VoiceQuery:
@@ -57,6 +65,7 @@ class VoiceCatalog(ABC):
     server_filters: ClassVar[frozenset[str]] = frozenset()
 
     def __init__(self, api_key: str | None, base_url: str | None):
+        self._listed_bytes = 0
         self.url = (
             _catalog_url(base_url or self.base_url, self.path) if self.path else None
         )
@@ -73,7 +82,22 @@ class VoiceCatalog(ABC):
             url or self.url, headers=self.headers, params=params
         )
         response.raise_for_status()
+        self._listed_bytes += len(response.content)
+        if self._listed_bytes > MAX_LISTING_MIB * 1024 * 1024:
+            raise VoiceListTooLarge(
+                f"the voice list is too large: it is over the limit of {MAX_LISTING_MIB} MiB"
+            )
         return response.json()
+
+    @staticmethod
+    def keep(voices: list[VoiceInfo], voice: VoiceInfo) -> None:
+        """Add ``voice`` to the ``voices`` of a listing. Every adapter keeps each voice here as soon as it builds it,
+        so a listing over the limit stops there instead of being built whole."""
+        if len(voices) >= MAX_LISTED_VOICES:
+            raise VoiceListTooLarge(
+                f"the voice list is too large: it is over the limit of {MAX_LISTED_VOICES} voices"
+            )
+        voices.append(voice)
 
     @abstractmethod
     async def voices(
@@ -107,7 +131,7 @@ class ElevenLabsVoiceCatalog(VoiceCatalog):
             for entry in page["voices"]:
                 voice = self._voice_for_model(entry, query)
                 if voice is not None:
-                    voices.append(voice)
+                    self.keep(voices, voice)
             if not page.get("has_more"):
                 return voices
             params["next_page_token"] = _next_cursor(page.get("next_page_token"), seen)
@@ -174,7 +198,8 @@ class CartesiaVoiceCatalog(VoiceCatalog):
             for entry in page["data"]:
                 accents = entry.get("accents") or []
                 native = next((item for item in accents if item.get("is_native")), {})
-                voices.append(
+                self.keep(
+                    voices,
                     VoiceInfo(
                         voice_id=entry["id"],
                         name=entry["name"],
@@ -185,7 +210,7 @@ class CartesiaVoiceCatalog(VoiceCatalog):
                         language=entry.get("language"),
                         accent=native.get("accent"),
                         preview_url=entry.get("preview_file_url"),
-                    )
+                    ),
                 )
             if not page.get("has_more"):
                 return voices
@@ -235,7 +260,8 @@ class DeepgramVoiceCatalog(VoiceCatalog):
                     continue
                 metadata = entry.get("metadata") or {}
                 tags = metadata.get("tags") or []
-                voices.append(
+                self.keep(
+                    voices,
                     VoiceInfo(
                         voice_id=voice_id,
                         name=metadata.get("display_name") or entry["name"].title(),
@@ -251,7 +277,7 @@ class DeepgramVoiceCatalog(VoiceCatalog):
                         ),
                         language=query.language or next(iter(languages), None),
                         preview_url=metadata.get("sample"),
-                    )
+                    ),
                 )
         return voices
 
@@ -288,14 +314,17 @@ class RimeVoiceCatalog(VoiceCatalog):
                     query.language, query.language
                 ):
                     continue
-                voices.extend(
-                    VoiceInfo(
-                        voice_id=name,
-                        name=name.replace("_", " ").title(),
-                        language=language,
+                if not isinstance(names, list):
+                    raise TypeError("Invalid Rime voice catalog")
+                for name in names:
+                    self.keep(
+                        voices,
+                        VoiceInfo(
+                            voice_id=name,
+                            name=name.replace("_", " ").title(),
+                            language=language,
+                        ),
                     )
-                    for name in names
-                )
         return voices
 
 
@@ -332,17 +361,19 @@ class SarvamVoiceCatalog(VoiceCatalog):
             "bulbul:v3": SARVAM_V3_VOICES,
         }
         names = options.get(query.model or "bulbul:v4-flash", ())
-        if query.model == "bulbul:v3":
-            return [
-                VoiceInfo(
-                    voice_id=name,
-                    name=name.title(),
-                    description="Multilingual",
-                    language="multilingual",
-                )
-                for name in names
-            ]
         voices = []
+        if query.model == "bulbul:v3":
+            for name in names:
+                self.keep(
+                    voices,
+                    VoiceInfo(
+                        voice_id=name,
+                        name=name.title(),
+                        description="Multilingual",
+                        language="multilingual",
+                    ),
+                )
+            return voices
         for voice_id in names:
             parts = voice_id.split("_", 2)
             if len(parts) == 3:
@@ -351,20 +382,22 @@ class SarvamVoiceCatalog(VoiceCatalog):
                     lang_code, (lang_code.title(), lang_code)
                 )
                 style_name = _sarvam_style_name(style_key)
-                voices.append(
+                self.keep(
+                    voices,
                     VoiceInfo(
                         voice_id=voice_id,
                         name=raw_name.title(),
                         description=f"{lang_name} • {style_name} • {voice_id}",
                         language=lang_tag,
-                    )
+                    ),
                 )
             else:
-                voices.append(
+                self.keep(
+                    voices,
                     VoiceInfo(
                         voice_id=voice_id,
                         name=voice_id.replace("_", " ").title(),
-                    )
+                    ),
                 )
         return voices
 

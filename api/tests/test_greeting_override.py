@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from api.services.workflow.dto import (
@@ -94,6 +96,24 @@ def test_audio_override_uses_public_recording_id():
         "audio_recording_id",
         "callback-welcome",
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["{{a|" + " " * 2_000, "{{" * 10_000],
+    ids=["spaces-after-pipe", "open-names"],
+)
+def test_a_long_text_override_does_not_hold_the_engine(text):
+    engine = PipecatEngine(
+        workflow=_workflow(),
+        call_context_vars={"greeting_override": {"type": "text", "text": text}},
+    )
+
+    started = time.perf_counter()
+    greeting = engine.get_start_greeting()
+
+    assert time.perf_counter() - started < 0.4
+    assert greeting == ("text", text)
 
 
 def test_invalid_override_falls_back_to_saved_greeting():

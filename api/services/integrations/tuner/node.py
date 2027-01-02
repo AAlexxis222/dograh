@@ -33,13 +33,15 @@ _COST_RATE_RENDERER_OPTIONS = PropertyRendererOptions(
 # The variable list is only shown once the user turns on metadata export.
 _METADATA_FIELDS_VISIBLE = DisplayOptions(show={"metadata_enabled": [True]})
 _METADATA_KEY_SEPARATORS = re.compile(r"[,\r\n]+")
-_BRACED_NAME = re.compile(r"^\{\{\s*(.*?)\s*\}\}$", re.DOTALL)
 
 
 def _strip_braces(name: str) -> str:
     """``{{account_status}}`` -> ``account_status`` (pasted template form)."""
-    match = _BRACED_NAME.match(name)
-    return match.group(1) if match else name
+    # String operations: a pattern that trims the white space itself takes cubic time on a run of it.
+    body = name.removesuffix("\n")
+    if body.startswith("{{") and body.endswith("}}"):
+        return body[2:-2].strip()
+    return name
 
 
 @node_spec(

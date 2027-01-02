@@ -43,7 +43,8 @@ def parse_llm_json(
 
     # Attempt 2: Remove markdown code block wrappers
     # Matches ```json ... ``` or ``` ... ```
-    code_block_pattern = r"```(?:json)?\s*([\s\S]*?)\s*```"
+    # No \s* around the group: it takes quadratic time or worse, and the group is stripped.
+    code_block_pattern = r"```(?:json)?([\s\S]*?)```"
     code_block_match = re.search(code_block_pattern, content)
     if code_block_match:
         extracted = code_block_match.group(1).strip()
@@ -74,7 +75,7 @@ def _try_parse_json(content: str) -> dict[str, Any] | list | None:
         if isinstance(result, (dict, list)):
             return result
         return None
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # a model can nest thousands of "[" or digits
         return None
 
 

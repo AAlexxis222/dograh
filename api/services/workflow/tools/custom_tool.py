@@ -24,8 +24,13 @@ from api.services.security.credential_origin import (
     auth_header_for,
     headers_beside_credential,
 )
-from api.services.security.egress_guard import ToolUrlBlocked, guard_egress
+from api.services.security.egress_guard import (
+    ToolUrlBlocked,
+    answered_status,
+    guard_egress,
+)
 from api.utils.template_renderer import (
+    WHOLE_PLACEHOLDER_PATTERN,
     get_nested_value,
     render_template,
     render_url_template,
@@ -39,8 +44,6 @@ TYPE_MAP = {
     "object": "object",
     "array": "array",
 }
-
-_FULL_PLACEHOLDER = re.compile(r"^\{\{\s*([^|\s}]+)(?:\s*\|[^}]*)?\s*\}\}$")
 
 
 def custom_tool_function_name(name: str) -> str:
@@ -292,7 +295,7 @@ def render_body_template(template: Any, context: dict[str, Any]) -> Any:
     if not isinstance(template, str):
         return template
 
-    match = _FULL_PLACEHOLDER.fullmatch(template)
+    match = re.fullmatch(WHOLE_PLACEHOLDER_PATTERN, template)
     if match:
         value = get_nested_value(context, match.group(1))
         if value is not None and not isinstance(value, str):
@@ -593,6 +596,17 @@ async def execute_http_tool(
             organization_id=organization_id,
             tool_name=tool.name,
         )
+        status_code = answered_status(e)
+        if status_code is not None:
+            # As below: the server got the request.
+            return build_result(
+                {
+                    "status": "error",
+                    "status_code": status_code,
+                    "error": "The server answered the request, but its answer was not complete "
+                    f"within {timeout_seconds} seconds",
+                }
+            )
         return build_result(
             {
                 "status": "error",
@@ -610,6 +624,17 @@ async def execute_http_tool(
             organization_id=organization_id,
             tool_name=tool.name,
         )
+        status_code = answered_status(e)
+        if status_code is not None:
+            # The server got the request: the model must not take it for one that never arrived and repeat it.
+            return build_result(
+                {
+                    "status": "error",
+                    "status_code": status_code,
+                    "error": "The server answered the request, but its answer could not be read: "
+                    f"{exception_text(e)}",
+                }
+            )
         return build_result(
             {
                 "status": "error",

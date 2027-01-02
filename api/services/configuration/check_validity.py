@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import json
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional, TypedDict
 
@@ -28,7 +29,11 @@ from api.services.configuration.registry import (
     ServiceProviders,
 )
 from api.services.mps_service_key_client import mps_service_key_client
-from api.services.security.egress_guard import EgressTarget, check_service_url
+from api.services.security.egress_guard import (
+    EgressTarget,
+    ResponseBodyRefused,
+    check_service_url,
+)
 
 AuthContext = TypedDict(
     "AuthContext",
@@ -409,13 +414,16 @@ class UserConfigurationValidator:
         ) or _OPENAI_COMPATIBLE_PROVIDER_BASE_URLS.get(model)
         if base_url:
             client_kwargs["base_url"] = base_url
-        if target is not None and target.address is not None:
-            # Pinned, redirects off: the SDK neither resolves the name again nor follows a 3xx elsewhere.
+        if target is not None:
+            # Redirects off and the answer limited; pinned, the SDK does not resolve the name again either.
             client_kwargs["http_client"] = target.httpx_client()
         client = openai.AsyncOpenAI(**client_kwargs)
         try:
             async with client, asyncio.timeout(_KEY_CHECK_TIMEOUT_SECONDS):
-                await client.models.list()
+                # Raw: the SDK would build an object for each model of the list.
+                models = await client.models.with_raw_response.list()
+            if not isinstance(json.loads(models.content), dict):
+                raise TypeError("the list of models is not a JSON object")
             return True
         except TimeoutError:
             if base_url:
@@ -440,7 +448,11 @@ class UserConfigurationValidator:
                 "Please check that your API key is correct and has not been revoked. "
                 "You can verify your keys at https://platform.openai.com/api-keys."
             )
-        except openai.APIConnectionError:
+        except openai.APIConnectionError as exc:
+            if isinstance(exc.__cause__, ResponseBodyRefused):
+                raise ValueError(
+                    f"The {provider_name} API key could not be checked: {exc.__cause__}."
+                )
             if base_url:
                 raise ValueError(
                     f"Could not connect to the OpenAI-compatible API at {base_url}. "

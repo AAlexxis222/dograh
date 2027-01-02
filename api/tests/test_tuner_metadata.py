@@ -1,5 +1,6 @@
 """Tuner sends only the call variables the user listed, as call metadata."""
 
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -233,6 +234,17 @@ def test_name_with_a_space_is_rejected_and_named(text):
     bad = "customer plan" if "customer plan" in text else "b c"
     assert f"Invalid variable name '{bad}'" in message
     assert "cannot contain spaces" in message
+
+
+def test_a_long_unclosed_braced_name_does_not_hold_validation():
+    # 2,000 spaces, not more: a pattern that backtracks over them takes seconds.
+    text = "{{" + " " * 2_000 + "x"
+
+    started = time.perf_counter()
+    with pytest.raises(ValidationError):
+        _validate(metadata_enabled=True, metadata_keys=text)
+
+    assert time.perf_counter() - started < 0.4
 
 
 @pytest.mark.parametrize(

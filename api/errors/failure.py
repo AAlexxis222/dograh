@@ -20,6 +20,8 @@ import httpx2
 from loguru import logger
 from pipecat.utils.run_context import get_current_org_id
 
+from api.utils.long_text import apply_to_start
+
 
 class ErrorSource(str, Enum):
     LLM = "llm"
@@ -75,7 +77,7 @@ _SECRET_NAME_MARKERS = (
 _AUTH_HEADER_RE = re.compile(r"(?i)(\b(?:basic|bearer)\s+)[A-Za-z0-9._~+/=-]+")
 _URL_USERINFO_RE = re.compile(r"(?i)(\b(?:https?|wss?)://)([^/@\s]+)@")
 _HTTP_STATUS_IN_MESSAGE_RE = re.compile(
-    r"(?i)\b(?:http(?:\s+status)?|status(?:_code)?)\s*[:=]?\s*(\d{3})\b"
+    r"(?i)\b(?:http(?:\s+status)?|status(?:_code)?)\s*(?:[:=]\s*)?(\d{3})\b"
 )
 _MAX_MESSAGE_LENGTH = 4000
 _FAILURE_METADATA_ATTR = "_dograh_failure_metadata"
@@ -122,7 +124,7 @@ def redact_failure_message(message: object) -> str:
     except Exception:
         value = f"<{type(message).__name__}>"
 
-    value = redact_credentials(value)
+    value = apply_to_start(redact_credentials, value)
     if len(value) > _MAX_MESSAGE_LENGTH:
         value = f"{value[:_MAX_MESSAGE_LENGTH]}…"
     return value
@@ -340,7 +342,7 @@ def response_body_detail(exc: BaseException) -> str | None:
         return None
     try:
         payload = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):  # a server can nest thousands of "["
         payload = None
     if isinstance(payload, dict):
         for key in _RESPONSE_MESSAGE_KEYS:

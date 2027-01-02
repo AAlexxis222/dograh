@@ -11,7 +11,8 @@ miss never looks up: it raises ``ServiceHostUnresolved``, and async callers buil
 ``check_pbx_url()`` / ``guard_pbx_egress()`` are the entry for the PBX endpoints a tenant sets (Asterisk ARI, VICIdial):
 a private destination passes only when the operator lists it in URL_GUARD_PBX_ALLOWLIST, and the connection is pinned
 to the address that was checked (``EgressTarget.aiohttp_session`` / ``websocket_connect``, no redirect followed).
-The pinned clients themselves live in ``egress_clients``; ``EgressTarget`` is re-exported here.
+The pinned clients themselves live in ``egress_clients`` and the limits on what a server answers in ``response_limits``;
+``EgressTarget``, ``ResponseBodyRefused`` and ``answered_status`` are re-exported here.
 """
 
 import asyncio
@@ -36,6 +37,10 @@ from api.services.security.egress_flag import (
     never_allowed,
     pbx_allowlist,
     url_guard_enforced,
+)
+from api.services.security.response_limits import (  # noqa: F401 (re-exported)
+    ResponseBodyRefused,
+    answered_status,
 )
 from api.utils import url_security
 from api.utils.url_security import validate_user_configured_service_url

@@ -18,7 +18,9 @@ from api.services.storage import storage_fs
 from api.utils.storage_keys import is_under_org_prefix
 
 MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024
-EMBEDDING_BATCH_SIZE = 64
+# A server that answers with decimal numbers, not base64, sends about 35 KB for each text, and an answer over 2 MiB is
+# refused (api.services.security.response_limits).
+EMBEDDING_BATCH_SIZE = 32
 
 
 async def _embed_texts_in_batches(

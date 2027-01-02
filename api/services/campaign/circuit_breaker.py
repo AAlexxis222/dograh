@@ -27,6 +27,7 @@ from api.constants import DEFAULT_CIRCUIT_BREAKER_CONFIG, REDIS_URL
 from api.db import db_client
 from api.errors.failure import extract_http_status
 from api.services.campaign.campaign_event_publisher import get_campaign_event_publisher
+from api.utils.long_text import SHORT_CUT
 
 # Cap on the number of recent failure entries kept per campaign — large enough
 # to be useful for debugging a trip, small enough that the JSON details stay
@@ -35,7 +36,7 @@ MAX_RECENT_FAILURES = 20
 
 PROVIDER_PAUSE_STATUSES = {401, 402, 403}
 _HTTP_STATUS_RE = re.compile(
-    r"\b(?:http(?:\s+status)?|status(?:_code)?|error\s+code)\s*[:=]?\s*(\d{3})\b",
+    r"\b(?:http(?:\s+status)?|status(?:_code)?|error\s+code)\s*(?:[:=]\s*)?(\d{3})\b",
     re.IGNORECASE,
 )
 
@@ -47,7 +48,8 @@ def provider_http_status(exception=None, message=""):
         if status is not None:
             return status
         message = f"{message} {exception}"
-    statuses = [int(match) for match in _HTTP_STATUS_RE.findall(message)]
+    # Only the start: the provider wrote this text, and the event loop waits for the search.
+    statuses = [int(match) for match in _HTTP_STATUS_RE.findall(message[:SHORT_CUT])]
     return next(
         (status for status in statuses if status in PROVIDER_PAUSE_STATUSES),
         statuses[0] if statuses else None,
