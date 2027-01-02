@@ -150,6 +150,12 @@ CASES = {
         },
     ),
     "flux": (FLUX, {}, SERVER_TURNS),
+    # The provider ends the turns: a local turn analyzer is not used.
+    "smart_turn_flux": (
+        FLUX,
+        {"turn_stop_strategy": "turn_analyzer", "smart_turn_stop_secs": 1.0},
+        SERVER_TURNS,
+    ),
     # A word threshold on barge-in leaves the end of the turn to the provider.
     "min_words_flux": (
         FLUX,
@@ -161,6 +167,13 @@ CASES = {
         {"user_turn_stop_timeout": 12.5},
         {**LOCAL, "stop_timeout": 12.5},
     ),
+    "configured_stop_timeout_flux": (
+        FLUX,
+        {"user_turn_stop_timeout": 12.5},
+        {**SERVER_TURNS, "stop_timeout": 12.5},
+    ),
+    # Asking for local turns over an STT that has none of its own changes nothing.
+    "local_source_without_server_turns": ({}, HYBRID_TURN, LOCAL),
     "hybrid": (FLUX, HYBRID_TURN, HYBRID),
     # Over a server-turn STT, hybrid still takes the run's other turn settings.
     "hybrid_configured": (
@@ -184,6 +197,11 @@ CASES = {
         },
     ),
     "realtime": (_realtime("gpt-realtime-2"), {}, REALTIME),
+    "configured_stop_timeout_realtime": (
+        _realtime("gpt-realtime-2"),
+        {"user_turn_stop_timeout": 12.5},
+        {**REALTIME, "stop_timeout": 12.5},
+    ),
     "realtime_gpt_live": (
         _realtime("gpt-live-1"),
         {},

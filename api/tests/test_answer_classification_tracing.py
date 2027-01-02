@@ -74,13 +74,16 @@ async def test_factory_classifier_follows_call_and_current_turn(
 ):
     from pipecat.processors.aggregators.llm_context import LLMContext
 
+    from api.services.pipecat import classifier_llm as classifier_llm_module
     from api.services.pipecat import run_pipeline
 
     tracer, exporter = tracing
     llm = classifier_llm()
-    monkeypatch.setattr(run_pipeline, "create_llm_service", lambda *a, **kw: llm)
     monkeypatch.setattr(
-        run_pipeline, "create_llm_service_from_provider", lambda **kw: llm
+        classifier_llm_module, "create_llm_service", lambda *a, **kw: llm
+    )
+    monkeypatch.setattr(
+        classifier_llm_module, "create_llm_service_from_provider", lambda **kw: llm
     )
     engine = PipecatEngine(workflow=None, call_context_vars={}, workflow_run_id=2424)
     supervisor = run_pipeline._create_answer_supervisor(

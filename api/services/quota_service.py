@@ -23,6 +23,7 @@ from api.errors.failure import (
     log_failure,
 )
 from api.errors.masked_secret import MaskedSecretUnmatched
+from api.errors.model_configuration import INVALID_MODEL_CONFIGURATION
 from api.services.configuration.ai_model_configuration import (
     get_effective_ai_model_configuration_for_workflow,
 )
@@ -49,9 +50,6 @@ from api.services.mps_service_key_client import mps_service_key_client
 from api.services.workflow.run_creation import published_definition
 
 MINIMUM_DOGRAH_CREDITS_FOR_CALL = 0.10
-
-# The refusal of models that do not resolve or validate; it carries the status it was refused with.
-INVALID_MODEL_CONFIGURATION = "invalid_model_configuration"
 
 _MPS_UNREACHABLE_ERRORS = (
     httpx.TimeoutException,
